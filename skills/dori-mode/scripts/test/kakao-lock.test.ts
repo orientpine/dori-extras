@@ -1,9 +1,19 @@
 import { afterEach, expect, test } from "bun:test";
-import { LOCK_BUSY, underLock } from "../../setups/discord-aoe/kakao-watch.ts";
+import { writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { cliScript, LOCK_BUSY, lockedRunner, startKakaoProofSocket, underLock } from "../../setups/discord-aoe/kakao-watch.ts";
+import { holdAdmission } from "../src/checkpoint-lock.ts";
 import { run, type Runner } from "../src/run.ts";
 import { cleanScratch, inbox, plain, setup, ticker } from "./fixtures/kakao-watch.ts";
 
 afterEach(cleanScratch);
+
+// kakao.lock taken without the flock program, which native Windows does not have: the fork's kernel lock (holdAdmission).
+const held = (lock: string): boolean => {
+  const free = holdAdmission(lock, "exclusive");
+  free?.();
+  return free === undefined;
+};
 
 test("a command past its limit ends with the children it started, even one ignoring SIGTERM, so none keeps the lock", async () => {
   // Given: a command whose child outlives it and ignores SIGTERM, as agent-messenger's cli.js child held kakao.lock
@@ -63,4 +73,35 @@ test("a refresh that finds the lock busy stops the tick and is tried again, neve
   expect(w.lines.filter((l) => /^KAKAO_(LOCK|AUTH)_/.test(l)).map((l) => l.split(" ")[0])).toEqual(["KAKAO_LOCK_BUSY", "KAKAO_AUTH_REFRESHED"]);
   expect(w.state.expiredLogin).toBeNull();
   expect(inbox(o)).toEqual([]);
+});
+
+test("a KakaoTalk call waits for kakao.lock while another holder has it, runs holding it, and fails with 124 having run nothing once its time is up", async () => {
+  const lock = setup({}).lock;
+  const ran: string[] = [];
+  const locked = lockedRunner(lock, async (argv) => {
+    ran.push(`${argv.join(" ")} held=${held(lock)}`);
+    return { code: 0, out: "ok", err: "" };
+  });
+  const other = holdAdmission(lock, "exclusive");
+  if (!other) throw new Error("the lock was not free");
+  expect(await locked(["am", "a"], { timeoutMs: 150 })).toEqual({ code: 124, out: "", err: `${lock} still held by another KakaoTalk call (timeout)` });
+  const waiting = locked(["am", "b"], { timeoutMs: 60_000 });
+  expect(ran).toEqual([]);
+  other();
+  expect(await waiting).toEqual({ code: 0, out: "ok", err: "" });
+  expect([ran, held(lock)]).toEqual([["am b held=true"], false]);
+});
+
+test("the SDK is found beside the script an npm .cmd shim on native Windows starts; any other path is the script", () => {
+  const dir = dirname(setup({}).lock);
+  const shim = join(dir, "agent-messenger.cmd");
+  writeFileSync(shim, '@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\agent-messenger\\dist\\src\\cli.js" %*\r\n');
+  expect(cliScript(shim)).toBe(join(dir, "node_modules", "agent-messenger", "dist", "src", "cli.js"));
+  expect(cliScript("/usr/lib/node_modules/agent-messenger/dist/src/cli.js")).toBe("/usr/lib/node_modules/agent-messenger/dist/src/cli.js");
+});
+
+test("on native Windows the proof socket is off with one KAKAO_PROOF_OFF line and the watcher goes on", () => {
+  const lines: string[] = [];
+  expect(startKakaoProofSocket("dori-kakao-proof", new Map(), (l) => lines.push(l), "win32")).toBeNull();
+  expect(lines).toEqual(["KAKAO_PROOF_OFF win32: no abstract Unix sockets on native Windows"]);
 });

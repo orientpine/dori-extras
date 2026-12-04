@@ -51,6 +51,11 @@ test("on native Windows the host guard, whose sampler needs Unix tools, is not a
   expect(serveLoops("bun", "cli.ts", "sw.ts", "win32").map((l) => l.tag)).toEqual(["watch", "freshness", "dead-panes", "state-git", "inbound", "session-watch"]);
 });
 
+test("the KakaoTalk watcher is a loop only when serve is given it (a Dori with DORI_KAKAO_SELF_ID)", () => {
+  expect(serveLoops("bun", "cli.ts", "sw.ts", "win32", "kw.ts").slice(-2)).toEqual([{ tag: "session-watch", argv: ["bun", "sw.ts"] }, { tag: "kakao", argv: ["bun", "kw.ts"] }]);
+  expect(serveLoops("bun", "cli.ts", "sw.ts", "win32", undefined).some((l) => l.tag === "kakao")).toBe(false);
+});
+
 test("a supervised child gets the environment as it is when it starts, not as serve started", async () => {
   // Given a variable serve sets after it started (as resolving the instance and loading its env file do).
   const name = `SERVE_ENV_TEST_${process.pid}`;

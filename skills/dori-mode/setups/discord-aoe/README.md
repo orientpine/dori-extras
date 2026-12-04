@@ -311,7 +311,7 @@ you are signed in. `DORI_KAKAO_DEVICE_TYPE` (default `tablet`) picks the second-
 | `DORI_KAKAO_DISCOVER_MS` | `20000` | New-room discovery interval |
 | `DORI_KAKAO_NEW_ROOM_BACKLOG_S` | `600` | A room seen for the first time takes in its messages of the last this many seconds; older backlog is skipped |
 | `DORI_KAKAO_AUTH_FAILS` | `3` | `invalid access token (status -950)` replies in a row before the one refresh, and again before polling stops (below) |
-| `DORI_KAKAO_PROOF_SOCKET` | `dori-kakao-proof` | Linux abstract Unix attestation socket; `off` disables it. Normal watch only, never `--once` or `--mark-read` |
+| `DORI_KAKAO_PROOF_SOCKET` | `dori-kakao-proof` | Linux abstract Unix attestation socket; `off` disables it. Normal watch only, never `--once` or `--mark-read`. Native Windows has none: one `KAKAO_PROOF_OFF win32: ...` line and the watch goes on |
 | `DORI_KAKAO_ACCOUNT_FILE`, `DORI_KAKAO_DEVICE_TYPE` | none, `tablet` | Login only |
 
 - **Rooms.** Every chat the account is in is added to `kakao-rooms.json` (`KAKAO_NEW_ROOM`). `chat list` returns only rooms changed since the last sync and is usually empty once a sync state exists, so the watcher also adds every room in agent-messenger's `kakaotalk-sync-state-*.json` (in `AGENT_MESSENGER_CONFIG_DIR`, default `~/.config/agent-messenger`); such a room is named by its id. A room's first poll starts at its newest message (`KAKAO_CURSOR_INIT`): its backlog is neither taken in nor marked read.

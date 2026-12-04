@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { isOmoExecutable } from "./executable.ts";
 import { isRuntimeKind, type Ran, run, type Runner, type RunOptions } from "./run.ts";
 import { supervisionProblem } from "./supervision.ts";
@@ -132,7 +132,8 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
   if (heavyProblem) throw new ConfigError(`${path}: ${heavyProblem}`);
   // DORI_HEAVY_HOLD_DIR: the suite's own (test/preload.ts), so no test reads a hold this host really has on
   const heavyHoldDir: unknown = process.env["DORI_HEAVY_HOLD_DIR"] ?? merged.heavyHoldDir;
-  if (typeof heavyHoldDir !== "string" || !heavyHoldDir.startsWith("/")) throw new ConfigError(`${path}: heavyHoldDir (or DORI_HEAVY_HOLD_DIR) must be an absolute path every account on this host shares, not ${JSON.stringify(heavyHoldDir)}`);
+  // isAbsolute, not a leading "/": on native Windows an absolute path starts with a drive (C:\...)
+  if (typeof heavyHoldDir !== "string" || !isAbsolute(heavyHoldDir)) throw new ConfigError(`${path}: heavyHoldDir (or DORI_HEAVY_HOLD_DIR) must be an absolute path every account on this host shares, not ${JSON.stringify(heavyHoldDir)}`);
   if (!OWNER_SPEECHES.includes(merged.discord.ownerSpeech)) throw new ConfigError(`${path}: discord.ownerSpeech must be "" (follow discord.locale), "casual" or "polite", not ${JSON.stringify(merged.discord.ownerSpeech)}`);
   const env: unknown = merged.launchEnv;
   if (!env || typeof env !== "object" || Array.isArray(env) || Object.values(env).some((v) => typeof v !== "string")) throw new ConfigError(`${path}: launchEnv must map variable names to strings, e.g. {"CUDA_VISIBLE_DEVICES": ""}`);

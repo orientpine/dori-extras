@@ -8,7 +8,7 @@ import { cleanScratch, fakeKakao, inbox, json, msg, setup, ticker, type Msg } fr
 afterEach(cleanScratch);
 const SETUP = join(import.meta.dir, "..", "..", "setups", "discord-aoe");
 
-test("proofs use only messages received by this watcher, never owner rows appended to the inbox", async () => {
+test.skipIf(process.platform === "win32")("proofs use only messages received by this watcher, never owner rows appended to the inbox", async () => {
   const o = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" }, marked: { "100": "5" } });
   const received = { ...msg("6", 1, "synthetic *request*"), sent_at: Math.floor(Date.now() / 1000) };
   const w = ticker(o, fakeKakao({ "100": [received] }).runner);
@@ -70,11 +70,11 @@ test("Kakao watcher environment sets ids, mention, paths and intervals; nothing 
     owner: "1",
     mention: null,
     cli: "/bin/am",
-    lock: "/s/kakao.lock",
-    rooms: "/s/kakao-rooms.json",
-    cursors: "/s/kakao-cursors.json",
-    marked: "/s/kakao-markread.json",
-    gaveUp: "/s/kakao-markread-giveup.json", expired: "/s/kakao-auth-expired.json",
+    lock: join("/s", "kakao.lock"),
+    rooms: join("/s", "kakao-rooms.json"),
+    cursors: join("/s", "kakao-cursors.json"),
+    marked: join("/s", "kakao-markread.json"),
+    gaveUp: join("/s", "kakao-markread-giveup.json"), expired: join("/s", "kakao-auth-expired.json"),
     syncDir: join(homedir(), ".config", "agent-messenger"),
     inbox: "/i",
     pollMs: 5,
@@ -82,7 +82,7 @@ test("Kakao watcher environment sets ids, mention, paths and intervals; nothing 
     discoverMs: 7, newRoomBacklogS: 600, authFails: 3,
   });
   const off = kakaoOptions({ DORI_STATE_DIR: "/st", DORI_DISCORD_INBOX: "/d/inbox.jsonl" });
-  expect([off.self, off.cli, off.rooms, off.inbox, off.pollMs, off.sweepMs, off.discoverMs]).toEqual(["", "agent-messenger", "/st/kakao-rooms.json", "/d/inbox.jsonl", 8000, 300000, 20000]);
+  expect([off.self, off.cli, off.rooms, off.inbox, off.pollMs, off.sweepMs, off.discoverMs]).toEqual(["", "agent-messenger", join("/st", "kakao-rooms.json"), "/d/inbox.jsonl", 8000, 300000, 20000]);
 });
 
 test("a new message goes to the inbox and the monitor, own messages do not, and the room is marked read under the lock", async () => {

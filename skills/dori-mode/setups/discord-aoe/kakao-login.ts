@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { envFilePath, loadEnvFile, resolveInstance } from "../../scripts/src/config.ts";
-import { kakaoOptions } from "./kakao-watch.ts";
+import { kakaoOptions, takeKakaoLock } from "./kakao-watch.ts";
 
 export const readAccount = (text: string): { login: string; password: string } => {
   const lines = text.split("\n").map((l) => /^\s*([A-Z_]+)=(.*)$/.exec(l));
@@ -20,8 +20,8 @@ export const phoneLogin = (login: string, countryCode: string): string => {
   return `+${countryCode} ${digits.startsWith("0") ? digits.slice(1) : digits}`;
 };
 
-export const loginArgv = (lock: string, cli: string, login: string, passwordFile: string, deviceType: string): string[] =>
-  ["flock", lock, cli, "kakaotalk", "auth", "login", "--email", login, "--password-file", passwordFile, "--device-type", deviceType, "--pretty"];
+export const loginArgv = (cli: string, login: string, passwordFile: string, deviceType: string): string[] =>
+  [cli, "kakaotalk", "auth", "login", "--email", login, "--password-file", passwordFile, "--device-type", deviceType, "--pretty"];
 
 if (import.meta.main) {
   await resolveInstance(process.cwd());
@@ -42,12 +42,15 @@ if (import.meta.main) {
   const dir = mkdtempSync(join(tmpdir(), "kakao-login-"));
   const passwordFile = join(dir, "password");
   writeFileSync(passwordFile, account.password, { mode: 0o600 });
+  // the watcher's lock, waited for as long as it takes, held until the login is done
+  const release = await takeKakaoLock(options.lock);
   try {
-    const p = Bun.spawn(loginArgv(options.lock, options.cli, login, passwordFile, process.env["DORI_KAKAO_DEVICE_TYPE"] || "tablet"), { stdio: ["inherit", "inherit", "inherit"] });
+    const p = Bun.spawn(loginArgv(options.cli, login, passwordFile, process.env["DORI_KAKAO_DEVICE_TYPE"] || "tablet"), { stdio: ["inherit", "inherit", "inherit"] });
     const code = await p.exited;
     console.log(`KAKAO_LOGIN_EXIT ${code}`);
     process.exitCode = code;
   } finally {
+    release?.();
     rmSync(dir, { recursive: true, force: true });
   }
 }

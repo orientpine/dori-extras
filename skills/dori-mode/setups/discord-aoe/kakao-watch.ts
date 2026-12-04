@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { holdAdmission } from "../../scripts/src/checkpoint-lock.ts";
 import { envFilePath, loadEnvFile, resolveInstance } from "../../scripts/src/config.ts";
 import { appendInboxRow } from "../../scripts/src/inbox-append.ts";
 import { run, type Ran, type Runner } from "../../scripts/src/run.ts";
@@ -115,6 +116,32 @@ export const kakaoOptions = (env: Record<string, string | undefined>): KakaoOpti
     newRoomBacklogS: positive(env["DORI_KAKAO_NEW_ROOM_BACKLOG_S"], 600),
     authFails: positive(env["DORI_KAKAO_AUTH_FAILS"], 3),
   };
+};
+
+// Every agent-messenger call on the account holds <state dir>/kakao.lock: two logins on one device evict each other. It is
+// the fork's kernel lock on that file, which is never removed (holdAdmission): flock(2) on Unix, the very lock that
+// `flock <lock> agent-messenger ...` and kakao-system/kakao.py take, and on native Windows, which has no flock, an open
+// that shares nothing. The kernel lets go when the holder dies. Waits while another holder has it, until `until`; then
+// undefined.
+export const takeKakaoLock = async (lock: string, until: number = Infinity): Promise<(() => void) | undefined> => {
+  for (;;) {
+    const release = holdAdmission(lock, "exclusive");
+    if (release || Date.now() >= until) return release;
+    await Bun.sleep(50);
+  }
+};
+
+// A runner whose every command runs holding the lock. The wait for the lock counts in the call's time limit, as it did
+// when the command ran inside flock; a call that never got it fails with code 124 and ran nothing.
+export const lockedRunner = (lock: string, runner: Runner): Runner => async (argv, opts = {}) => {
+  const until = opts.timeoutMs ? Date.now() + opts.timeoutMs : Infinity;
+  const release = await takeKakaoLock(lock, until);
+  if (!release) return { code: 124, out: "", err: `${lock} still held by another KakaoTalk call (timeout)` };
+  try {
+    return await runner(argv, until === Infinity ? opts : { ...opts, timeoutMs: Math.max(1, until - Date.now()) });
+  } finally {
+    release();
+  }
 };
 
 const readJson = <T>(path: string, fallback: T): T => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : fallback);
@@ -252,9 +279,17 @@ export async function markReadConfirmed(open: OpenSession, long: (id: string) =>
   return { status, watermark: (await open(readMark)).mark };
 }
 
+// The script a CLI on PATH runs. npm installs a CLI on native Windows as a .cmd shim that starts
+// "%dp0%\node_modules\<package>\...\cli.js" (no symlink to resolve), so the script is read from the shim.
+export const cliScript = (path: string): string => {
+  if (!/\.cmd$/i.test(path)) return path;
+  const target = /"%dp0%\\([^"]+\.js)"/.exec(readFileSync(path, "utf8"))?.[1];
+  return target ? join(dirname(path), target) : path;
+};
+
 // The agent-messenger SDK the CLI ships with (its CLI has no sync, read-back or refresh), found next to the resolved CLI
 // script.
-const kakaoSdk = (o: KakaoOptions): string => join(dirname(realpathSync(Bun.which(o.cli) ?? o.cli)), "platforms", "kakaotalk", "index.js");
+const kakaoSdk = (o: KakaoOptions): string => join(dirname(cliScript(realpathSync(Bun.which(o.cli) ?? o.cli))), "platforms", "kakaotalk", "index.js");
 
 export type RefreshBack = { ok: true } | { ok: false; why: string };
 type StoredAccount = { account_id?: unknown; oauth_token?: string; refresh_token?: string; device_uuid?: string };

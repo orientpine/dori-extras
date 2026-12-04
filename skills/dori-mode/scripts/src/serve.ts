@@ -13,8 +13,10 @@ import type { Clock } from "./run.ts";
 export type Loop = { readonly tag: string; readonly argv: readonly string[] };
 
 // The host guard samples load, memory and disk with Unix tools (host-guard.ts); on native Windows it would read made-up
-// values, so it is left out there until it has a Windows sampler.
-export const serveLoops = (bun: string, cli: string, sessionWatch: string, platform: string = process.platform): Loop[] => [
+// values, so it is left out there until it has a Windows sampler. kakaoWatch: the KakaoTalk watcher
+// (setups/discord-aoe/kakao-watch.ts), given only for a Dori with its own Kakao account (DORI_KAKAO_SELF_ID set): it does
+// what dori-kakao-watch.service does on Linux.
+export const serveLoops = (bun: string, cli: string, sessionWatch: string, platform: string = process.platform, kakaoWatch?: string): Loop[] => [
   { tag: "watch", argv: [bun, cli, "watch"] },
   { tag: "freshness", argv: [bun, cli, "freshness", "--loop", "2"] },
   { tag: "dead-panes", argv: [bun, cli, "dead-panes", "--loop", "5"] },
@@ -22,6 +24,7 @@ export const serveLoops = (bun: string, cli: string, sessionWatch: string, platf
   { tag: "state-git", argv: [bun, cli, "state-git", "loop"] },
   { tag: "inbound", argv: [bun, cli, "inbound", "discord"] },
   { tag: "session-watch", argv: [bun, sessionWatch] },
+  ...(kakaoWatch ? [{ tag: "kakao", argv: [bun, kakaoWatch] }] : []),
 ];
 
 export type Running = { readonly lines: AsyncIterable<string>; readonly exited: Promise<number> };
