@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 export class CardError extends Error {}
@@ -14,11 +14,13 @@ export type Card = {
 
 export const cardIdPattern = "Q-[0-9a-f]{32}";
 const validId = new RegExp(`^${cardIdPattern}$`);
+export const forkIdPattern = "[A-Za-z0-9_-]+";
+const validForkId = new RegExp(`^${forkIdPattern}$`);
 
-function directory(): string {
+function directory(store = "cards"): string {
   const root = process.env.DORI_TOOLS_STATE?.trim();
   if (!root) throw new CardError("set DORI_TOOLS_STATE");
-  return resolve(root, "cards");
+  return resolve(root, store);
 }
 
 function missing(error: unknown): boolean {
@@ -36,7 +38,48 @@ export function readCard(id: string): { readonly path: string; readonly card: Ca
   }
 }
 
-export function findCardIdByMessage(channel: string, messageId: string): string | undefined {
+function object(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readForkCards(): readonly unknown[] {
+  const dir = process.env.DORI_TOOLS_FORK_CARDS?.trim();
+  if (!dir) return [];
+  let root: unknown;
+  try {
+    root = JSON.parse(readFileSync(join(dir, "questions.json"), "utf8"));
+  } catch (error) {
+    if (missing(error) || (error instanceof Error && "code" in error && error.code === "ENOTDIR")) return [];
+    if (error instanceof SyntaxError) throw new CardError("fork questions.json contains invalid JSON");
+    throw error;
+  }
+  const records = object(root) && "questions" in root ? root.questions : root;
+  return Array.isArray(records) ? records : object(records) ? Object.values(records) : [];
+}
+
+function parseForkCard(value: unknown): (Card & { readonly thread?: string }) | undefined {
+  if (!object(value)) return;
+  const { id, text, options, channel, thread, message, status, answer } = value;
+  if (typeof id !== "string" || !validForkId.test(id) || typeof text !== "string" ||
+      typeof channel !== "string" || typeof message !== "string" || !message ||
+      !Array.isArray(options) || !options.every((option): option is string => typeof option === "string")) return;
+  return {
+    id, question: text, options, channel, messageId: message,
+    thread: typeof thread === "string" ? thread : undefined,
+    answer: status === "open" && (answer == null || answer === "") ? undefined : "answered in fork",
+  };
+}
+
+export function readForkCard(id: string): ReturnType<typeof readCard> {
+  if (!validForkId.test(id)) return;
+  const card = readForkCards().map(parseForkCard).find((entry) => entry?.id === id);
+  if (!card) return;
+  // Reuse the native answer recorder, but its only destination is tool state.
+  const path = join(directory("fork-answers"), `${id}.json`);
+  return { path, card: existsSync(path) ? { ...card, answer: "answered in tool" } : card };
+}
+
+function findNativeCardIdByMessage(channel: string, messageId: string): string | undefined {
   let files: string[];
   try {
     files = readdirSync(directory());
@@ -48,6 +91,12 @@ export function findCardIdByMessage(channel: string, messageId: string): string 
     const record = readCard(id);
     return record?.card.channel === channel && record.card.messageId === messageId;
   });
+}
+
+export function findCardIdByMessage(channel: string, messageId: string): string | undefined {
+  return findNativeCardIdByMessage(channel, messageId) ??
+    readForkCards().map(parseForkCard).find((card) =>
+      card?.messageId === messageId && (card.channel === channel || card.thread === channel))?.id;
 }
 
 export function saveCard(card: Card, path = join(directory(), `${card.id}.json`)): void {
