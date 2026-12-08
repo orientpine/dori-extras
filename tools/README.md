@@ -28,3 +28,40 @@ running fork receiver before a switch.
 | `src/cards/` | question cards with buttons and their answers |
 | `src/keeper/` | lead wake/restart when the lead session is gone |
 | `src/vault/` | calling `vault-request` and wiring `check-card-discord` |
+
+## Lead keeper
+
+The keeper runs outside the harness. It reads the upstream `roles.json`, probes the registered Herdr pane or
+HC terminal, and prints `KEEPER_OK` or `KEEPER_DOWN since <UTC timestamp>`. An absent lead registration is down
+but not restartable: there is no runtime to reuse. An inconclusive probe reports `KEEPER_ERROR` and does not
+start anything.
+
+Run from this checkout:
+
+```sh
+DORI_HOME=/path/to/dori-home \
+DORI_UPSTREAM_CLI=/path/to/upstream/src/cli.ts \
+DORI_TOOLS_STATE=/path/to/keeper-state \
+bun src/keeper/main.ts check --dry-run
+```
+
+Omit `--dry-run` for live checks. Either that flag or a nonempty `DORI_TOOLS_SHADOW` makes the keeper probe and
+print its plan without writing state, opening a terminal, or registering a role. Use a dedicated
+`DORI_TOOLS_STATE` directory for each Dori home; don't run manual live checks concurrently with the timer.
+
+The grace period starts at the first observed down check (`KEEPER_GRACE_MIN`, default 2). Attempts are spaced by
+`KEEPER_RETRY_MIN` (default 10) and capped at `KEEPER_MAX` (default 3) per outage, including failed attempts.
+The keeper persists this budget in `keeper.json` across checks. It prints `KEEPER_STARTED <ref>` after upstream
+`role lead <ref>` succeeds, and `KEEPER_GAVE_UP` once if the lead is still down when the budget runs out.
+An observed live lead clears the outage. The keeper opens only the lead, not the duty or loop sessions.
+
+Use the same `DORI_AGENT_CMD`, `DORI_CMD`, and `DORI_PROMPTS_DIR` overrides as the original `dori up`, if any.
+Set `DORI_HERDR_SESSION` or `HC_SESSION` to select the same runtime instance when applicable. Set `KEEPER_CWD`
+to the original lead's working directory for unattended recovery; otherwise the keeper uses the directory
+reported by the old terminal, or its own working directory if the terminal is gone.
+
+The files in `systemd/` are user-unit templates, not installed by this repo. Before enabling them, point
+`WorkingDirectory` at your checkout and put the three required settings above in
+`~/.config/dori-tools/keeper.env` as `KEY=value` lines, plus any overrides. Use absolute paths and make sure
+the service's `PATH` contains Bun, the runtime binary, and the agent command (set `PATH` in that file if needed).
+The timer checks every ten minutes; grace and retry thresholds are evaluated only on a check.
