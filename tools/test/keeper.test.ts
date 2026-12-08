@@ -1,0 +1,182 @@
+import { expect, onTestFinished, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { check } from "../src/keeper/main.ts";
+import type { Run } from "../src/keeper/runtime.ts";
+
+const minute = 60_000;
+const epoch = Date.UTC(2026, 0, 1);
+const ok = (data?: object) => ({ code: 0, stdout: data ? JSON.stringify(data) : "", stderr: "" });
+const fail = (code: number, stderr: string) => ({ code, stdout: "", stderr });
+
+function fixture(backend: "herdr" | "hc" = "herdr") {
+  const home = mkdtempSync(join(tmpdir(), "keeper-"));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const roles = join(home, "roles.json");
+  const upstream = join(home, "upstream");
+  const state = join(home, "state's files");
+  const cli = join(upstream, "src", "cli.ts");
+  const env: Record<string, string> = {
+    DORI_HOME: home, DORI_UPSTREAM_CLI: cli, DORI_TOOLS_STATE: state, KEEPER_CWD: home,
+    DORI_AGENT_CMD: "/bin/omo --local", DORI_HERDR_SESSION: "test-only",
+  };
+  const mark = join(state, "keeper.json");
+  mkdirSync(join(upstream, "prompts"), { recursive: true });
+  writeFileSync(join(upstream, "prompts", "lead.md"), "{{dori}} example {{qaBrief}}");
+  const initial = backend === "hc" ? "hc:t1" : "w1:p1";
+  writeFileSync(roles, JSON.stringify({ lead: initial, duty: "hc:t9" }));
+
+  const actions = { opens: 0, roles: [] as string[], commands: [] as string[], probes: 0 };
+  const lines: string[] = [];
+  let condition = "gone";
+  let roleCode = 0;
+  const run: Run = async (argv) => {
+    const [bin, ...args] = argv;
+    if (bin === "bun" && args[0] === cli && args[1] === "role" && args[2] === "lead" && args[3]) {
+      actions.roles.push(args[3]);
+      if (roleCode) return fail(roleCode, "role unavailable");
+      writeFileSync(roles, JSON.stringify({ ...JSON.parse(readFileSync(roles, "utf8")), lead: args[3] }));
+      return ok();
+    }
+    if (bin === "herdr" && args[0] === "--session" && args[1] === "test-only") {
+      const [kind, command, id] = args.slice(2);
+      if (kind === "pane" && command === "get") {
+        actions.probes++;
+        if (condition === "error") return fail(1, "could not connect to runtime");
+        if (condition === "gone" || (condition === "replacement" && id === "w1:p1")) {
+          return fail(1, `pane ${id} not found`);
+        }
+        return ok({ result: { pane: { cwd: home, agent: condition === "shell" ? null : "omo" } } });
+      }
+      if (kind === "pane" && command === "process-info") {
+        return ok({ result: { process_info: { foreground_processes: [{ name: "omo", argv: ["omo"] }] } } });
+      }
+      if (kind === "workspace" && command === "create" && args.includes("--no-focus")) {
+        actions.opens++;
+        return ok({ result: { root_pane: { pane_id: `w${actions.opens + 1}:p1` } } });
+      }
+      if (kind === "pane" && command === "run" && id === `w${actions.opens + 1}:p1`) {
+        actions.commands.push(args[5]);
+        return ok();
+      }
+    }
+    if (bin === "hc" && args[0] === "--json") {
+      const [, action, id] = args;
+      if (action === "get") {
+        actions.probes++;
+        if (condition === "gone") return fail(3, '{"error":{"kind":"not_found"}}');
+        return ok({
+          state: "live", cwd: home, status: { state: "idle", app: "omo" },
+          foreground: { name: condition === "shell" ? "bash" : "omo" },
+        });
+      }
+      if (action === "run" && args.includes("dori.role=lead") && args.includes("--bg")) {
+        actions.opens++;
+        return ok({ address: `t${actions.opens + 1}` });
+      }
+      if (action === "send" && id === `t${actions.opens + 1}` && args[3] === "--") {
+        actions.commands.push(args[4]);
+        return ok();
+      }
+    }
+    throw new Error(`unexpected fake command ${JSON.stringify(argv)}`);
+  };
+  return {
+    home, cli, env, mark, roles, state, actions, lines,
+    condition: (next: string) => { condition = next; },
+    roleCode: (next: number) => { roleCode = next; },
+    check: (minutes: number, dryRun = false) => check({
+      env, run, now: () => epoch + minutes * minute, print: (line) => lines.push(line), dryRun,
+    }),
+  };
+}
+
+test("a live agent reports OK and clears the old outage", async () => {
+  const f = fixture();
+  await f.check(0);
+  f.condition("agent");
+  await f.check(2);
+  expect(f.lines.at(-1)).toBe("KEEPER_OK");
+  expect(f.actions.opens).toBe(0);
+  expect(existsSync(f.mark)).toBe(false);
+});
+
+test("a shell is down, but checks inside the grace period neither open nor register", async () => {
+  const f = fixture("hc");
+  f.condition("shell"); // HC's stale idle status is not a running agent.
+  await f.check(0);
+  await f.check(1);
+  expect(f.lines).toEqual(Array(2).fill("KEEPER_DOWN since 2026-01-01T00:00:00.000Z"));
+  expect(f.actions.opens).toBe(0);
+  expect(f.actions.roles).toEqual([]);
+});
+
+test.each([
+  ["herdr", "w2:p1"],
+  ["hc", "hc:t2"],
+] as const)("an expired grace opens one %s lead with the rendered upstream prompt and registers it", async (backend, ref) => {
+  const f = fixture(backend);
+  await f.check(0);
+  await f.check(2);
+  expect(f.actions.opens).toBe(1);
+  expect(f.actions.commands).toEqual([`/bin/omo --local --append-system-prompt '${f.state.replace("'", "'\\''")}/lead.md'`]);
+  expect(readFileSync(join(f.state, "lead.md"), "utf8")).toBe(
+    `DORI_HOME='${f.home}' bun '${f.cli}' example ${join(f.home, "upstream", "examples", "brief.md")}`,
+  );
+  expect(JSON.parse(readFileSync(f.roles, "utf8"))).toEqual({ lead: ref, duty: "hc:t9" });
+  expect(f.lines.at(-1)).toBe(`KEEPER_STARTED ${ref}`);
+});
+
+test("an outage's starts are spaced by the persisted retry interval", async () => {
+  const f = fixture();
+  f.env.KEEPER_RETRY_MIN = "3";
+  await f.check(0);
+  await f.check(2);
+  await f.check(4);
+  expect(f.actions.opens).toBe(1);
+  await f.check(5);
+  expect(f.actions.opens).toBe(2);
+});
+
+test("the retry limit prevents a fourth start and gives up only once", async () => {
+  const f = fixture();
+  for (const time of [0, 2, 12, 22, 32, 42]) await f.check(time);
+  expect(f.actions.opens).toBe(3);
+  expect(f.actions.roles).toEqual(["w2:p1", "w3:p1", "w4:p1"]);
+  expect(f.lines.filter((line) => line === "KEEPER_GAVE_UP")).toHaveLength(1);
+});
+
+test.each(["flag", "shadow"])("%s dry-run prints an eligible plan without launch, registration or writes", async (mode) => {
+  const f = fixture();
+  f.env.KEEPER_GRACE_MIN = "0";
+  if (mode === "shadow") f.env.DORI_TOOLS_SHADOW = join(f.home, "shadow.jsonl");
+  await f.check(0, mode === "flag");
+  expect(f.lines.at(-1)).toMatch(/^KEEPER_PLAN start lead on herdr .*then role lead <ref> \(eligible now\)$/);
+  expect(f.actions.opens).toBe(0);
+  expect(f.actions.roles).toEqual([]);
+  expect(existsSync(f.state)).toBe(false);
+});
+
+test("a runtime lookup failure is not evidence of a lost lead", async () => {
+  const f = fixture();
+  f.env.KEEPER_GRACE_MIN = "0";
+  f.condition("error");
+  await expect(f.check(0)).rejects.toThrow("herdr pane get exited 1");
+  expect(f.actions.opens).toBe(0);
+  expect(existsSync(f.mark)).toBe(false);
+});
+
+test("a lost role write does not open a duplicate when the replacement is still alive", async () => {
+  const f = fixture();
+  f.env.KEEPER_GRACE_MIN = "0";
+  f.roleCode(1);
+  await expect(f.check(0)).rejects.toThrow("upstream role lead w2:p1 exited 1");
+  f.roleCode(0);
+  // The old ref remains gone, while the newly created pane has a running agent.
+  f.condition("replacement");
+  await f.check(10);
+  expect(f.actions.opens).toBe(1);
+  expect(JSON.parse(readFileSync(f.roles, "utf8")).lead).toBe("w2:p1");
+  expect(f.lines.at(-1)).toBe("KEEPER_STARTED w2:p1");
+});

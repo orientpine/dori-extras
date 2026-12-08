@@ -1,0 +1,9 @@
+[Unit]
+Description=Check and recover the upstream Dori lead
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/dori-tools/keeper.env
+WorkingDirectory=%h/Documents/dori-tools
+ExecStart=/usr/bin/env bun src/keeper/main.ts check
+TimeoutStartSec=5min

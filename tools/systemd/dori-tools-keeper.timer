@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the upstream Dori lead every ten minutes
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+Unit=dori-tools-keeper.service
+
+[Install]
+WantedBy=timers.target
