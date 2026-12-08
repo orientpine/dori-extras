@@ -28,3 +28,28 @@ running fork receiver before a switch.
 | `src/cards/` | question cards with buttons and their answers |
 | `src/keeper/` | lead wake/restart when the lead session is gone |
 | `src/vault/` | calling `vault-request` and wiring `check-card-discord` |
+
+## Vault requests
+
+```sh
+bun src/vault/main.ts call vault-portal portal.fetch 'https://portal.example.invalid/status'
+bun src/vault/main.ts card-text vault-portal portal.publish report-1
+bun src/vault/main.ts call vault-portal portal.publish report-1 --card '<Discord Copy Message Link>'
+```
+
+For an outside write, the trusted lead generates the card body with `card-text`
+and posts it verbatim with the configured card bot: one operation per card, no
+edits. The description shows the request and its operands, so only use
+non-secret arguments safe for Discord and CLI visibility. Before posting, make
+sure the owner can identify the exact effect from the card; use immutable
+references or verify any referenced content via the operation helper. Do not
+let lanes substitute the description or the generated `vault:` line. The
+installed checker, not this CLI, verifies the owner's reaction and consumes the
+message link. Use the same account, name and arguments for `call`. If the result
+is uncertain, confirm the outside effect before retrying with a fresh approval.
+
+`call` forwards wrapper stdout and the exit code. A wrapper refusal remains exit
+2 and appears on stderr as `VAULT_REFUSED <reason>`; raw subprocess diagnostics
+are not echoed. With `DORI_TOOLS_SHADOW` set to a nonempty value, either subcommand
+prints a JSON argv preview to stdout, redacts operands and proof, and spawns
+nothing. A shadow preview is not a card body.
