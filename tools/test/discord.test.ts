@@ -168,6 +168,18 @@ test("replay CLI requires shadow and writes the contract queue offline", async (
   expect(await new Response(result.stderr).text()).toBe("");
   expect(await result.exited).toBe(0);
   expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
-    at: expect.any(Number), from: "discord", text: "[OWNER discord ch=10 msg=20] hello",
+    at: expect.any(Number), from: "discord", text: "[OWNER discord ch=10 msg=20] hello\n(files: undownloaded:photo.png)",
   });
+});
+
+test("a voice note that is not downloaded is still named", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-discord-"));
+  const f = fixture(dir.path, { downloads: false });
+  using state = f.state;
+  await f.intake.receive(message("20", {
+    content: "", flags: 1 << 13,
+    attachments: [{ filename: "voice message.ogg", url: "https://cdn.discordapp.com/attachments/10/99/v.ogg", content_type: "audio/ogg" }],
+  }), "rest");
+  expect(f.texts()).toEqual(["[OWNER discord ch=10 msg=20] \n(files: undownloaded:voice_message.ogg)"]);
+  expect(f.requests).toEqual([]);
 });

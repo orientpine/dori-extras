@@ -13,12 +13,15 @@ export async function readMedia(
   const { config, rest, warn } = deps;
   const paths: string[] = [];
   const attachments = message.attachments ?? [];
-  if (!config.downloads || !attachments.length) return { paths };
+  const safeName = (filename: string): string => filename.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(-180);
+  // A file not saved here is still named, so the lead knows the owner sent one (a voice note has no text).
+  if (!config.downloads) return { paths: attachments.map((a) => `undownloaded:${safeName(a.filename)}`) };
+  if (!attachments.length) return { paths };
   const dir = join(config.stateDir, "files", message.id);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   let audio: string | undefined;
   for (const [index, attachment] of attachments.entries()) {
-    const name = attachment.filename.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(-180);
+    const name = safeName(attachment.filename);
     const path = join(dir, `${index}-${name}`);
     try {
       await Bun.write(path, await rest.download(attachment.url));
@@ -27,6 +30,7 @@ export async function readMedia(
       if ((message.flags ?? 0) & VOICE || attachment.content_type?.startsWith("audio/") || AUDIO.test(name)) audio ??= path;
     } catch {
       rmSync(path, { force: true });
+      paths.push(`undownloaded:${name}`);
       warn(`attachment ${index} unavailable for message ${message.id}`);
     }
   }
