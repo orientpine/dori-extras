@@ -38,6 +38,7 @@ export async function backfill(deps: HistoryDeps): Promise<void> {
   for (const id of lanes.keys()) if (!cursors.has(id)) cursors.set(id, null);
 
   for (const [id, saved] of cursors) {
+    if (rest.aborted) return;
     try {
       const info = id === config.channel ? undefined : await intake.channel(id);
       if (info && info.type !== 1 && info.guild_id !== config.guild) continue;
@@ -51,6 +52,7 @@ export async function backfill(deps: HistoryDeps): Promise<void> {
       }
       state.checkpoint(id, messages.at(-1)?.id ?? after);
     } catch (error) {
+      if (rest.aborted) return;
       if (error instanceof DiscordHttpError && [403, 404].includes(error.status)) continue;
       warn(`history scan failed for channel ${id}; cursor retained`);
     }
@@ -67,6 +69,7 @@ async function historySince(rest: DiscordRest, channel: string, after: string): 
     messages = [];
     let before: string | undefined;
     for (;;) {
+      if (rest.aborted) throw new Error("stopping");
       const page: DiscordMessage[] = await rest.get<DiscordMessage[]>(
         `${path}?limit=100${before === undefined ? "" : `&before=${before}`}`,
       );

@@ -73,7 +73,8 @@ async function main(args: readonly string[]): Promise<void> {
   if (command === "run" && !token) throw new Error("set DORI_DISCORD_TOKEN");
   const config = configuration(shadow);
   const handoff = handoffFromEnv();
-  const rest = new DiscordRest({ token, shadow });
+  const stop = new AbortController();
+  const rest = new DiscordRest({ token, shadow, signal: stop.signal });
   using state = new DiscordState(config.stateDir, shadow);
   const deps = { config, rest, state, handoff, warn };
   const intake = new DiscordIntake(deps);
@@ -82,7 +83,6 @@ async function main(args: readonly string[]): Promise<void> {
     return;
   }
 
-  const stop = new AbortController();
   const abort = () => stop.abort();
   process.once("SIGINT", abort);
   process.once("SIGTERM", abort);

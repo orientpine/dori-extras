@@ -14,9 +14,19 @@ export class ShadowWrite extends Error {
 
 export class DiscordRest {
   constructor(
-    private readonly config: { readonly token: string; readonly shadow: boolean },
+    private readonly config: { readonly token: string; readonly shadow: boolean; readonly signal?: AbortSignal },
     private readonly transport: typeof fetch = fetch,
   ) {}
+
+  /** True once the intake is stopping: long scans end at the next request instead of holding the process. */
+  get aborted(): boolean {
+    return this.config.signal?.aborted ?? false;
+  }
+
+  private deadline(ms: number): AbortSignal {
+    const timeout = AbortSignal.timeout(ms);
+    return this.config.signal ? AbortSignal.any([timeout, this.config.signal]) : timeout;
+  }
 
   async request(method: string, path: `/${string}`, body?: unknown): Promise<Response> {
     if (this.config.shadow && method !== "GET") throw new ShadowWrite();
@@ -30,7 +40,7 @@ export class DiscordRest {
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         redirect: "error",
-        signal: AbortSignal.timeout(30_000),
+        signal: this.deadline(30_000),
       });
       if (response.ok) return response;
       // Retry explicit rate limits only. Do not repeat a write with an ambiguous outcome.
@@ -38,6 +48,7 @@ export class DiscordRest {
         const limit: { retry_after?: number } = await response.json();
         if (typeof limit.retry_after === "number" && limit.retry_after > 0 && limit.retry_after <= 60) {
           await Bun.sleep(Math.ceil(limit.retry_after * 1000));
+          this.config.signal?.throwIfAborted();
           continue;
         }
       }
@@ -56,7 +67,7 @@ export class DiscordRest {
         !["cdn.discordapp.com", "media.discordapp.net"].includes(target.hostname))
       throw new Error("Unexpected Discord attachment origin");
     const response = await this.transport(target, {
-      method: "GET", redirect: "error", signal: AbortSignal.timeout(60_000),
+      method: "GET", redirect: "error", signal: this.deadline(60_000),
     });
     if (!response.ok) throw new DiscordHttpError(response.status, "GET");
     return response;
