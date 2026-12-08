@@ -19,6 +19,40 @@ Tools that run beside the upstream Dori harness (sisyphuslabs/dori-superagent), 
 of calling the harness, and turns off every Discord write (no posts, no reactions). Used to compare against the
 running fork receiver before a switch.
 
+## Discord intake
+
+Run `bun src/discord/main.ts run` beside the upstream harness. The listener uses the bot's
+Gateway and REST API; enable the Message Content intent and give the bot access to read history
+and add reactions in the channels it watches. Use one receiver per state directory.
+
+| Environment variable | Purpose |
+|---|---|
+| `DORI_DISCORD_TOKEN` | Bot token (required in `run`; needed in `replay` only for REST metadata lookups) |
+| `DORI_DISCORD_GUILD`, `DORI_DISCORD_CHANNEL`, `DORI_DISCORD_OWNER` | Configured guild, owner channel and owner user IDs |
+| `DORI_DISCORD_OWNER_WEBHOOK` | Optional trusted webhook ID, accepted only in the owner channel |
+| `DORI_TOOLS_STATE` | Tool-owned directory for seen IDs, history cursors, eyes and `files/<message-id>/`; not Dori home |
+| `DORI_TOOLS_LANE_THREADS` | Optional JSON file mapping thread IDs to opening times (Unix milliseconds) |
+| `DORI_DISCORD_AUTO_UNEYE` | Set to `0` to keep 👀 after the bot later posts in that channel (default: remove) |
+| `DORI_TRANSCRIBE_CMD` | Optional JSON argv array; the downloaded audio path is appended as a single argument and stdout becomes the message text |
+| `DORI_TOOLS_SHADOW` | Queue JSONL output path instead of invoking the harness; disables all Discord REST writes and uses a separate cursor/seen database |
+| `DORI_TOOLS_SHADOW_DOWNLOADS` | `1` to download in shadow (default `0`, which also skips transcription) |
+| `DORI_HOME`, `DORI_UPSTREAM_CLI` | Upstream harness home and upstream `src/cli.ts` path; required for non-shadow handoff |
+
+Recovery scans the owner channel, its active threads, listed lane threads, and previously
+discovered channels. Live mode can open or look up the owner DM; shadow only scans a DM once
+known. An unlisted channel outside the owner channel is discovered when the owner mentions the
+bot or one of its roles, or replies to the bot. Unknown archived threads and unknown external
+mention channels are not enumerated on reconnect. Own-channel threads have normal history;
+other lane threads start at their opening time. Seen IDs are saved after successful handoff:
+a crash between the handoff and saving the ID can redeliver that message.
+
+Run `DORI_TOOLS_SHADOW=/path/to/output.jsonl bun src/discord/main.ts replay fixture.jsonl` to
+feed one REST message object per line through the same intake without opening a Gateway.
+Use a fresh `DORI_TOOLS_STATE` to replay the same IDs again. The owner channel can be replayed
+offline; other channels may need REST metadata to distinguish threads and DMs. Thread handoffs
+use the parent as `ch` and the actual thread ID as `thread`. Transcription failures retain the
+original text and any downloaded recording.
+
 ## Layout
 
 | dir | what |
