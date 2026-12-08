@@ -31,6 +31,7 @@ function fixture(backend: "herdr" | "hc" = "herdr") {
   const lines: string[] = [];
   let condition = "gone";
   let roleCode = 0;
+  let agents: number[] = [];
   const run: Run = async (argv) => {
     const [bin, ...args] = argv;
     if (bin === "bun" && args[0] === cli && args[1] === "role" && args[2] === "lead" && args[3]) {
@@ -86,11 +87,25 @@ function fixture(backend: "herdr" | "hc" = "herdr") {
     home, cli, env, mark, roles, state, actions, lines,
     condition: (next: string) => { condition = next; },
     roleCode: (next: number) => { roleCode = next; },
+    agentsInCwd: (pids: number[]) => { agents = pids; },
     check: (minutes: number, dryRun = false) => check({
-      env, run, now: () => epoch + minutes * minute, print: (line) => lines.push(line), dryRun,
+      env, run, now: () => epoch + minutes * minute, print: (line) => lines.push(line), dryRun, liveAgentsIn: () => agents,
     }),
   };
 }
+
+test("a live agent already in the lead's directory blocks a second lead on the same memory", async () => {
+  const f = fixture("hc");
+  f.agentsInCwd([4242]);
+  await f.check(0);
+  await f.check(2);
+  expect(f.lines.at(-1)).toMatch(/^KEEPER_REFUSED live agent in .* pid=4242:/);
+  expect(f.actions.opens).toBe(0);
+  expect(f.actions.roles).toEqual([]);
+  f.agentsInCwd([]);
+  await f.check(3);
+  expect(f.actions.opens).toBe(1);
+});
 
 test("a live agent reports OK and clears the old outage", async () => {
   const f = fixture();

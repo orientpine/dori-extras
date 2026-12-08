@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isShadow } from "../inbox/contract.ts";
 import { parseRef, record, refText, runtime } from "./runtime.ts";
@@ -11,7 +11,25 @@ type Check = {
   readonly now: () => number;
   readonly print: (line: string) => void;
   readonly dryRun?: boolean;
+  /** Pids of live agent sessions whose working directory is `cwd`; default scans /proc. */
+  readonly liveAgentsIn?: (cwd: string) => number[];
 };
+
+// An omo session's memory is chosen by its working directory, so a second lead there would write the same memory.
+const AGENT_ARGV = /senpi\/dist\/bundle\/cli\.js|(^|\/)omo(\s|$)/;
+export function procAgentsIn(cwd: string): number[] {
+  const pids: number[] = [];
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      if (readlinkSync(`/proc/${entry}/cwd`) !== cwd) continue;
+      if (AGENT_ARGV.test(readFileSync(`/proc/${entry}/cmdline`, "utf8").replaceAll("\0", " "))) pids.push(Number(entry));
+    } catch {
+      // A process that exited or belongs to another user is not this user's live agent.
+    }
+  }
+  return pids;
+}
 
 type Outage = {
   readonly since: number;
@@ -80,7 +98,7 @@ function leadLaunch(env: Env, home: string, cli: string) {
   return { rendered, agent };
 }
 
-export async function check({ env, run, now, print, dryRun }: Check): Promise<void> {
+export async function check({ env, run, now, print, dryRun, liveAgentsIn = procAgentsIn }: Check): Promise<void> {
   const homeSetting = env["DORI_HOME"];
   const cliSetting = env["DORI_UPSTREAM_CLI"];
   const stateDir = env["DORI_TOOLS_STATE"];
@@ -138,6 +156,11 @@ export async function check({ env, run, now, print, dryRun }: Check): Promise<vo
     return registered && refText(registered) === oldText;
   };
   if (!current()) throw new Error("lead registration changed during the check");
+  const busy = candidate ? [] : liveAgentsIn(cwd);
+  if (busy.length > 0) {
+    print(`KEEPER_REFUSED live agent in ${cwd} pid=${busy.join(",")}: not starting a second lead on the same memory`);
+    return;
+  }
   const attempt = { ...outage, attempts: outage.attempts + 1, lastAttempt: now(), pending: undefined };
   save(attempt);
   let started = candidate;
