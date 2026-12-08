@@ -130,6 +130,11 @@ HC terminal, and prints `KEEPER_OK` or `KEEPER_DOWN since <UTC timestamp>`. An a
 but not restartable: there is no runtime to reuse. An inconclusive probe reports `KEEPER_ERROR` and does not
 start anything.
 
+Before opening a lead it refuses with `KEEPER_REFUSED` while any live omo agent already runs in the target working
+directory: omo picks an agent's memory from its working directory, so a second lead there would write the same memory.
+Under systemd the environment file must name the HC session (`HC_SESSION`, `HC_TERMINAL_SOCKET`); without them `hc` asks
+another session, cannot see the lead and reports it down.
+
 Run from this checkout:
 
 ```sh
