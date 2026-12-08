@@ -28,3 +28,29 @@ running fork receiver before a switch.
 | `src/cards/` | question cards with buttons and their answers |
 | `src/keeper/` | lead wake/restart when the lead session is gone |
 | `src/vault/` | calling `vault-request` and wiring `check-card-discord` |
+
+## Question cards
+
+With `DORI_TOOLS_STATE` and `DORI_DISCORD_TOKEN` set, run:
+
+```sh
+bun src/cards/main.ts ask --channel 123 --question "Which plan?" \
+  --option "Plan A" --option "Plan B" --recommended 2
+```
+
+Use the Discord channel or thread ID. Cards support one to nine numbered options;
+`--recommended` is one-based and defaults to the first option. `ask` prints the
+card ID and message link and saves the record under `$DORI_TOOLS_STATE/cards/`.
+
+Run one Discord intake per state directory. Intake passes interactions to
+`handleInteraction`; it accepts only the configured owner's choice on the posted
+message. For text replies, intake must verify the author is the owner, use
+`findCardIdByMessage(channel, repliedToMessageId)`, then call
+`answerFromText(cardId, text)`. The first accepted answer wins; replies in text
+close the local record without editing Discord. Both routes send an `[ANSWER …]`
+line through the inbox handoff. The saved answer line remains available for
+manual recovery if the handoff fails.
+
+`DORI_TOOLS_SHADOW` forbids `ask`. For comparisons, point shadow intake at a
+separate state directory seeded with the card records to compare; it records
+and hands off answers without responding to or editing any Discord message.
