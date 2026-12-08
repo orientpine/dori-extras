@@ -110,9 +110,18 @@ close the local record without editing Discord. Both routes send an `[ANSWER …
 line through the inbox handoff. The saved answer line remains available for
 manual recovery if the handoff fails.
 
+For cutover, set `DORI_TOOLS_FORK_CARDS` to the fork's card directory. Owner
+picks and “other” modal answers still work on open fork cards, and the same
+reply lookup recognizes their original channel or thread and message ID.
+The intake reads `questions.json` without changing it or `answers.jsonl`.
+Answer receipts go to `$DORI_TOOLS_STATE/fork-answers/<id>.json` so a card
+cannot hand off a second answer. With the setting absent or the store missing,
+fork interactions are ignored.
+
 `DORI_TOOLS_SHADOW` forbids `ask`. For comparisons, point shadow intake at a
-separate state directory seeded with the card records to compare; it records
-and hands off answers without responding to or editing any Discord message.
+separate state directory seeded with any native card records to compare; it
+can read the same fork directory as live intake. Shadow records and hands off
+answers without opening modals, responding to interactions, or editing Discord.
 
 ## Lead keeper
 
