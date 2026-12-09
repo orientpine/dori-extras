@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../src/bridge/config.ts";
+import { discordFromEnv } from "../src/bridge/discord.ts";
 import { check } from "../src/bridge/main.ts";
 import { shadowHandoff } from "../src/inbox/contract.ts";
 import type { Handoff, QueuedMessage } from "../src/inbox/contract.ts";
@@ -20,11 +21,13 @@ function fixture() {
   });
   const files = new Map([[inbox, ""], [reports, ""]]);
   const output = join(dir, "shadow.jsonl");
+  const discordOutput = join(dir, "discord.jsonl");
   const state = join(dir, "bridge.json");
   const log: string[] = [];
   const checkOnce = (selected = config, handoff: Handoff = shadowHandoff(output, () => 42)) => check(selected, dir, {
     log: line => log.push(line),
     handoff,
+    discord: discordFromEnv({ DORI_TOOLS_SHADOW: discordOutput }),
     run: async argv => {
       const [command, account, tail, flag, offset, separator, file, ...extra] = argv;
       if (command !== "node-dori-do" || account !== "work-account" || tail !== "tail" ||
@@ -46,8 +49,29 @@ function fixture() {
     }
   };
   const ids = () => lines().map(message => / id=([^\]]+)/.exec(message.text)?.[1]);
-  return { checkOnce, config, files, ids, lines, log, state };
+  return { checkOnce, config, files, ids, lines, log, state, discordOutput };
 }
+
+test("a calendar override posts a KST reminder once per event, without a lead notification", async () => {
+  const f = fixture();
+  const destination = `discord:${123_456_789_012_345_678n}`;
+  const config = parseConfig({
+    prefix: f.config.prefix,
+    sources: [{ ...f.config.sources[0], kinds: ["watch", "calendar-soon"], routes: {
+      "calendar-soon": { to: destination, body: true, template: "calendar-soon" },
+    } }],
+  });
+  await f.checkOnce(config);
+  f.files.set(inbox, row("event-1", { kind: "calendar-soon", summary: "Fixture\nReminder", start_iso: "2026-12-09T16:07:00Z" }) +
+    row("bad", { kind: "calendar-soon", summary: "Wrong", start_iso: "bad-time" }) + row("ordinary"));
+  await f.checkOnce(config);
+  f.files.set(reports, row("event-1", { kind: "calendar-soon", summary: "Duplicate", start_iso: "2026-12-09T16:08:00Z" }));
+  await f.checkOnce(config);
+  expect(readFileSync(f.discordOutput, "utf8").trimEnd().split("\n").map(line => JSON.parse(line))).toEqual([
+    { to: destination, text: "곧 시작: Fixture Reminder 01:07" },
+  ]);
+  expect(f.ids()).toEqual(["ordinary"]);
+});
 
 test("first-run seeding never replays complete or partially written history", async () => {
   const f = fixture();

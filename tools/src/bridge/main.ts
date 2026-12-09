@@ -4,11 +4,13 @@ import { handoffFromEnv } from "../inbox/contract.ts";
 import type { Handoff } from "../inbox/contract.ts";
 import { kindToken, object, parseConfig } from "./config.ts";
 import type { BridgeConfig, Source } from "./config.ts";
+import { discordFromEnv } from "./discord.ts";
+import type { DiscordPost } from "./discord.ts";
 import { hash, readState, writeState } from "./state.ts";
 import type { Cursor } from "./state.ts";
 
 type Run = (argv: readonly string[]) => Promise<{ readonly code: number; readonly stdout: Buffer }>;
-type BridgeIO = { readonly run: Run; readonly handoff: Handoff; readonly log: (line: string) => void };
+type BridgeIO = { readonly run: Run; readonly handoff: Handoff; readonly discord: DiscordPost; readonly log: (line: string) => void };
 const EMPTY: Cursor = { offset: 0, anchorBytes: 0, anchorHash: "", discardFragment: false };
 const LF = 10;
 
@@ -40,6 +42,9 @@ const token = (value: unknown): string | undefined =>
   typeof value === "string" && /^[A-Za-z0-9_.:@/+%=-]{1,512}$/.test(value) ? value :
     typeof value === "number" && Number.isSafeInteger(value) ? String(value) : undefined;
 
+const kst = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const oneLine = (text: string): string => Array.from(text).slice(0, 500).join("").replace(/[\x00\r\n\u2028\u2029]/g, " ");
+
 function notice(line: Buffer, source: Source, report: boolean) {
   let raw: unknown;
   try {
@@ -57,8 +62,19 @@ function notice(line: Buffer, source: Source, report: boolean) {
     (lane && typeof time === "string" && /^\d{4}-\d\d-\d\dT/.test(time) && Number.isFinite(Date.parse(time))
       ? `${lane}@${new Date(time).toISOString()}:${row.kind}` : undefined);
   if (!ref) return undefined;
+  const route = source.routes?.get(row.kind);
+  if (route) {
+    const start = typeof row.start_iso === "string" && /Z$/.test(row.start_iso) ? Date.parse(row.start_iso) : NaN;
+    const title = typeof row.summary === "string" ? oneLine(row.summary).trim() : "";
+    if (!token(row.id) || !title || !Number.isFinite(start)) return undefined;
+    return {
+      key: hash(JSON.stringify([source.name, row.kind, ref])),
+      text: `곧 시작: ${title} ${kst.format(start)}`,
+      channel: route.channel,
+    };
+  }
   const body = source.body ? (typeof row.text === "string" ? row.text : row.content) : undefined;
-  const content = typeof body === "string" ? Array.from(body).slice(0, 500).join("").replace(/[\x00\r\n\u2028\u2029]/g, " ") : "";
+  const content = typeof body === "string" ? oneLine(body) : "";
   return { key: hash(JSON.stringify([source.name, ref])), text: `[BRIDGE ${source.name} kind=${row.kind} id=${ref}] ${content}` };
 }
 
@@ -110,8 +126,11 @@ export async function check(config: BridgeConfig, stateDir: string, io: BridgeIO
         if (entry && !state.delivered.has(entry.key)) {
           try {
             // Upstream HELD is terminal: the pane may already have received it; do not resend.
-            const status = await io.handoff(entry.text, `bridge:${source.name}`);
-            if (status === "HELD") io.log(`BRIDGE_HELD ${label}`);
+            if (entry.channel) await io.discord(entry.channel, entry.text);
+            else {
+              const status = await io.handoff(entry.text, `bridge:${source.name}`);
+              if (status === "HELD") io.log(`BRIDGE_HELD ${label}`);
+            }
           } catch (error) {
             if (!(error instanceof Error)) throw error;
             io.log(`BRIDGE_HANDOFF_FAILED ${label}`);
@@ -143,6 +162,7 @@ if (import.meta.main) {
     const config = parseConfig(JSON.parse(readFileSync(configPath, "utf8")));
     const ok = await check(config, stateDir, {
       handoff: handoffFromEnv(),
+      discord: discordFromEnv(),
       log: console.log,
       run: async argv => {
         const child = Bun.spawn([...argv], {
