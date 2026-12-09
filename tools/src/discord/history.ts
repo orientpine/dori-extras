@@ -36,12 +36,23 @@ export async function backfill(deps: HistoryDeps): Promise<void> {
     if (!(error instanceof ShadowWrite)) warn("owner DM discovery failed");
   }
   for (const id of lanes.keys()) if (!cursors.has(id)) cursors.set(id, null);
+  const additionalChannels = new Set([
+    ...(config.pairChannel ? [config.pairChannel] : []),
+    ...(config.watchBots?.length ? config.watchChannels ?? [] : []),
+  ]);
+  for (const id of additionalChannels) if (!cursors.has(id)) cursors.set(id, null);
 
   for (const [id, saved] of cursors) {
     if (rest.aborted) return;
     try {
       const info = id === config.channel ? undefined : await intake.channel(id);
       if (info && info.type !== 1 && info.guild_id !== config.guild) continue;
+      if (saved === null && additionalChannels.has(id) && id !== config.channel) {
+        const [latest] = await rest.get<DiscordMessage[]>(`/channels/${id}/messages?limit=1`);
+        if (latest && (latest.channel_id !== id || !isId(latest.id))) throw new Error("Invalid Discord history baseline");
+        state.checkpoint(id, latest?.id ?? "0");
+        continue;
+      }
       const openedAt = info && isThread(info) && info.parent_id !== config.channel ? lanes.get(id) : undefined;
       const floor = openedAt === undefined ? "0" : openedSnowflake(openedAt);
       const after = saved && newer(saved, floor) ? saved : floor;
@@ -81,5 +92,6 @@ async function historySince(rest: DiscordRest, channel: string, after: string): 
       before = oldest.id;
     }
   }
-  return messages.sort((a, b) => newer(a.id, b.id) ? 1 : newer(b.id, a.id) ? -1 : 0);
+  return messages.filter(message => newer(message.id, after))
+    .sort((a, b) => newer(a.id, b.id) ? 1 : newer(b.id, a.id) ? -1 : 0);
 }

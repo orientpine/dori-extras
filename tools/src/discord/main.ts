@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
-import { createReadStream } from "node:fs";
-import { resolve } from "node:path";
+import { createReadStream, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { handoffFromEnv, isShadow } from "../inbox/contract.ts";
 import { listen } from "./listener.ts";
@@ -12,14 +13,49 @@ import { DiscordState, isId } from "./state.ts";
 const warn = (event: string) => console.error(`discord: ${event}`);
 
 function requiredId(name: string): string {
-  const value = process.env[name];
+  const value = process.env[name]?.trim();
   if (!isId(value)) throw new Error(`set ${name} to a Discord ID`);
   return value;
 }
 
+function idList(name: string): string[] {
+  const ids = (process.env[name] ?? "").split(/[\s,]+/).filter(Boolean);
+  if (!ids.every(isId)) throw new Error(`invalid ${name}`);
+  return ids;
+}
+
+function mentionSettings(): Pick<IntakeConfig, "callNames" | "mentionRoleIds"> {
+  const file = process.env.DORI_CONFIG ?? join(homedir(), ".dori", "config.json");
+  let raw: unknown;
+  try { raw = JSON.parse(readFileSync(file, "utf8")); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT" && !process.env.DORI_CONFIG) return {};
+    throw new Error("invalid DORI_CONFIG (Discord settings unavailable)");
+  }
+  if (!raw || typeof raw !== "object" || !("discord" in raw) || !raw.discord || typeof raw.discord !== "object")
+    return {};
+  const words = raw.discord;
+  const strings = (value: unknown): string[] => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || !value.every(item => typeof item === "string"))
+      throw new Error("invalid DORI_CONFIG (Discord settings must be string lists)");
+    return value;
+  };
+  return {
+    callNames: strings("callNames" in words ? words.callNames : undefined),
+    mentionRoleIds: strings("mentionRoleIds" in words ? words.mentionRoleIds : undefined),
+  };
+}
+
 function configuration(shadow: boolean): IntakeConfig {
-  const ownerWebhook = process.env.DORI_DISCORD_OWNER_WEBHOOK || undefined;
+  const ownerWebhook = process.env.DORI_DISCORD_OWNER_WEBHOOK?.trim() || undefined;
   if (ownerWebhook !== undefined && !isId(ownerWebhook)) throw new Error("invalid DORI_DISCORD_OWNER_WEBHOOK");
+  const pairChannel = process.env.DORI_DISCORD_PAIR_CHANNEL?.trim() || undefined;
+  if (pairChannel !== undefined && !isId(pairChannel)) throw new Error("invalid DORI_DISCORD_PAIR_CHANNEL");
+  const pattern = process.env.DORI_DISCORD_WATCH_MATCH?.trim();
+  let watchMatch: RegExp | undefined;
+  try { if (pattern) watchMatch = new RegExp(pattern); }
+  catch { throw new Error("invalid DORI_DISCORD_WATCH_MATCH"); }
   const state = process.env.DORI_TOOLS_STATE;
   if (!state) throw new Error("set DORI_TOOLS_STATE to a tool-owned directory");
   let transcribe: string[] | undefined;
@@ -36,6 +72,11 @@ function configuration(shadow: boolean): IntakeConfig {
     channel: requiredId("DORI_DISCORD_CHANNEL"),
     owner: requiredId("DORI_DISCORD_OWNER"),
     ownerWebhook, stateDir: resolve(state), transcribe,
+    pairChannel, pairBots: idList("DORI_DISCORD_PAIR_BOT"),
+    watchChannels: idList("DORI_DISCORD_WATCH_CHANNELS"),
+    watchBots: idList("DORI_DISCORD_WATCH_BOTS"),
+    watchMatch,
+    ...mentionSettings(),
     laneFile: process.env.DORI_TOOLS_LANE_THREADS,
     downloads: !shadow || process.env.DORI_TOOLS_SHADOW_DOWNLOADS === "1",
     autoUnEye: process.env.DORI_DISCORD_AUTO_UNEYE !== "0",

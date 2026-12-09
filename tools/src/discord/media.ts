@@ -1,10 +1,13 @@
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { DiscordMessage, IntakeConfig } from "./message.ts";
+import type { Attachment, DiscordMessage, IntakeConfig } from "./message.ts";
 import type { DiscordRest } from "./rest.ts";
 
 const AUDIO = /\.(m4a|mp4|caf|wav|mp3|ogg|oga|opus|aac|flac|webm)$/i;
 const VOICE = 1 << 13;
+
+export const isAudio = (a: Attachment): boolean =>
+  Boolean(a.content_type?.startsWith("audio/") || AUDIO.test(a.filename));
 
 export async function readMedia(
   message: DiscordMessage,
@@ -27,7 +30,7 @@ export async function readMedia(
       await Bun.write(path, await rest.download(attachment.url));
       chmodSync(path, 0o600);
       paths.push(path);
-      if ((message.flags ?? 0) & VOICE || attachment.content_type?.startsWith("audio/") || AUDIO.test(name)) audio ??= path;
+      if ((message.flags ?? 0) & VOICE || isAudio(attachment)) audio ??= path;
     } catch {
       rmSync(path, { force: true });
       paths.push(`undownloaded:${name}`);

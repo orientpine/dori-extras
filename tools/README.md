@@ -30,6 +30,10 @@ and add reactions in the channels it watches. Use one receiver per state directo
 | `DORI_DISCORD_TOKEN` | Bot token (required in `run`; needed in `replay` only for REST metadata lookups) |
 | `DORI_DISCORD_GUILD`, `DORI_DISCORD_CHANNEL`, `DORI_DISCORD_OWNER` | Configured guild, owner channel and owner user IDs |
 | `DORI_DISCORD_OWNER_WEBHOOK` | Optional trusted webhook ID, accepted only in the owner channel |
+| `DORI_DISCORD_PAIR_CHANNEL`, `DORI_DISCORD_PAIR_BOT` | Shared pair channel and its peer bot IDs (comma or whitespace separated); all listed peer posts are delivered without eyes, whether or not they call this Dori |
+| `DORI_DISCORD_WATCH_CHANNELS`, `DORI_DISCORD_WATCH_BOTS` | Comma- or whitespace-separated channel and author IDs; both must match to deliver an alert |
+| `DORI_DISCORD_WATCH_MATCH` | Optional regular expression replacing the default `새로 확인된 문제\|신규 실패: (?!없음)\|반복 실패` alert filter |
+| `DORI_CONFIG` | Optional existing Dori config path (default `~/.dori/config.json`); reads `discord.mentionRoleIds` and `discord.callNames` |
 | `DORI_TOOLS_STATE` | Tool-owned directory for seen IDs, history cursors, eyes and `files/<message-id>/`; not Dori home |
 | `DORI_TOOLS_LANE_THREADS` | Optional JSON file mapping thread IDs to opening times (Unix milliseconds) |
 | `DORI_DISCORD_AUTO_UNEYE` | Set to `0` to keep 👀 after the bot later posts in that channel (default: remove) |
@@ -38,8 +42,15 @@ and add reactions in the channels it watches. Use one receiver per state directo
 | `DORI_TOOLS_SHADOW_DOWNLOADS` | `1` to download in shadow (default `0`, which also skips transcription) |
 | `DORI_HOME`, `DORI_UPSTREAM_CLI` | Upstream harness home and upstream `src/cli.ts` path; required for non-shadow handoff |
 
-Recovery scans the owner channel, its active threads, listed lane threads, and previously
-discovered channels. Live mode can open or look up the owner DM; shadow only scans a DM once
+Pair, peer, watch, and mention handoffs use the fork's JSON inbox row as the `send lead` text,
+including the original channel, author, reply ID, and attachment metadata. Peer and watch
+rows are not owner requests. An unrelated user or bot cannot route a post by mentioning
+this bot or its roles.
+
+Recovery scans the owner channel, its active threads, listed lane threads, pair and watch
+channels, and previously discovered channels. The first scan of a pair or watch channel
+without a cursor records its latest message as a baseline without delivering old history.
+Subsequent scans recover only IDs newer than the saved cursor. Live mode can open or look up the owner DM; shadow only scans a DM once
 known. An unlisted channel outside the owner channel is discovered when the owner mentions the
 bot or one of its roles, or replies to the bot. Unknown archived threads and unknown external
 mention channels are not enumerated on reconnect. Own-channel threads have normal history;
@@ -58,7 +69,7 @@ original text and any downloaded recording.
 | dir | what |
 |---|---|
 | `src/inbox/` | the handoff contract (text format, live and shadow writers) |
-| `src/discord/` | owner-message intake from Discord: owner channel, its threads, DMs, mentions, open-lane threads, eyes, attachments, voice, owner webhook, backfill |
+| `src/discord/` | Discord intake: owner channel, threads, DMs, pair and watch channels, mentions, eyes, attachments, voice, webhooks, backfill |
 | `src/cards/` | question cards with buttons and their answers |
 | `src/keeper/` | lead wake/restart when the lead session is gone |
 | `src/vault/` | calling `vault-request` and wiring `check-card-discord` |
