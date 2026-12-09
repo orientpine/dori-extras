@@ -42,7 +42,10 @@ export async function listen(options: ListenerOptions): Promise<void> {
             track(intake.receive(event.d, "gateway"), "Discord message intake failed; history cursor not advanced");
             break;
           case "INTERACTION_CREATE":
-            track(Promise.resolve().then(() => cards(event.d, { handoff, shadow, owner: config.owner })), "Discord card handling failed");
+            track(Promise.resolve().then(() => cards(event.d, {
+              handoff, shadow, owner: config.owner,
+              callbackStatus: status => warn(`Discord card callback HTTP ${status}`),
+            })), "Discord card handling failed");
             break;
         }
       },

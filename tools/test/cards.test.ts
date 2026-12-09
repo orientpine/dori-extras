@@ -124,7 +124,7 @@ test("non-owner click is refused without a handoff", async () => {
   expect(requests[0]?.body).toMatchObject({ type: 4, data: { flags: 64 } });
 });
 
-test("a repeated click does not edit or hand off a second time", async () => {
+test("a repeated click is acknowledged without editing or handing off a second time", async () => {
   const { click } = await postedCard();
   await handleInteraction(click, deps);
   requests.length = 0;
@@ -132,7 +132,25 @@ test("a repeated click does not edit or hand off a second time", async () => {
   await handleInteraction({ ...click, id: "556" }, deps);
 
   expect(delivered).toHaveLength(1);
-  expect(requests).toEqual([]);
+  expect(requests).toMatchObject([{ body: { type: 4, data: { flags: 64 } } }]);
+});
+
+test.each([3, 5])("native callback is the first REST call and precedes saving and handoff (type %i)", async (type) => {
+  const { click, cardId } = await postedCard();
+  requests.length = 0;
+  const ev = type === 3 ? click : { ...click, type, data: { custom_id: `dori-card:${cardId}`, components: [
+    { type: 18, component: { type: 4, custom_id: "answer", value: "Native answer" } },
+  ] } };
+  const handoff: CardDeps["handoff"] = async (text, from) => {
+    expect(requests).toMatchObject([{ method: "POST", auth: null, body: { type: 7, data: { components: [] } } }]);
+    if (type === 5) expect(requests[0]?.body.data?.content).toContain("Native answer");
+    return deps.handoff(text, from);
+  };
+  await handleInteraction({ ...ev, type }, { ...deps, handoff, callbackStatus: status => {
+    expect(status).toBe(204);
+    expect(JSON.parse(readFileSync(join(state, "cards", `${cardId}.json`), "utf8")).answer).toBeUndefined();
+  } });
+  expect(delivered).toHaveLength(1);
 });
 
 test("a copied button on a different message is not a recorded card", async () => {
@@ -176,5 +194,5 @@ test("an owner text reply closes the card and uses the configured handoff", asyn
     { at: expect.any(Number), from: "discord", text: `[ANSWER card=${cardId} text=Neither plan]` },
   ]);
   expect(delivered).toEqual([]);
-  expect(requests).toEqual([]);
+  expect(requests).toMatchObject([{ body: { type: 4, data: { flags: 64 } } }]);
 });

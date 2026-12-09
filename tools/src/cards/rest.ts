@@ -3,6 +3,7 @@ import { CardError } from "./store.ts";
 export async function discordRequest(path: string, request: {
   readonly body?: object;
   readonly authenticated: boolean;
+  readonly onStatus?: (status: number) => void;
 }): Promise<Response> {
   const headers = new Headers({ "Content-Type": "application/json" });
   if (request.authenticated) {
@@ -20,6 +21,7 @@ export async function discordRequest(path: string, request: {
     // Fetch errors can contain the interaction URL, including its credential.
     throw new CardError("Discord request failed");
   }
+  request.onStatus?.(response.status);
   if (!response.ok) throw new CardError(`Discord request failed (HTTP ${response.status})`);
   return response;
 }

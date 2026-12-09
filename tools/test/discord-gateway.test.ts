@@ -109,6 +109,67 @@ test("Gateway READY scans saved cursors and lane floors, forwards interactions, 
   expect([...new Set(requests.map(request => request.split(" ")[0]))]).toEqual(["GET"]);
 });
 
+test("Gateway dispatches the card callback while message handoff and history are still pending", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-gateway-priority-"));
+  using state = new DiscordState(dir.path, true);
+  const config: IntakeConfig = { guild: "9", channel: "10", owner: "1", downloads: false,
+    autoUnEye: false, stateDir: dir.path };
+  const stop = new AbortController();
+  const history = Promise.withResolvers<void>();
+  const message = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const warnings: string[] = [];
+  const fake = async (input: RequestInfo | URL) => {
+    if (new URL(String(input)).pathname.endsWith("/threads/active")) {
+      order.push("history blocked");
+      await history.promise;
+      return Response.json({ threads: [] });
+    }
+    return Response.json([]);
+  };
+  const deps = {
+    config, state, warn: (line: string) => { warnings.push(line); },
+    rest: new DiscordRest({ token: "fake-only", shadow: true }, Object.assign(fake, { preconnect: fetch.preconnect })),
+    handoff: async () => {
+      order.push("handoff blocked");
+      pending.resolve();
+      await message.promise;
+      return "QUEUED";
+    },
+  };
+  let gateway: FakeGateway | undefined;
+  const listener = listen({
+    ...deps, intake: new DiscordIntake(deps), token: "fake-only", shadow: true, signal: stop.signal,
+    cards: async (_ev, { callbackStatus }) => {
+      order.push("card callback");
+      callbackStatus?.(204);
+      return true;
+    },
+    open: () => gateway = new FakeGateway(() => {
+      gateway?.packet({ op: 0, t: "READY", s: 1, d: { user: { id: "2" } } });
+      gateway?.packet({ op: 0, t: "MESSAGE_CREATE", s: 2, d: {
+        id: "11", guild_id: "9", channel_id: "10", author: { id: "1" }, content: "owner message",
+        timestamp: "2026-01-01T00:00:00.000Z",
+      } });
+    }),
+  });
+  try {
+    await pending.promise;
+    gateway?.packet({ op: 0, t: "INTERACTION_CREATE", s: 3, d: { id: "12", type: 3, token: "fake" } });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(order).toHaveLength(3);
+    expect(order.slice(0, 2).sort()).toEqual(["handoff blocked", "history blocked"]);
+    expect(order[2]).toBe("card callback");
+    expect(warnings).toEqual(["Discord card callback HTTP 204"]);
+  } finally {
+    history.resolve();
+    message.resolve();
+    stop.abort();
+    await listener;
+  }
+});
+
 test("Gateway delivers voice only from the owner webhook in an allowed channel and reacts there", async () => {
   using dir = mkdtempDisposableSync(join(tmpdir(), "dori-owner-hook-"));
   using state = new DiscordState(dir.path, false);
