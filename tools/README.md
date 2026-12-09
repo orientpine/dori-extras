@@ -29,7 +29,8 @@ and add reactions in the channels it watches. Use one receiver per state directo
 |---|---|
 | `DORI_DISCORD_TOKEN` | Bot token (required in `run`; needed in `replay` only for REST metadata lookups) |
 | `DORI_DISCORD_GUILD`, `DORI_DISCORD_CHANNEL`, `DORI_DISCORD_OWNER` | Configured guild, owner channel and owner user IDs |
-| `DORI_DISCORD_OWNER_WEBHOOK` | Optional trusted webhook ID, accepted only in the owner channel |
+| `DORI_DISCORD_OWNER_WEBHOOK` | Optional trusted webhook ID for the owner channel and any channels listed below |
+| `DORI_DISCORD_OWNER_WEBHOOK_CHANNELS` | Optional comma- or space-separated channel IDs for the same owner webhook; reconnect backfill starts at the newest message if no cursor exists |
 | `DORI_DISCORD_PAIR_CHANNEL`, `DORI_DISCORD_PAIR_BOT` | Shared pair channel and its peer bot IDs (comma or whitespace separated); all listed peer posts are delivered without eyes, whether or not they call this Dori |
 | `DORI_DISCORD_WATCH_CHANNELS`, `DORI_DISCORD_WATCH_BOTS` | Comma- or whitespace-separated channel and author IDs; both must match to deliver an alert |
 | `DORI_DISCORD_WATCH_MATCH` | Optional regular expression replacing the default `새로 확인된 문제\|신규 실패: (?!없음)\|반복 실패` alert filter |

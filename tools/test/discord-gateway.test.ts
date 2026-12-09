@@ -109,11 +109,79 @@ test("Gateway READY scans saved cursors and lane floors, forwards interactions, 
   expect([...new Set(requests.map(request => request.split(" ")[0]))]).toEqual(["GET"]);
 });
 
-test("Gateway READY baselines new pair/watch channels and recovers only newer rows across restart, without writes", async () => {
+test("Gateway delivers voice only from the owner webhook in an allowed channel and reacts there", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-owner-hook-"));
+  using state = new DiscordState(dir.path, false);
+  const config = {
+    guild: "9", channel: "10", owner: "1", ownerWebhook: "3", ownerWebhookChannels: ["40"],
+    downloads: true, autoUnEye: true, stateDir: dir.path,
+    transcribe: [process.execPath, "-e", 'console.log(await Bun.file(process.argv.at(-1)).text())'],
+  };
+  const stop = new AbortController();
+  const rows: string[] = [];
+  const requests: string[] = [];
+  const warnings: string[] = [];
+  const record = {
+    guild_id: "9", channel_id: "40", author: { id: "3", bot: true }, webhook_id: "3",
+    timestamp: "2026-01-01T00:00:00.000Z", type: 19, message_reference: { message_id: "99" },
+    attachments: [{ filename: "voice.m4a", url: "https://cdn.discordapp.com/voice.m4a" }],
+  };
+  const fake = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { pathname } = new URL(String(input));
+    const request = `${init?.method} ${pathname.replace("/api/v10", "")}`;
+    requests.push(request);
+    switch (request) {
+      case "GET /voice.m4a": return new Response("recording transcript");
+      case "GET /guilds/9/threads/active": return Response.json({ threads: [] });
+      case "POST /users/@me/channels": return Response.json({ id: "12", type: 1 });
+      case "GET /channels/40":
+      case "GET /channels/41": return Response.json({ id: pathname.split("/").at(-1), type: 0, guild_id: "9" });
+      case "GET /channels/10/messages":
+      case "GET /channels/12/messages":
+      case "GET /channels/40/messages": return Response.json([]);
+      default:
+        if (request.startsWith("PUT ")) return new Response(null, { status: 204 });
+        throw new Error(`unexpected HTTP request ${request}`);
+    }
+  };
+  const deps = {
+    config, state, rest: new DiscordRest({ token: "fake-only", shadow: false }, Object.assign(fake, { preconnect: fetch.preconnect })),
+    handoff: async (text: string) => { rows.push(text); return "sent"; },
+    warn: (event: string) => { warnings.push(event); },
+  };
+  await listen({
+    ...deps, intake: new DiscordIntake(deps), token: "fake-only", shadow: false, signal: stop.signal,
+    open: () => {
+      const socket = new FakeGateway(() => {
+        const gatewayMessages = [
+          { ...record, id: "100" },
+          { ...record, id: "101", webhook_id: "4", author: { id: "4", bot: true } },
+          { ...record, id: "102", channel_id: "41" },
+          { ...record, id: "103", webhook_id: undefined },
+        ];
+        socket.packet({ op: 0, t: "READY", s: 1, d: { user: { id: "2" } } });
+        for (const [index, d] of gatewayMessages.entries())
+          socket.packet({ op: 0, t: "MESSAGE_CREATE", s: index + 2, d });
+        setImmediate(() => stop.abort());
+      });
+      return socket;
+    },
+  });
+  expect(rows).toEqual([
+    `[OWNER discord ch=40 msg=100 via=voice reply=99] recording transcript\n(files: ${join(dir.path, "files", "100", "0-voice.m4a")})`,
+  ]);
+  expect(requests.filter(request => request === "GET /voice.m4a" || request.startsWith("PUT "))).toEqual([
+    "GET /voice.m4a", `PUT /channels/40/messages/100/reactions/${encodeURIComponent("👀")}/@me`,
+  ]);
+  expect(warnings).toEqual([]);
+});
+
+test("Gateway READY baselines new pair/watch/webhook channels and recovers only newer rows across restart, without writes", async () => {
   using dir = mkdtempDisposableSync(join(tmpdir(), "dori-peer-backfill-"));
   const config: IntakeConfig = {
     guild: "9", channel: "10", owner: "1", downloads: false, autoUnEye: true, stateDir: dir.path,
     pairChannel: "40", pairBots: ["4"], watchChannels: ["41"], watchBots: ["5"], watchMatch: /FAILED/,
+    ownerWebhook: "3", ownerWebhookChannels: ["42"],
   };
   const rows: string[] = [];
   const requests: string[] = [];
@@ -126,6 +194,8 @@ test("Gateway READY baselines new pair/watch channels and recovers only newer ro
   const oldWatch = message("201", "41", "5", "old FAILED");
   const alert = message("203", "41", "5", "new FAILED");
   const skipped = message("204", "41", "5", "healthy");
+  const oldHook = { ...message("300", "42", "3", "old recording"), webhook_id: "3" };
+  const hook = { ...message("301", "42", "3", "new recording"), webhook_id: "3" };
 
   for (const restart of [false, true]) {
     using state = new DiscordState(dir.path, true);
@@ -139,11 +209,14 @@ test("Gateway READY baselines new pair/watch channels and recovers only newer ro
         case "/channels/10/messages": return Response.json([]);
         case "/channels/40": return Response.json({ id: "40", type: 0, guild_id: "9" });
         case "/channels/41": return Response.json({ id: "41", type: 0, guild_id: "9" });
+        case "/channels/42": return Response.json({ id: "42", type: 0, guild_id: "9" });
         case "/channels/40/messages":
           return Response.json(restart ? [pair, oldPair, message("101", "40", "4", "coordination")] : [oldPair]);
         case "/channels/41/messages":
-          setImmediate(() => stop.abort());
           return Response.json(restart ? [skipped, oldWatch, alert] : [oldWatch]);
+        case "/channels/42/messages":
+          setImmediate(() => stop.abort());
+          return Response.json(restart ? [hook, oldHook] : [oldHook]);
         default: throw new Error(`unexpected HTTP request ${path}`);
       }
     };
@@ -167,17 +240,22 @@ test("Gateway READY baselines new pair/watch channels and recovers only newer ro
         return gateway;
       },
     });
-    expect(state.channels().filter(row => ["40", "41"].includes(row.channel)).sort((a, b) => a.channel.localeCompare(b.channel))).toEqual([
+    expect(state.channels().filter(row => ["40", "41", "42"].includes(row.channel)).sort((a, b) => a.channel.localeCompare(b.channel))).toEqual([
       { channel: "40", cursor: restart ? "102" : "100" },
       { channel: "41", cursor: restart ? "204" : "201" },
+      { channel: "42", cursor: restart ? "301" : "300" },
     ]);
   }
-  expect(rows.map(line => { const { scope, id } = JSON.parse(line); return `${id} ${scope}`; }).sort()).toEqual([
+  expect(rows.filter(line => line.startsWith("[OWNER"))).toEqual([
+    "[OWNER discord ch=42 msg=301 via=owner-webhook] new recording",
+  ]);
+  expect(rows.filter(line => line.startsWith("{")).map(line => { const { scope, id } = JSON.parse(line); return `${id} ${scope}`; }).sort()).toEqual([
     "101 pair-bot", "102 pair-bot", "203 watch", "205 mention",
   ]);
-  expect(requests.filter(line => /\/4[01]\/messages/.test(line))).toEqual([
-    "GET /channels/40/messages?limit=1", "GET /channels/41/messages?limit=1",
-    "GET /channels/40/messages?after=100&limit=100", "GET /channels/41/messages?after=201&limit=100",
+  expect(requests.filter(line => /\/4[012]\/messages/.test(line))).toEqual([
+    "GET /channels/42/messages?limit=1", "GET /channels/40/messages?limit=1", "GET /channels/41/messages?limit=1",
+    "GET /channels/42/messages?after=300&limit=100", "GET /channels/40/messages?after=100&limit=100",
+    "GET /channels/41/messages?after=201&limit=100",
   ]);
   expect(requests.every(line => line.startsWith("GET "))).toBe(true);
 });

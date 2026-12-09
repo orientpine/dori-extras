@@ -72,6 +72,7 @@ function configuration(shadow: boolean): IntakeConfig {
     channel: requiredId("DORI_DISCORD_CHANNEL"),
     owner: requiredId("DORI_DISCORD_OWNER"),
     ownerWebhook, stateDir: resolve(state), transcribe,
+    ownerWebhookChannels: idList("DORI_DISCORD_OWNER_WEBHOOK_CHANNELS"),
     pairChannel, pairBots: idList("DORI_DISCORD_PAIR_BOT"),
     watchChannels: idList("DORI_DISCORD_WATCH_CHANNELS"),
     watchBots: idList("DORI_DISCORD_WATCH_BOTS"),

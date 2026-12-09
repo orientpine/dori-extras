@@ -44,6 +44,7 @@ export type IntakeConfig = {
   readonly channel: string;
   readonly owner: string;
   readonly ownerWebhook?: string;
+  readonly ownerWebhookChannels?: readonly string[];
   readonly pairChannel?: string;
   readonly pairBots?: readonly string[];
   readonly watchChannels?: readonly string[];
@@ -152,25 +153,26 @@ export class DiscordIntake {
     const fromPairBot = channelId === config.pairChannel && config.pairBots?.includes(message.author.id);
     const fromWatch = config.watchChannels?.includes(channelId) && config.watchBots?.includes(message.author.id) &&
       (config.watchMatch ?? WATCH_MATCH).test(message.content ?? "");
-    const hookHere = message.webhook_id && channelId === config.channel &&
-      (message.guild_id === config.guild || source === "rest");
-    const webhook = hookHere && message.webhook_id === config.ownerWebhook;
-    const unknownRecording = hookHere && !config.ownerWebhook && message.attachments?.some(isAudio);
+    const guildHook = message.webhook_id && (message.guild_id === config.guild || source === "rest");
+    const webhook = guildHook && message.webhook_id === config.ownerWebhook &&
+      (channelId === config.channel || config.ownerWebhookChannels?.includes(channelId));
+    const unknownRecording = guildHook && channelId === config.channel &&
+      !config.ownerWebhook && message.attachments?.some(isAudio);
     const owner = !message.webhook_id && !message.author.bot && message.author.id === config.owner;
     if (!webhook && !unknownRecording && !fromPairBot && !fromWatch && !owner) return;
     // Replays may lack READY; resolve identity before treating an allowlisted bot as a peer.
-    if ((fromPairBot || fromWatch) && message.author.id === await this.identity()) return;
+    if (!webhook && (fromPairBot || fromWatch) && message.author.id === await this.identity()) return;
 
     let channel = channelId;
     let thread: string | undefined;
     const scope = channelId === config.channel ? "channel" : "dm";
     let routed: Parameters<typeof scopedLine>[1] | undefined = unknownRecording ? "unknown-webhook" : undefined;
-    if (channelId !== config.channel && (source === "rest" || message.guild_id)) {
+    if (channelId !== config.channel && (source === "rest" || (!webhook && message.guild_id))) {
       // REST messages omit guild_id, including messages from guild channels.
       const info = source === "rest" || (channelId !== config.pairChannel && !fromWatch)
         ? await this.channel(channelId) : undefined;
       if (info && info.guild_id !== config.guild && info.type !== 1) return;
-      if (info?.type !== 1) {
+      if (!webhook && info?.type !== 1) {
         if (channelId === config.pairChannel) routed = fromPairBot ? "pair-bot" : "pair";
         else if (fromWatch) routed = "watch";
         else {
