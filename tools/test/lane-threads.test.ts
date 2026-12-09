@@ -1,20 +1,48 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { provision } from "../src/discord/lane-threads.ts";
+import { provision, run } from "../src/discord/lane-threads.ts";
 import { DiscordRest } from "../src/discord/rest.ts";
+import { overlap, terms } from "../src/discord/thread-match.ts";
 
 const channel = "123456789012345678";
 const guild = "223456789012345678";
 const id = "323456789012345678";
 
-function fake(mode?: "uncertain" | "rejected") {
+type FakeThread = {
+  id: string; name: string; parent_id?: string; type?: number; guild_id?: string;
+  locked?: boolean; archivedAt?: number; first?: string; firstStatus?: number;
+};
+
+const raw = (t: FakeThread) => ({
+  id: t.id, name: t.name, parent_id: t.parent_id ?? channel, type: t.type ?? 11, guild_id: t.guild_id ?? guild,
+  thread_metadata: { locked: t.locked ?? false, archived: t.archivedAt !== undefined,
+    archive_timestamp: new Date(t.archivedAt ?? Date.now()).toISOString() },
+});
+
+function fake(mode?: "uncertain" | "rejected", threads: FakeThread[] = []) {
   const posts: { path: string; body: unknown }[] = [];
+  const reads: string[] = [];
   const request: (...args: Parameters<typeof fetch>) => Promise<Response> = async (input, init) => {
-    const path = new URL(String(input)).pathname.replace("/api/v10", "");
-    if (init?.method === "GET" && path === `/channels/${channel}`)
-      return Response.json({ id: channel, guild_id: guild, type: 0 });
+    const url = new URL(String(input));
+    const path = url.pathname.replace("/api/v10", "");
+    if (init?.method === "GET") {
+      reads.push(`${path}${url.search}`);
+      if (path === `/channels/${channel}`) return Response.json({ id: channel, guild_id: guild, type: 0 });
+      if (path === `/guilds/${guild}/threads/active`)
+        return Response.json({ threads: threads.filter(t => t.archivedAt === undefined).map(raw) });
+      if (path === `/channels/${channel}/threads/archived/public`)
+        return Response.json({ threads: threads.filter(t => t.archivedAt !== undefined).map(raw), has_more: false });
+      const thread = threads.find(t => path.startsWith(`/channels/${t.id}`));
+      if (thread && path.endsWith("/messages")) {
+        if (url.search !== `?after=${thread.id}&limit=1`) throw new Error("unexpected starter query");
+        if (thread.firstStatus) return new Response(null, { status: thread.firstStatus });
+        return Response.json(thread.first ? [{ content: thread.first }] : []);
+      }
+      if (thread) return Response.json(raw(thread));
+      return new Response(null, { status: 404 });
+    }
     const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     posts.push({ path, body });
     if (path === `/channels/${channel}/threads`) {
@@ -22,13 +50,254 @@ function fake(mode?: "uncertain" | "rejected") {
       if (mode === "rejected") return new Response(null, { status: 403 });
       return Response.json({ id, parent_id: channel, type: 11 });
     }
-    if (path === `/channels/${id}/messages`) return Response.json({ id: "423456789012345678" });
+    if (path.endsWith("/messages")) return Response.json({ id: "423456789012345678" });
     throw new Error("unexpected route");
   };
-  return { rest: new DiscordRest({ token: "fake", shadow: false }, Object.assign(request, {
-    preconnect: fetch.preconnect,
-  })), posts };
+  const transport = Object.assign(request, { preconnect: fetch.preconnect });
+  return { rest: new DiscordRest({ token: "fake", shadow: false }, transport), transport, posts, reads };
 }
+
+function lane(home: string, key: string, brief: string): void {
+  mkdirSync(join(home, "lanes"), { recursive: true });
+  mkdirSync(join(home, "briefs"), { recursive: true });
+  writeFileSync(join(home, "lanes", `${key}.json`), JSON.stringify({ key, status: "working" }));
+  writeFileSync(join(home, "briefs", `${key}.md`), brief);
+}
+
+function notes() {
+  const sent: string[] = [];
+  return { sent, notify: async (text: string) => { sent.push(text); return "QUEUED"; } };
+}
+
+const bound = (home: string, key: string): string =>
+  JSON.parse(readFileSync(join(home, "lane-thread-map.json"), "utf8"))[key].threadId;
+
+const old = "523456789012345678";
+const other = "623456789012345678";
+
+test("similarity: thread words found in the lane, Korean particles, generic words, two-word floor", () => {
+  expect([...terms("KINS v3 덱 — 업무 확인 1500000000000000007")]).toEqual(["kins", "v3"]);
+  expect(overlap(terms("kins-deck-v4 로컬 LLM 비교"), terms("로컬 LLM"))).toBe(1);
+  expect(overlap(terms("연금을 수령해"), terms("연금 수령"))).toBe(1);
+  expect(overlap(terms("통화 요금"), terms("통화"))).toBe(0);
+  expect(overlap(terms("로컬 모델 통화"), terms("로컬 LLM 비교 테스트"))).toBe(0);
+  expect(overlap(terms("cohere 통화 품질"), terms("통화 품질 개선 실험"))).toBe(0.5);
+  expect(overlap(terms("업무 확인"), terms("업무 확인"))).toBe(0);
+});
+
+test("Thread line posts the opener into that archived thread and opens nothing", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "kins-v4", `# KINS v4\nThread: ${old}\n\n목표: 덱을 고쳐.`);
+  const { rest, posts } = fake(undefined, [{ id: old, name: "로컬 LLM", archivedAt: Date.now() - 86_400_000 }]);
+  const { sent, notify } = notes();
+
+  await provision({ home: home.path, channel, guild }, rest, undefined, notify);
+
+  expect(posts.map(post => post.path)).toEqual([`/channels/${old}/messages`]);
+  expect(bound(home.path, "kins-v4")).toBe(old);
+  expect(sent).toEqual([]);
+});
+
+for (const [why, thread] of [
+  ["locked", { id: old, name: "잠긴 스레드", locked: true }],
+  ["outside the channel", { id: old, name: "다른 채널", parent_id: other }],
+  ["missing", { id: other, name: "없는 스레드" }],
+] as const) {
+  test(`a ${why} Thread line is refused and the lane falls back to a new thread`, async () => {
+    using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+    lane(home.path, "job", `# 새 도구\nThread: ${old}\n목표: 검증해.`);
+    const { rest, posts } = fake(undefined, [thread]);
+    const { sent, notify } = notes();
+
+    await provision({ home: home.path, channel, guild }, rest, undefined, notify);
+
+    expect(posts.map(post => post.path)).toEqual([`/channels/${channel}/threads`, `/channels/${id}/messages`]);
+    expect(sent).toEqual([`[REPORT] lane-threads: new lane thread ${id} for job (no related thread found)`]);
+  });
+}
+
+test("no Thread line: a related open thread name is reused instead of opening one", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "kins-v3", "# KINS v3 로컬 LLM 비교\n목표: 덱을 만들어.");
+  const { rest, posts } = fake(undefined, [
+    { id: other, name: "통화" },
+    { id: old, name: "로컬 LLM" },
+  ]);
+  const { sent, notify } = notes();
+
+  await provision({ home: home.path, channel, guild }, rest, undefined, notify);
+
+  expect(posts.map(post => post.path)).toEqual([`/channels/${old}/messages`]);
+  expect(bound(home.path, "kins-v3")).toBe(old);
+  expect(sent).toEqual([]);
+});
+
+test("first message of a recently archived thread matches; week-old archives are ignored", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "cohere-eval", "# Cohere 음성 평가\n목표: 비교해.");
+  const { rest, posts } = fake(undefined, [
+    { id: other, name: "Cohere 음성", archivedAt: Date.now() - 8 * 86_400_000 },
+    { id: old, name: "통화", archivedAt: Date.now() - 3_600_000, first: "Cohere 음성 시험" },
+  ]);
+
+  await provision({ home: home.path, channel, guild }, rest, undefined, notes().notify);
+
+  expect(posts.map(post => post.path)).toEqual([`/channels/${old}/messages`]);
+});
+
+test("two related lanes in one run share the thread the first one opened", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "deck-a", "# KINS 발표 수정\n목표: 고쳐.");
+  lane(home.path, "deck-b", "# KINS 발표 그림\n목표: 그려.");
+  const { rest, posts } = fake();
+  const { sent, notify } = notes();
+
+  await provision({ home: home.path, channel, guild }, rest, undefined, notify);
+
+  expect(posts.filter(post => post.path.endsWith("/threads"))).toHaveLength(1);
+  expect([bound(home.path, "deck-a"), bound(home.path, "deck-b")]).toEqual([id, id]);
+  expect(sent).toHaveLength(1);
+});
+
+test("sensitive lanes never match: unrelated finance briefs each open their own thread", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "fin-a", "# 연금 수령\n목표: 확인해.");
+  lane(home.path, "fin-b", "# 보험 세금\n목표: 확인해.");
+  const { rest, posts, reads } = fake(undefined, [
+    { id: old, name: "재정 업무 확인" },
+    { id: other, name: "연금 수령" },
+  ]);
+  const { sent, notify } = notes();
+
+  await provision({ home: home.path, channel, guild }, rest, undefined, notify);
+
+  expect(posts.filter(post => post.path.endsWith("/threads"))).toHaveLength(2);
+  expect(reads.some(read => read.includes("/threads/active") || read.includes("/messages"))).toBe(false);
+  expect(sent).toHaveLength(2);
+});
+
+test("category-named threads are never candidates, even when their first message overlaps", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "deck", "# KINS 발표 자료\n목표: 고쳐.");
+  const { rest, posts } = fake(undefined, [{ id: old, name: "회사 업무 정리", first: "KINS 발표 자료" }]);
+
+  await provision({ home: home.path, channel, guild }, rest);
+
+  expect(posts.map(post => post.path)).toEqual([`/channels/${channel}/threads`, `/channels/${id}/messages`]);
+});
+
+test("a refused first message scores nothing and the scan goes on", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "cohere", "# Cohere 음성 평가\n목표: 비교해.");
+  const { rest, posts } = fake(undefined, [
+    { id: other, name: "지워진 스레드", firstStatus: 403 },
+    { id: old, name: "통화", first: "Cohere 음성 시험" },
+  ]);
+
+  await provision({ home: home.path, channel, guild }, rest);
+
+  expect(posts.map(post => post.path)).toEqual([`/channels/${old}/messages`]);
+});
+
+test("a server error on a first message stops the run before any write", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "cohere", "# Cohere 음성 평가\n목표: 비교해.");
+  const { rest, posts } = fake(undefined, [{ id: old, name: "통화", firstStatus: 503 }]);
+
+  await expect(provision({ home: home.path, channel, guild }, rest)).rejects.toThrow("(503)");
+  expect(posts).toEqual([]);
+});
+
+test("first-message lookups stop at 30 per run, newest threads first", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "deck", "# KINS 발표 자료\n목표: 고쳐.");
+  const many = Array.from({ length: 35 }, (_, i) => ({ id: `7234567890123456${String(i).padStart(2, "0")}`, name: `스레드${i}` }));
+  const { rest, reads } = fake(undefined, many);
+
+  await provision({ home: home.path, channel, guild }, rest);
+
+  const looked = reads.filter(read => read.includes("/messages"));
+  expect(looked).toHaveLength(30);
+  expect(looked[0]).toStartWith(`/channels/${many[34]?.id}/`);
+});
+
+async function logged(stream: "log" | "error", body: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const spy = spyOn(console, stream).mockImplementation((...args: unknown[]) => { lines.push(args.join(" ")); });
+  try { await body(); } finally { spy.mockRestore(); }
+  return lines;
+}
+
+test("a one-word thread name or first message does not capture an unrelated lane", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "rename", "# 통화 녹음 파일 이름 바꾸기\n목표: 바꿔.");
+  const { rest, posts } = fake(undefined, [{ id: old, name: "통화", first: "통화" }]);
+
+  await provision({ home: home.path, channel, guild }, rest);
+
+  expect(posts.map(post => post.path)).toEqual([`/channels/${channel}/threads`, `/channels/${id}/messages`]);
+});
+
+test("a Thread line naming the channel itself is refused and falls through", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "job", `# 새 도구\nThread: ${channel}\n목표: 검증해.`);
+  const { rest, posts } = fake();
+
+  const lines = await logged("log", () => provision({ home: home.path, channel, guild }, rest));
+
+  expect(lines).toContain(`LANE_THREAD_LINE_REJECTED job ${channel} channel, not a thread`);
+  expect(bound(home.path, "job")).toBe(id);
+  expect(posts[0]?.path).toBe(`/channels/${channel}/threads`);
+});
+
+test("a sensitive lane with a valid Thread line binds to that thread", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "fin", `# 연금 수령\nThread: ${old}\n목표: 확인해.`);
+  const { rest, posts } = fake(undefined, [{ id: old, name: "연금 승인 자료 준비" }]);
+
+  await provision({ home: home.path, channel, guild }, rest);
+
+  expect(posts).toEqual([{ path: `/channels/${old}/messages`,
+    body: { content: "재정 일: 재정 업무 확인", allowed_mentions: { parse: [] }, flags: 4 } }]);
+  expect(bound(home.path, "fin")).toBe(old);
+});
+
+test("a failed lead notice keeps the new binding and logs LANE_THREAD_NOTIFY_ERROR", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "job", "# 새 도구\n목표: 검증해.");
+  const { rest } = fake();
+
+  const lines = await logged("error", () => provision({ home: home.path, channel, guild }, rest, undefined,
+    async () => { throw new Error("send lead exited 1"); }));
+
+  expect(lines).toEqual([`LANE_THREAD_NOTIFY_ERROR job ${id} send lead exited 1`]);
+  expect(bound(home.path, "job")).toBe(id);
+});
+
+test("the entry point provisions without lead-handoff configuration", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "job", "# 새 도구\n목표: 검증해.");
+  const { transport, posts } = fake();
+  const env = { DORI_HOME: home.path, DORI_DISCORD_TOKEN: "fake", DORI_DISCORD_CHANNEL: channel, DORI_DISCORD_GUILD: guild };
+
+  const lines = await logged("error", () => run(["check"], env, transport));
+
+  expect(bound(home.path, "job")).toBe(id);
+  expect(posts).toHaveLength(2);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toStartWith(`LANE_THREAD_NOTIFY_ERROR job ${id} set DORI_HOME and DORI_UPSTREAM_CLI`);
+});
+
+test("reviewed openers keep the old path: no matching, one new thread per group", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  const jobs = [{ keys: ["legacy"], name: "로컬 LLM", line: "로컬 LLM 일." }];
+  const { rest, posts, reads } = fake(undefined, [{ id: old, name: "로컬 LLM" }]);
+
+  await provision({ home: home.path, channel, guild }, rest, jobs);
+
+  expect(posts.map(post => post.path)).toEqual([`/channels/${channel}/threads`, `/channels/${id}/messages`]);
+  expect(reads).toEqual([`/channels/${channel}`]);
+});
 
 test("discovers open lane, publishes only the goal's first sentence, and leaves intake map alone on rerun", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));

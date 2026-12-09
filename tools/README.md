@@ -17,6 +17,40 @@ sensitive brief; the rules cannot infer private context from unlabelled prose.
 No report or ready message is forwarded. The lead can send a reviewed summary
 to the bound thread separately.
 
+Related work stays in its existing thread. Each unbound lane picks one route,
+logged as `LANE_THREAD_BOUND <keys> <thread> via=thread-line|matched|new`:
+
+1. **Thread line**: a brief line `Thread: <17-20 digit id>` binds the lane to
+   that thread if it is a public, unlocked thread of `DORI_DISCORD_CHANNEL` (the
+   channel itself is refused). An archived thread is reopened by the opener post. A
+   refused line logs `LANE_THREAD_LINE_REJECTED` and falls through to matching.
+2. **Matched**: otherwise the open threads and those archived in the last 7 days
+   are compared with the lane key, title and goal (the raw brief text is used
+   locally only). Words are lower-cased NFKC runs of letters and digits, at least
+   two characters, without generic words (`업무`, `확인`, `작업`...) or bare
+   numbers; a Hangul word also matches its prefix, so `연금을` matches `연금`.
+   A thread scores the share of its name words found in the lane, or of its
+   first message's words when the name falls short, and scores 0 unless at least
+   two words are shared. The best score of at least 0.5
+   wins, ties go to the most recently active thread. Threads named like a
+   category opener (`재정 업무 확인`...) are never candidates, at most 30 first
+   messages are read per run (newest threads first), and a refused (4xx) read
+   scores nothing. Category (sensitive) lanes and reviewed imports skip this
+   step entirely: they use their `Thread:` line or a new thread.
+3. **New**: only when nothing matches, a thread is opened and the lead gets one
+   `send lead` line: `[REPORT] lane-threads: new lane thread <id> for <keys> (no related thread found)`.
+
+That lead line needs `DORI_HOME` and `DORI_UPSTREAM_CLI` in the service
+environment; the unit reads them from `~/.config/dori-tools/live.env`, e.g.
+
+```sh
+DORI_HOME=/home/<user>/.dori-up
+DORI_UPSTREAM_CLI=/home/<user>/<upstream checkout>/src/cli.ts
+```
+
+Without them, threads are still provisioned and each notice is logged as
+`LANE_THREAD_NOTIFY_ERROR <keys> <thread> <reason>` instead.
+
 The private `$DORI_HOME/lane-thread-map.json` maps lane keys to
 `{threadId, name, createdAt}` (epoch milliseconds). This is not the intake
 allowlist: owner posts in child threads of `DORI_DISCORD_CHANNEL` are already

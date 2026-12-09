@@ -2,14 +2,22 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { object } from "../bridge/config.ts";
-import { isShadow } from "../inbox/contract.ts";
-import { fromBrief, laneKey, openStatus, parseOpeners } from "./lane-opener.ts";
+import { handoffFromEnv, isShadow } from "../inbox/contract.ts";
+import type { Handoff } from "../inbox/contract.ts";
+import { categoryNames, fromBrief, laneKey, openStatus, parseOpeners } from "./lane-opener.ts";
 import type { Opener } from "./lane-opener.ts";
 import { DiscordHttpError, DiscordRest } from "./rest.ts";
-import { isId } from "./state.ts";
+import { isId, newer } from "./state.ts";
+import { overlap, RELATED, terms } from "./thread-match.ts";
 
 type Binding = { readonly threadId: string; readonly name: string; readonly createdAt: number };
 type Destination = { readonly home: string; readonly channel: string; readonly guild: string };
+type Thread = { readonly id: string; readonly name: string; readonly latest: string };
+type Route = { readonly id: string; readonly name?: string; readonly via: "thread-line" | "matched" | "new" };
+type Starters = { readonly text: Map<string, string>; fetches: number };
+
+const ARCHIVED_DAYS = 7;
+const STARTER_FETCHES = 30;
 
 function load(file: string): unknown {
   return JSON.parse(readFileSync(file, "utf8"));
@@ -68,8 +76,95 @@ function rejected(error: unknown): boolean {
   return error instanceof DiscordHttpError && error.status >= 400 && error.status < 500 && error.status !== 408;
 }
 
+function ownThread(raw: unknown, dest: Destination): Thread | undefined {
+  const thread = object(raw);
+  const meta = object(thread?.thread_metadata);
+  if (!thread || !isId(thread.id) || thread.parent_id !== dest.channel || thread.type !== 11 || meta?.locked === true ||
+    typeof thread.name !== "string") return undefined;
+  return { id: thread.id, name: thread.name, latest: isId(thread.last_message_id) ? thread.last_message_id : thread.id };
+}
+
+async function explicit(id: string, dest: Destination, rest: DiscordRest): Promise<Route | string> {
+  if (id === dest.channel) return "channel, not a thread";
+  let raw: unknown;
+  try { raw = await rest.get(`/channels/${id}`); }
+  catch (error) {
+    if (rejected(error)) return "not found";
+    throw error;
+  }
+  const thread = object(raw);
+  if (thread?.guild_id !== dest.guild || thread.parent_id !== dest.channel) return "outside channel";
+  if (object(thread.thread_metadata)?.locked === true) return "locked";
+  const found = ownThread(raw, dest);
+  return found ? { id: found.id, name: found.name, via: "thread-line" } : "not a public thread";
+}
+
+/** Open threads plus public threads archived in the last week, newest activity first; category threads hold unrelated private work. */
+async function recent(dest: Destination, rest: DiscordRest): Promise<Thread[]> {
+  const active = object(await rest.get(`/guilds/${dest.guild}/threads/active`))?.threads;
+  const archived = object(await rest.get(`/channels/${dest.channel}/threads/archived/public?limit=100`))?.threads;
+  const since = Date.now() - ARCHIVED_DAYS * 86_400_000;
+  const fresh = (Array.isArray(archived) ? archived : []).filter(raw => {
+    const at = object(object(raw)?.thread_metadata)?.archive_timestamp;
+    return typeof at === "string" && Date.parse(at) >= since;
+  });
+  const seen = new Set<string>();
+  return [...(Array.isArray(active) ? active : []), ...fresh]
+    .map(raw => ownThread(raw, dest))
+    .filter((thread): thread is Thread =>
+      !!thread && !categoryNames.has(thread.name) && !seen.has(thread.id) && !!seen.add(thread.id))
+    .sort((a, b) => newer(a.latest, b.latest) ? -1 : newer(b.latest, a.latest) ? 1 : 0);
+}
+
+async function firstMessage(id: string, rest: DiscordRest): Promise<string> {
+  let rows: unknown;
+  try { rows = await rest.get(`/channels/${id}/messages?after=${id}&limit=1`); }
+  catch (error) {
+    if (rejected(error)) return "";
+    throw error;
+  }
+  const content = Array.isArray(rows) ? object(rows[0])?.content : undefined;
+  return typeof content === "string" ? content : "";
+}
+
+/** Best related thread by name, then by first message; ties go to the most recently active. */
+async function related(job: Opener, threads: readonly Thread[], starters: Starters,
+  rest: DiscordRest): Promise<Thread | undefined> {
+  const lane = terms(`${job.keys.join(" ")}\n${job.name}\n${job.topic ?? ""}`);
+  let best: Thread | undefined;
+  let top = 0;
+  for (const thread of threads) {
+    let score = overlap(lane, terms(thread.name));
+    if (score < RELATED) {
+      if (!starters.text.has(thread.id) && starters.fetches < STARTER_FETCHES) {
+        starters.fetches++;
+        starters.text.set(thread.id, await firstMessage(thread.id, rest));
+      }
+      score = Math.max(score, overlap(lane, terms(starters.text.get(thread.id) ?? "")));
+    }
+    if (score >= RELATED && score > top) [best, top] = [thread, score];
+  }
+  return best;
+}
+
+async function open(job: Opener, dest: Destination, rest: DiscordRest, pending: string): Promise<Route> {
+  save(pending, { keys: job.keys, name: job.name, parent: dest.channel });
+  let created: unknown;
+  try {
+    created = await (await rest.request("POST", `/channels/${dest.channel}/threads`, { name: job.name, type: 11 })).json();
+  } catch (error) {
+    if (rejected(error)) rmSync(pending);
+    throw error;
+  }
+  const thread = object(created);
+  if (!isId(thread?.id) || thread.parent_id !== dest.channel || thread.type !== 11)
+    throw new Error("unexpected Discord thread receipt");
+  return { id: thread.id, via: "new" };
+}
+
 /** The systemd service and manual importer share one external flock. */
-export async function provision(dest: Destination, rest: DiscordRest, reviewed?: readonly Opener[]): Promise<void> {
+export async function provision(dest: Destination, rest: DiscordRest, reviewed?: readonly Opener[],
+  notify?: Handoff): Promise<void> {
   const file = join(dest.home, "lane-thread-map.json");
   const pending = `${file}.pending`;
   const known = bindings(file);
@@ -91,23 +186,35 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
   if (parent?.id !== dest.channel || parent.guild_id !== dest.guild || parent.type !== 0)
     throw new Error("lane destination is not the configured guild text channel");
 
+  let threads: Thread[] | undefined;
+  const starters: Starters = { text: new Map(), fetches: 0 };
   for (const job of jobs) {
     const existing = job.keys.map(key => known.get(key));
     if (existing.every(Boolean)) continue;
     if (existing.some(Boolean)) throw new Error("reviewed group is partly bound; reconcile before retrying");
 
-    save(pending, { keys: job.keys, name: job.name, parent: dest.channel });
-    let created: unknown;
-    try {
-      created = await (await rest.request("POST", `/channels/${dest.channel}/threads`, { name: job.name, type: 11 })).json();
-    } catch (error) {
-      if (rejected(error)) rmSync(pending);
-      throw error;
+    let route: Route | undefined;
+    if (job.thread) {
+      const checked = await explicit(job.thread, dest, rest);
+      if (typeof checked === "string") console.log(`LANE_THREAD_LINE_REJECTED ${job.keys.join(",")} ${job.thread} ${checked}`);
+      else route = checked;
     }
-    const thread = object(created);
-    if (!isId(thread?.id) || thread.parent_id !== dest.channel || thread.type !== 11)
-      throw new Error("unexpected Discord thread receipt");
-    const binding = { threadId: thread.id, name: job.name, createdAt: Date.now() };
+    // Reviewed imports keep their own grouping; sensitive lanes never join by similarity.
+    if (!route && !reviewed && !job.sensitive) {
+      threads ??= await recent(dest, rest);
+      const match = await related(job, threads, starters, rest);
+      if (match) route = { id: match.id, name: match.name, via: "matched" };
+    }
+    if (!route) {
+      route = await open(job, dest, rest, pending);
+      if (threads && !job.sensitive) {
+        // Later lanes in this run can join the thread just opened.
+        threads.unshift({ id: route.id, name: job.name, latest: route.id });
+        starters.text.set(route.id, job.line);
+      }
+    }
+    // Posting into an archived, unlocked thread unarchives it.
+    const binding = { threadId: route.id, name: route.name || job.name, createdAt: Date.now() };
     save(pending, { keys: job.keys, parent: dest.channel, ...binding });
     await rest.request("POST", `/channels/${binding.threadId}/messages`, {
       content: job.link ? `${job.line} <${job.link}>` : job.line,
@@ -117,21 +224,37 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
     for (const key of job.keys) known.set(key, binding);
     save(file, Object.fromEntries(known));
     rmSync(pending);
-    console.log(`LANE_THREAD_BOUND ${job.keys.join(",")} ${binding.threadId}`);
+    console.log(`LANE_THREAD_BOUND ${job.keys.join(",")} ${binding.threadId} via=${route.via}`);
+    if (route.via === "new" && notify) {
+      try {
+        await notify(`[REPORT] lane-threads: new lane thread ${binding.threadId} for ${job.keys.join(",")} (no related thread found)`,
+          "lane-threads");
+      } catch (error) {
+        console.error(`LANE_THREAD_NOTIFY_ERROR ${job.keys.join(",")} ${binding.threadId} ${error instanceof Error ? error.message : ""}`);
+      }
+    }
   }
+}
+
+/** `check` or `import <manifest>`. Missing lead-handoff configuration never blocks provisioning. */
+export async function run(args: readonly string[], env = process.env, transport: typeof fetch = fetch): Promise<void> {
+  const [mode, manifest, extra] = args;
+  if (extra || !(mode === "check" && !manifest || mode === "import" && manifest))
+    throw new Error("usage: check | import <reviewed-openers.json>");
+  const { DORI_HOME, DORI_DISCORD_TOKEN, DORI_DISCORD_CHANNEL, DORI_DISCORD_GUILD } = env;
+  if (!DORI_HOME || !DORI_DISCORD_TOKEN || !isId(DORI_DISCORD_CHANNEL) || !isId(DORI_DISCORD_GUILD) || isShadow(env))
+    throw new Error("lane-thread service configuration is missing or shadowed");
+  const reviewed = manifest ? parseOpeners(load(resolve(manifest))) : undefined;
+  let notify: Handoff;
+  try { notify = handoffFromEnv(env); }
+  catch (error) { notify = async () => { throw error; }; }
+  await provision({ home: DORI_HOME, channel: DORI_DISCORD_CHANNEL, guild: DORI_DISCORD_GUILD },
+    new DiscordRest({ token: DORI_DISCORD_TOKEN, shadow: false }, transport), reviewed, notify);
 }
 
 if (import.meta.main) {
   try {
-    const [mode, manifest, extra] = process.argv.slice(2);
-    if (extra || !(mode === "check" && !manifest || mode === "import" && manifest))
-      throw new Error("usage: check | import <reviewed-openers.json>");
-    const { DORI_HOME, DORI_DISCORD_TOKEN, DORI_DISCORD_CHANNEL, DORI_DISCORD_GUILD } = process.env;
-    if (!DORI_HOME || !DORI_DISCORD_TOKEN || !isId(DORI_DISCORD_CHANNEL) || !isId(DORI_DISCORD_GUILD) || isShadow())
-      throw new Error("lane-thread service configuration is missing or shadowed");
-    const reviewed = manifest ? parseOpeners(load(resolve(manifest))) : undefined;
-    await provision({ home: DORI_HOME, channel: DORI_DISCORD_CHANNEL, guild: DORI_DISCORD_GUILD },
-      new DiscordRest({ token: DORI_DISCORD_TOKEN, shadow: false }), reviewed);
+    await run(process.argv.slice(2));
   } catch (error) {
     console.error(error instanceof DiscordHttpError ? `LANE_THREAD_ERROR Discord HTTP ${error.status}` :
       "LANE_THREAD_ERROR check configuration, brief/map files, and any pending write before retrying");
