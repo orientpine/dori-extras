@@ -3,14 +3,21 @@ import { basename, join } from "node:path";
 import { handoffFromEnv } from "../inbox/contract.ts";
 import type { Handoff } from "../inbox/contract.ts";
 import { kindToken, object, parseConfig } from "./config.ts";
-import type { BridgeConfig, Source } from "./config.ts";
+import type { BridgeConfig, Route, Source } from "./config.ts";
 import { discordFromEnv } from "./discord.ts";
 import type { DiscordPost } from "./discord.ts";
 import { hash, readState, writeState } from "./state.ts";
 import type { Cursor } from "./state.ts";
 
 type Run = (argv: readonly string[]) => Promise<{ readonly code: number; readonly stdout: Buffer }>;
-type BridgeIO = { readonly run: Run; readonly handoff: Handoff; readonly discord: DiscordPost; readonly log: (line: string) => void };
+type BridgeIO = {
+  readonly run: Run;
+  readonly handoff: Handoff;
+  readonly lane: (target: string) => Handoff;
+  readonly discord: DiscordPost;
+  readonly log: (line: string) => void;
+};
+type Notice = { readonly key: string; readonly text: string; readonly route?: Route };
 const EMPTY: Cursor = { offset: 0, anchorBytes: 0, anchorHash: "", discardFragment: false };
 const LF = 10;
 
@@ -45,7 +52,7 @@ const token = (value: unknown): string | undefined =>
 const kst = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const oneLine = (text: string): string => Array.from(text).slice(0, 500).join("").replace(/[\x00\r\n\u2028\u2029]/g, " ");
 
-function notice(line: Buffer, source: Source, report: boolean) {
+function notice(line: Buffer, source: Source, report: boolean): Notice | undefined {
   let raw: unknown;
   try {
     raw = JSON.parse(line.toString("utf8"));
@@ -57,20 +64,30 @@ function notice(line: Buffer, source: Source, report: boolean) {
   if (!row || !kindToken(row.kind) || row.kind === "alert-bridge" || row.kind === "bridge" || row.type === "activity" ||
       (source.kinds && !source.kinds.includes(row.kind))) return undefined;
   const time = row.ts ?? row.at ?? row.time;
+  const route = source.routes?.get(row.kind);
   const lane = report ? token(row.key) : undefined;
-  const ref = token(row.id) ?? token(row.ref) ??
+  const recallChannel = route?.type === "lane" && row.kind === "recall" ? token(row.channel_id) : undefined;
+  const recallReply = recallChannel && token(row.reply_to_id);
+  const ref = token(row.id) ?? token(row.ref) ?? (recallReply ? `${recallChannel}/${recallReply}` : undefined) ??
     (lane && typeof time === "string" && /^\d{4}-\d\d-\d\dT/.test(time) && Number.isFinite(Date.parse(time))
       ? `${lane}@${new Date(time).toISOString()}:${row.kind}` : undefined);
   if (!ref) return undefined;
-  const route = source.routes?.get(row.kind);
-  if (route) {
+  if (route?.type === "discord") {
     const start = typeof row.start_iso === "string" && /Z$/.test(row.start_iso) ? Date.parse(row.start_iso) : NaN;
     const title = typeof row.summary === "string" ? oneLine(row.summary).trim() : "";
     if (!token(row.id) || !title || !Number.isFinite(start)) return undefined;
     return {
       key: hash(JSON.stringify([source.name, row.kind, ref])),
       text: `곧 시작: ${title} ${kst.format(start)}`,
-      channel: route.channel,
+      route,
+    };
+  }
+  if (route?.type === "lane") {
+    const mailbox = row.kind === "mail" && (row.source === "gmail" || row.source === "institution") ? row.source : undefined;
+    return {
+      key: hash(JSON.stringify([source.name, row.kind, ref, mailbox])),
+      text: `[BRIDGE ${source.name} kind=${row.kind} id=${ref}]${mailbox ? ` mailbox=${mailbox}` : ""}`,
+      route,
     };
   }
   const body = source.body ? (typeof row.text === "string" ? row.text : row.content) : undefined;
@@ -119,27 +136,39 @@ export async function check(config: BridgeConfig, stateDir: string, io: BridgeIO
         continue;
       }
       let start = 0;
+      let blocked = false;
+      const failedTargets = new Set<string>();
       const report = basename(file) === "reports.jsonl";
       for (let end = bytes.indexOf(LF); end !== -1; end = bytes.indexOf(LF, start)) {
         const line = bytes.subarray(start, end + 1);
-        const entry = cursor.discardFragment ? undefined : notice(line, source, report);
+        const entry = start === 0 && cursor.discardFragment ? undefined : notice(line, source, report);
         if (entry && !state.delivered.has(entry.key)) {
+          const route = entry.route;
+          const destination = route ? `${route.type}:${route.target}` : "lead";
+          if (failedTargets.has(destination)) {
+            start = end + 1;
+            continue;
+          }
           try {
             // Upstream HELD is terminal: the pane may already have received it; do not resend.
-            if (entry.channel) await io.discord(entry.channel, entry.text);
+            if (route?.type === "discord") await io.discord(route.target, entry.text);
             else {
-              const status = await io.handoff(entry.text, `bridge:${source.name}`);
+              const handoff = route?.type === "lane" ? io.lane(route.target) : io.handoff;
+              const status = await handoff(entry.text, `bridge:${source.name}`);
               if (status === "HELD") io.log(`BRIDGE_HELD ${label}`);
             }
+            state.delivered.add(entry.key);
+            dirty = true;
           } catch (error) {
             if (!(error instanceof Error)) throw error;
-            io.log(`BRIDGE_HANDOFF_FAILED ${label}`);
+            io.log(`BRIDGE_HANDOFF_FAILED ${label} ${destination}`);
             ok = false;
-            break;
+            blocked = true;
+            failedTargets.add(destination);
           }
-          state.delivered.add(entry.key);
         }
-        cursor = cursorAt(cursor.offset + line.length, line);
+        // Retry from the first failed row, but allow other destinations to progress.
+        if (!blocked) cursor = cursorAt(cursor.offset + line.length, line);
         start = end + 1;
       }
       if (cursor !== saved) {
@@ -162,6 +191,7 @@ if (import.meta.main) {
     const config = parseConfig(JSON.parse(readFileSync(configPath, "utf8")));
     const ok = await check(config, stateDir, {
       handoff: handoffFromEnv(),
+      lane: target => handoffFromEnv(process.env, target),
       discord: discordFromEnv(),
       log: console.log,
       run: async argv => {

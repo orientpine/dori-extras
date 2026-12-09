@@ -1,6 +1,9 @@
 import { isAbsolute } from "node:path";
 
-export type DiscordRoute = { readonly channel: string };
+const deskKinds = new Set(["mail", "plaud", "recall"]);
+const reservedTargets = new Set(["lead", "self", "duty", "duty-loop", "hourly-loop"]);
+export type Route = { readonly type: "discord"; readonly target: string } |
+  { readonly type: "lane"; readonly target: string };
 
 export type Source = {
   readonly name: string;
@@ -8,7 +11,7 @@ export type Source = {
   readonly files: readonly string[];
   readonly body: boolean;
   readonly kinds?: readonly string[];
-  readonly routes?: ReadonlyMap<string, DiscordRoute>;
+  readonly routes?: ReadonlyMap<string, Route>;
 };
 export type BridgeConfig = { readonly prefix: readonly string[]; readonly sources: readonly Source[] };
 
@@ -22,17 +25,24 @@ export const kindToken = (value: unknown): value is string =>
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((part: unknown) => typeof part === "string" && !!part && !/[\x00-\x1f\x7f]/.test(part));
 
-function parseRoutes(raw: unknown): ReadonlyMap<string, DiscordRoute> | undefined {
+function parseRoutes(raw: unknown): ReadonlyMap<string, Route> | undefined {
   if (raw === undefined) return undefined;
   const routes = object(raw);
   if (!routes) throw new Error("bridge source routes must be an object");
-  return new Map(Object.entries(routes).map(([kind, value]) => {
+  return new Map<string, Route>(Object.entries(routes).map(([kind, value]): [string, Route] => {
     const { to, body, template } = object(value) ?? {};
-    const channel = typeof to === "string" ? /^discord:([1-9]\d{16,19})$/.exec(to)?.[1] : undefined;
-    if (!channel || kind !== "calendar-soon" || body !== true || template !== "calendar-soon") {
-      throw new Error("bridge Discord route requires calendar-soon, a Discord ID, body:true and the calendar-soon template");
+    if (typeof to === "string") {
+      const channel = /^discord:([1-9]\d{16,19})$/.exec(to)?.[1];
+      if (channel && kind === "calendar-soon" && body === true && template === "calendar-soon") {
+        return [kind, { type: "discord", target: channel }];
+      }
+      const lane = /^lane:([a-z][a-z0-9-]{1,40})$/.exec(to)?.[1];
+      if (lane && !reservedTargets.has(lane) && deskKinds.has(kind) &&
+          (body === undefined || body === false) && template === undefined) {
+        return [kind, { type: "lane", target: lane }];
+      }
     }
-    return [kind, { channel }];
+    throw new Error("invalid bridge route: use a calendar-soon Discord template or a metadata-only mail, Plaud, or Recall lane");
   }));
 }
 

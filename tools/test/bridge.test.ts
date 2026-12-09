@@ -24,9 +24,11 @@ function fixture() {
   const discordOutput = join(dir, "discord.jsonl");
   const state = join(dir, "bridge.json");
   const log: string[] = [];
-  const checkOnce = (selected = config, handoff: Handoff = shadowHandoff(output, () => 42)) => check(selected, dir, {
+  const checkOnce = (selected = config, handoff: Handoff = shadowHandoff(output, () => 42),
+    lane: (target: string) => Handoff = () => async () => { throw new Error("no lane"); }) => check(selected, dir, {
     log: line => log.push(line),
     handoff,
+    lane,
     discord: discordFromEnv({ DORI_TOOLS_SHADOW: discordOutput }),
     run: async argv => {
       const [command, account, tail, flag, offset, separator, file, ...extra] = argv;
@@ -71,6 +73,41 @@ test("a calendar override posts a KST reminder once per event, without a lead no
     { to: destination, text: "곧 시작: Fixture Reminder 01:07" },
   ]);
   expect(f.ids()).toEqual(["ordinary"]);
+});
+
+test("an unavailable desk retries only its metadata, while reminders and default lead alerts progress", async () => {
+  const f = fixture();
+  const destination = `discord:${123_456_789_012_345_678n}`;
+  const config = parseConfig({
+    prefix: f.config.prefix,
+    sources: [{ ...f.config.sources[0], kinds: undefined, body: true, routes: {
+      "calendar-soon": { to: destination, body: true, template: "calendar-soon" },
+      mail: { to: "lane:mail-desk" }, plaud: { to: "lane:mail-desk" }, recall: { to: "lane:mail-desk" },
+    } }],
+  });
+  await f.checkOnce(config);
+  f.files.set(inbox, row("same-id", { kind: "mail", source: "gmail", content: "private mail" }) +
+    row("event", { kind: "calendar-soon", summary: "Fixture", start_iso: "2026-12-09T00:07:00Z" }) +
+    row("same-id", { kind: "plaud", title: "private recording" }) +
+    JSON.stringify({ kind: "recall", channel_id: "channel", reply_to_id: "reply", text: "private recall" }) + "\n" +
+    row("default"));
+  expect(await f.checkOnce(config)).toBe(false);
+  expect(f.ids()).toEqual(["default"]);
+  expect(readFileSync(f.discordOutput, "utf8").trimEnd().split("\n")).toHaveLength(1);
+  const delivered: string[] = [];
+  const desk = (target: string): Handoff => async text => {
+    delivered.push(`${target}: ${text}`);
+    return "QUEUED";
+  };
+  expect(await f.checkOnce(config, undefined, desk)).toBe(true);
+  expect(await f.checkOnce(config, undefined, desk)).toBe(true);
+  expect(delivered).toEqual([
+    "mail-desk: [BRIDGE retired kind=mail id=same-id] mailbox=gmail",
+    "mail-desk: [BRIDGE retired kind=plaud id=same-id]",
+    "mail-desk: [BRIDGE retired kind=recall id=channel/reply]",
+  ]);
+  expect(f.ids()).toEqual(["default"]);
+  expect(readFileSync(f.discordOutput, "utf8").trimEnd().split("\n")).toHaveLength(1);
 });
 
 test("first-run seeding never replays complete or partially written history", async () => {
