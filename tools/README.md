@@ -162,9 +162,11 @@ cannot hand off a second answer. With the setting absent or the store missing,
 fork interactions are ignored.
 
 Deploy the gate's `owner_proof.intake_picks` support first. A live numbered fork pick sends only its interaction ID
-to the gate's loopback Discord listener (port 3130); intake saves and hands off only after HTTP 204. There is no
-direct Discord fallback on failure. Only the gate's private receipt is owner proof; neither this file nor the
-handoff line is an authorization. Native buttons, modals, text replies and shadow intake are unchanged.
+to the gate's loopback Discord listener (port 3130); intake saves and hands off only after HTTP 204. If the
+gate refuses or is unreachable, intake logs the stage and reason without card content. It neither records nor
+hands off the pick and does not fall back to a Discord callback, so the owner can retry a still-open card.
+Only the gate's private receipt is owner proof; neither the local record nor the handoff line is an authorization.
+Native buttons, modals, text replies and shadow intake are unchanged.
 
 `DORI_TOOLS_SHADOW` forbids `ask`. For comparisons, point shadow intake at a
 separate state directory seeded with any native card records to compare; it

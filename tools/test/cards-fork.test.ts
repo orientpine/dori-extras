@@ -134,13 +134,15 @@ test("one ID-only gate POST confirms the pick before intake saves then hands off
   expect(requests).toEqual([{ method: "POST", path: wake, body: undefined }]);
 });
 
-test.each([403, 200, "unreachable"])("gate %s leaves the pick unanswered, with a content-free diagnostic and a retry", async status => {
+test.each([
+  ["HTTP 403", 403], ["HTTP 200", 200], ["unreachable", undefined],
+] as const)("gate %s leaves the pick unanswered, with a content-free diagnostic and a retry", async (name, status) => {
   fakeGate = async () => {
-    if (status === "unreachable") throw new Error("connection failed with private details");
+    if (status === undefined) throw new Error("connection failed with private details");
     return new Response("private refusal body", { status });
   };
   const failure = await handleInteraction(click, deps).catch((error: unknown) => error);
-  const reason = status === "unreachable" ? "Gate pick unavailable" : `Gate pick failed (HTTP ${status})`;
+  const reason = status === undefined ? "Gate pick unavailable" : `Gate pick failed (${name})`;
   expect(cardFailure(failure)).toBe(`AnswerError: fork pick gate confirmation failed: CardError: ${reason}`);
   expect(requests).toEqual([{ method: "POST", path: wake, body: undefined }]);
   expect(existsSync(receipt())).toBe(false);
