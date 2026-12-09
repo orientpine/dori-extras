@@ -1,0 +1,10 @@
+[Unit]
+Description=Check retired Dori accounts for alerts every two minutes
+
+[Timer]
+OnCalendar=*:0/2
+Persistent=true
+Unit=dori-tools-bridge.service
+
+[Install]
+WantedBy=timers.target
