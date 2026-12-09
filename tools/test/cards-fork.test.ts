@@ -26,6 +26,7 @@ let previous: readonly (string | undefined)[];
 let restoreFetch: () => void;
 let callbackStatus: number | undefined;
 let editStatus: number | undefined;
+let fakeGate: () => Promise<Response>;
 
 function seed(records: unknown) {
   originals = {
@@ -49,11 +50,15 @@ beforeEach(() => {
   delivered.length = 0;
   callbackStatus = undefined;
   editStatus = undefined;
+  fakeGate = async () => new Response(null, { status: 204 });
   const fakeFetch = async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const path = String(url);
     const method = init?.method ?? "GET";
     const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     requests.push({ method, path, body });
+    if ((path === wake || path === retryWake) && method === "POST" &&
+        init?.body === undefined && init?.headers === undefined)
+      return fakeGate();
     if (path === original && method === "PATCH") return new Response(null, { status: editStatus ?? 200 });
     if (path !== callback || method !== "POST") return new Response(null, { status: 404 });
     // Model the documented response forms; do not accept any arbitrary callback as a 204.
@@ -89,6 +94,8 @@ afterEach(() => {
 
 const callback = "https://discord.com/api/v10/interactions/555/fake-interaction/callback";
 const original = "https://discord.com/api/v10/webhooks/111/fake-interaction/messages/@original";
+const wake = "http://127.0.0.1:3130/_gate/fork-picks/555";
+const retryWake = "http://127.0.0.1:3130/_gate/fork-picks/556";
 const click = {
   id: "555", application_id: "111", token: "fake-interaction", type: 3, data: { custom_id: "q:Q42:0" },
   message: { id: question.message, channel_id: question.channel }, member: { user: { id: owner } },
@@ -106,23 +113,61 @@ const labelModal = { ...modal, data: { ...modal.data, components: [{ type: 18, i
 }] } };
 const receipt = () => join(state, "fork-answers", "Q42.json");
 
-test("fork index zero hands off pick one and updates the original V2 card", async () => {
-  expect(await handleInteraction(click, deps)).toBe(true);
+test("one ID-only gate POST confirms the pick before intake saves then hands off", async () => {
+  const response = Promise.withResolvers<Response>();
+  fakeGate = () => response.promise;
+  const pick = handleInteraction(click, { ...deps, handoff: async (text, from) => {
+    expect(JSON.parse(readFileSync(receipt(), "utf8")).answer).toBe(line);
+    return deps.handoff(text, from);
+  } });
+  try {
+    // Drain microtasks while the gate is still pending; the duplicate may not use Discord either.
+    expect(await handleInteraction(click, deps)).toBe(true);
+    expect(existsSync(receipt())).toBe(false);
+    expect(delivered).toEqual([]);
+  } finally {
+    response.resolve(new Response(null, { status: 204 }));
+    await pick;
+  }
+  expect(await pick).toBe(true);
   expect(delivered).toEqual([{ text: line, from: "discord" }]);
-  expect(requests).toEqual([{ method: "POST", path: callback, body: { type: 6 } },
-    { method: "PATCH", path: original, body: {
-    flags: 32768, components: [{ type: 17, components: [
-      { type: 10, content: expect.stringContaining("→ **1. First**") },
-    ] }], allowed_mentions: { parse: [] },
-  } }]);
+  expect(requests).toEqual([{ method: "POST", path: wake, body: undefined }]);
+});
+
+test.each([
+  ["HTTP 403", 403], ["HTTP 200", 200], ["unreachable", undefined],
+] as const)("gate %s leaves the pick unanswered, with a content-free diagnostic and a retry", async (name, status) => {
+  fakeGate = async () => {
+    if (status === undefined) throw new Error("connection failed with private details");
+    return new Response("private refusal body", { status });
+  };
+  const failure = await handleInteraction(click, deps).catch((error: unknown) => error);
+  const reason = status === undefined ? "Gate pick unavailable" : `Gate pick failed (${name})`;
+  expect(cardFailure(failure)).toBe(`AnswerError: fork pick gate confirmation failed: CardError: ${reason}`);
+  expect(requests).toEqual([{ method: "POST", path: wake, body: undefined }]);
+  expect(existsSync(receipt())).toBe(false);
+  expect(delivered).toEqual([]);
+
+  fakeGate = async () => new Response(null, { status: 204 });
+  const retried = { ...click, id: "556" };
+  expect(await handleInteraction(retried, deps)).toBe(true);
+  expect(requests.map(({ path }) => path)).toEqual([wake, retryWake]);
+  expect(delivered).toEqual([{ text: line, from: "discord" }]);
 });
 
 test.each([
   ["non-owner pick", { ...click, member: { user: { id: "111" } } }],
-  ["non-owner other", { ...other, member: { user: { id: "111" } } }],
-  ["non-owner modal", { ...modal, user: { id: "111" } }],
   ["an unknown card", { ...click, data: { custom_id: "q:Q99:0" } }],
   ["an invalid option", { ...click, data: { custom_id: "q:Q42:2" } }],
+] satisfies [string, Interaction][])("does not call the gate or Discord for %s", async (_name, event) => {
+  expect(await handleInteraction(event, deps)).toBe(true);
+  expect(delivered).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test.each([
+  ["non-owner other", { ...other, member: { user: { id: "111" } } }],
+  ["non-owner modal", { ...modal, user: { id: "111" } }],
 ] satisfies [string, Interaction][])("acknowledges %s privately with no handoff", async (_name, event) => {
   expect(await handleInteraction(event, deps)).toBe(true);
   expect(delivered).toEqual([]);
@@ -142,14 +187,14 @@ test.each([
   seed([record]);
   await handleInteraction(click, deps);
   expect(delivered).toEqual([]);
-  expect(requests).toMatchObject([{ body: { type: 4, data: { flags: 64 } } }]);
+  expect(requests).toEqual([]);
 });
 
 test("a duplicate fork click cannot hand off or update again", async () => {
   await handleInteraction(click, deps);
   await handleInteraction({ ...click, data: { custom_id: "q:Q42:1" } }, deps);
   expect(delivered).toEqual([{ text: line, from: "discord" }]);
-  expect(requests).toMatchObject([{ body: { type: 6 } }, { method: "PATCH" }, { body: { type: 4, data: { flags: 64 } } }]);
+  expect(requests).toEqual([{ method: "POST", path: wake, body: undefined }]);
   expect(JSON.parse(readFileSync(join(state, "fork-answers", "Q42.json"), "utf8")).answer).toBe(line);
 });
 
@@ -182,7 +227,6 @@ test("owner modal submission reads the answer input and shares the pick deduplic
   expect(requests.map(({ body }) => body)).toMatchObject([
     { type: 5, data: { flags: 64 } },
     { content: "Answer received." },
-    { type: 4, data: { content: expect.stringContaining("already been recorded"), flags: 64 } },
   ]);
 });
 

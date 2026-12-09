@@ -1,5 +1,20 @@
 import { CardError } from "./store.ts";
 
+/** Wake the gate's own observer. Never offer a token, user, message, label, or callback body as proof. */
+export async function confirmForkPick(id: string): Promise<void> {
+  if (!/^[0-9]{1,20}$/.test(id)) throw new CardError("Invalid interaction id");
+  let response: Response;
+  try {
+    response = await fetch(`http://127.0.0.1:3130/_gate/fork-picks/${id}`, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(3500),
+    });
+  } catch {
+    throw new CardError("Gate pick unavailable");
+  }
+  // The refusal body is never part of intake diagnostics.
+  if (response.status !== 204) throw new CardError(`Gate pick failed (HTTP ${response.status})`);
+}
+
 export async function discordRequest(path: string, request: {
   readonly body?: object;
   readonly method?: "PATCH";
