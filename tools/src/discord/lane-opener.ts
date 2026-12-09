@@ -1,0 +1,54 @@
+import { object } from "../bridge/config.ts";
+
+export const laneKey = (key: string): boolean => /^[a-z0-9][a-z0-9_-]{0,79}$/.test(key);
+export const openStatus = (status: unknown): boolean =>
+  status === "working" || status === "waiting" || status === "ready" || status === "paused";
+
+export type Opener = {
+  readonly keys: readonly string[];
+  readonly name: string;
+  readonly line: string;
+  readonly link?: string;
+};
+
+const categories = [
+  [/finance|pension|valuation|bank|payment|payroll|재정|연금|금융|투자|계좌|지급|비용|금액|세금/i, "재정", "재정 업무 확인"],
+  [/company|business|client|portal|isd-update|회사|고객|거래처|사내|포털|기밀|업무 메일/i, "회사", "회사 업무 정리"],
+  [/private|personal|family|password|secret|credential|token|e-?mail|개인|가족|사적|비공개|비밀|메일|비밀번호|전화번호|주소|진료|[^\s]+@[^\s]+|https?:\/\//i, "개인", "개인 업무 정리"],
+] as const;
+
+function clean(value: string, max: number): string {
+  return [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim()].slice(0, max).join("");
+}
+
+export function fromBrief(key: string, brief: string): Opener {
+  const title = /^\s*#(?!#)[ \t]+(.+)$/m.exec(brief)?.[1]?.trim() ?? "";
+  const goal = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:\[목표\]|목표)(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*(.*)$/m.exec(brief);
+  const next = goal && brief.slice((goal.index ?? 0) + goal[0].length)
+    .split(/\r?\n/).find(line => line.trim());
+  const paragraph = goal?.[1]?.trim() || (next && !/^#/.test(next.trim()) ? next.trim() : "");
+  const sentence = /^(.*?[.!?。！？])(?:\s|$)/u.exec(paragraph)?.[1] ?? paragraph;
+
+  // Classify before truncation. Never use source text for a sensitive opener, including its thread title.
+  const category = categories.find(([pattern]) => pattern.test(`${key}\n${title}\n${paragraph}`));
+  if (category) return { keys: [key], name: category[2], line: `${category[1]} 일: ${category[2]}` };
+  const name = clean(title, 90) || "새 작업";
+  const summary = clean(sentence, 400);
+  return { keys: [key], name, line: `${name} — ${summary || "작업을 시작해."}` };
+}
+
+export function parseOpeners(raw: unknown): Opener[] {
+  if (!Array.isArray(raw)) throw new Error("invalid opener list");
+  const used = new Set<string>();
+  return raw.map(entry => {
+    const { keys, name, line, link } = object(entry) ?? {};
+    if (!Array.isArray(keys) || !keys.length || !keys.every((key): key is string =>
+      typeof key === "string" && laneKey(key) && !used.has(key) && !!used.add(key)) ||
+      typeof name !== "string" || !name || name !== clean(name, 90) ||
+      typeof line !== "string" || !line || line !== clean(line, 600) || /https?:\/\//i.test(line) ||
+      (link !== undefined && (typeof link !== "string" || !/^https:\/\/discord\.com\/channels\/\d{15,20}\/\d{15,20}(?:\/\d{15,20})?$/.test(link)))) {
+      throw new Error("invalid reviewed opener");
+    }
+    return { keys, name, line, link };
+  });
+}

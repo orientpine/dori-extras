@@ -1,0 +1,11 @@
+[Unit]
+Description=Open Discord threads for upstream Dori lanes
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.dori/dori.env
+EnvironmentFile=%h/.config/dori-tools/live.env
+WorkingDirectory=%h/Documents/dori-tools
+UMask=0077
+ExecStart=/usr/bin/flock -n %h/.dori-up/lane-thread-map.lock /usr/bin/env bun src/discord/lane-threads.ts check
+TimeoutStartSec=2min
