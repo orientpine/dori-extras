@@ -62,7 +62,6 @@ beforeEach(() => {
       return new Response(null, { status: 403 });
     }
     if (path === original && method === "PATCH") return new Response(null, { status: editStatus ?? 200 });
-    if (path === followup && method === "POST") return Response.json({ id: "888", channel_id: "321" });
     if (path !== callback || method !== "POST") return new Response(null, { status: 404 });
     // Model the documented response forms; do not accept any arbitrary callback as a 204.
     const { type, data } = JSON.parse(String(init?.body));
@@ -97,7 +96,6 @@ afterEach(() => {
 
 const callback = "https://discord.com/api/v10/interactions/555/fake-interaction/callback";
 const original = "https://discord.com/api/v10/webhooks/111/fake-interaction/messages/@original";
-const followup = "https://discord.com/api/v10/webhooks/111/fake-interaction?wait=true";
 const click = {
   id: "555", application_id: "111", token: "fake-interaction", type: 3, data: { custom_id: "q:Q42:0" },
   message: { id: question.message, channel_id: question.channel }, member: { user: { id: owner } },
@@ -116,7 +114,7 @@ const labelModal = { ...modal, data: { ...modal.data, components: [{ type: 18, i
 }] } };
 const receipt = () => join(state, "fork-answers", "Q42.json");
 
-test("fork index zero hands off pick one and updates the original V2 card", async () => {
+test("fork button answer folds the card without posting another Discord message", async () => {
   expect(await handleInteraction(click, deps)).toBe(true);
   expect(delivered).toEqual([{ text: line, from: "discord" }]);
   expect(requests).toEqual([{ method: "POST", path: callback, body: { type: 6 } },
@@ -124,15 +122,8 @@ test("fork index zero hands off pick one and updates the original V2 card", asyn
     flags: 32768, components: [{ type: 17, components: [
       { type: 10, content: expect.stringContaining("→ **1. First**") },
     ] }], allowed_mentions: { parse: [] },
-  } },
-  { method: "POST", path: followup, body: { content: "형 답: First", allowed_mentions: { parse: [] } } }]);
-  expect(JSON.parse(readFileSync(receipt(), "utf8"))).toMatchObject({ followupMessageId: "888", followupChannelId: "321" });
-});
-
-test("a fork card answered in a non-thread channel gets no follow-up", async () => {
-  await handleInteraction({ ...click, channel: { id: question.channel, type: 0 } }, deps);
-  expect(requests.map(({ path }) => path)).toEqual([callback, original]);
-  expect(JSON.parse(readFileSync(receipt(), "utf8")).followupSkipped).toBe("not-in-thread");
+  } }]);
+  expect(JSON.parse(readFileSync(receipt(), "utf8")).answer).toBe(line);
 });
 
 test.each([
@@ -167,7 +158,7 @@ test("a duplicate fork click cannot hand off or update again", async () => {
   await handleInteraction(click, deps);
   await handleInteraction({ ...click, data: { custom_id: "q:Q42:1" } }, deps);
   expect(delivered).toEqual([{ text: line, from: "discord" }]);
-  expect(requests).toMatchObject([{ body: { type: 6 } }, { method: "PATCH" }, { method: "POST", path: followup }, { body: { type: 4, data: { flags: 64 } } }]);
+  expect(requests).toMatchObject([{ body: { type: 6 } }, { method: "PATCH" }, { body: { type: 4, data: { flags: 64 } } }]);
   expect(JSON.parse(readFileSync(join(state, "fork-answers", "Q42.json"), "utf8")).answer).toBe(line);
 });
 
@@ -295,7 +286,7 @@ for (const fault of ["down", "refusing", "slow"] as const) {
     } })).toBe(true);
     expect(acknowledgments).toHaveLength(1);
     expect(acknowledgments[0]!).toBeLessThan(3_000);
-    expect(requests.map(r => r.path)).toEqual(answer ? [callback, original, followup] : [callback]);
+    expect(requests.map(r => r.path)).toEqual(answer ? [callback, original] : [callback]);
     expect(requests[0]?.body).toMatchObject({ type });
     expect(delivered.map(r => r.text)).toEqual(answer ? [answer] : []);
     if (answer) expect(JSON.parse(readFileSync(receipt(), "utf8")).answer).toBe(answer);

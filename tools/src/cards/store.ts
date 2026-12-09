@@ -10,11 +10,6 @@ export type Card = {
   readonly channel: string;
   readonly messageId: string;
   readonly answer?: string;
-  /** The owner-answer interaction response; Discord's interaction_metadata on it names the owner. */
-  readonly followupMessageId?: string;
-  readonly followupChannelId?: string;
-  /** Why no follow-up was posted (the card is not in a thread). */
-  readonly followupSkipped?: "not-in-thread";
 };
 
 export const cardIdPattern = "Q-[0-9a-f]{32}";

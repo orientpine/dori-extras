@@ -19,9 +19,6 @@ const nativeModal = new RegExp(`^dori-card:(${cardIdPattern})$`);
 const forkButton = new RegExp(`^q:(${forkIdPattern}):([0-8]|other)$`);
 const forkModal = new RegExp(`^m:(${forkIdPattern})$`);
 const IS_COMPONENTS_V2 = 1 << 15;
-// Discord channel types: announcement thread, public thread, private thread.
-const THREAD_TYPES = new Set([10, 11, 12]);
-
 // One intake process owns a state directory; text replies and button events can overlap in that process.
 const answering = new Set<string>();
 
@@ -46,8 +43,6 @@ async function accept(
     readonly handoff: Handoff;
     readonly ack?: () => Promise<void>;
     readonly update?: () => Promise<void>;
-    /** Posts the visible owner-answer message, or says why it was skipped; the result is saved on the card. */
-    readonly followup?: () => Promise<Pick<Card, "followupMessageId" | "followupChannelId" | "followupSkipped"> | undefined>;
   },
 ): Promise<boolean> {
   if (record.card.answer !== undefined || answering.has(record.path)) return false;
@@ -74,12 +69,6 @@ async function accept(
       await answer.update?.();
     } catch (cause) {
       throw new AnswerError("Discord answer edit failed", cause);
-    }
-    try {
-      const followup = await answer.followup?.();
-      if (followup) saveCard({ ...record.card, answer: answer.line, ...followup }, record.path);
-    } catch (cause) {
-      throw new AnswerError("owner follow-up failed", cause);
     }
     return true;
   } finally {
@@ -137,7 +126,7 @@ function fold(card: Card, answer: string, fork: boolean): object {
   };
 }
 
-function interactionAnswer(ev: Interaction, deps: CardDeps, body: object, answerText: string) {
+function interactionAnswer(ev: Interaction, deps: CardDeps, body: object) {
   return {
     handoff: deps.handoff,
     ack: () => respond(ev, ev.message ? { type: 6 } : { type: 5, data: { flags: 64 } }, deps),
@@ -148,19 +137,6 @@ function interactionAnswer(ev: Interaction, deps: CardDeps, body: object, answer
         `/webhooks/${encodeURIComponent(ev.application_id)}/${encodeURIComponent(ev.token)}/messages/@original`,
         { body, method: "PATCH", authenticated: false },
       );
-    },
-    // An interaction response is the only message Discord stamps with interaction_metadata naming the presser.
-    followup: async () => {
-      if (deps.shadow || !ev.message || !ev.application_id) return;
-      // A follow-up lands in the interaction's channel; the owner's main channel must stay clean.
-      if (!ev.channel || !THREAD_TYPES.has(ev.channel.type)) return { followupSkipped: "not-in-thread" as const };
-      const response = await discordRequest(
-        `/webhooks/${encodeURIComponent(ev.application_id)}/${encodeURIComponent(ev.token)}?wait=true`,
-        { body: { content: `형 답: ${answerText}`.slice(0, 2000), allowed_mentions: { parse: [] } }, authenticated: false },
-      );
-      const { id, channel_id } = await response.json() as { id?: unknown; channel_id?: unknown };
-      return typeof id === "string" ?
-        { followupMessageId: id, followupChannelId: typeof channel_id === "string" ? channel_id : ev.channel.id } : undefined;
     },
   };
 }
@@ -207,7 +183,7 @@ export async function handleInteraction(ev: Interaction, deps: CardDeps): Promis
     }
     await accept(record, {
       line: `[ANSWER card=${id} text=${value}]`,
-      ...interactionAnswer(ev, deps, ev.message ? fold(card, value, fork) : { content: "Answer received." }, value),
+      ...interactionAnswer(ev, deps, ev.message ? fold(card, value, fork) : { content: "Answer received." }),
     });
     return true;
   }
@@ -219,7 +195,7 @@ export async function handleInteraction(ev: Interaction, deps: CardDeps): Promis
   }
   await accept(record, {
     line: pickAnswer(card, pick, label),
-    ...interactionAnswer(ev, deps, fold(card, `${pick}. ${label}`, fork), label),
+    ...interactionAnswer(ev, deps, fold(card, `${pick}. ${label}`, fork)),
   });
   return true;
 }
