@@ -64,7 +64,7 @@ test("worker rejects handoff kinds, other channels, expired requests, and symlin
   const { root, poster, requests } = await fixture();
   const common = { kind: "relay_result", channel, text: "synthetic", expires: Date.now() + 2000 };
   const rejected = [
-    { ...common, kind: "phone_question" },
+    { ...common, kind: "phone_owner_confirmed" },
     { ...common, channel: owner },
     { ...common, expires: Date.now() - 1 },
   ];
@@ -74,6 +74,29 @@ test("worker rejects handoff kinds, other channels, expired requests, and symlin
   await symlink(target, jobPath(root, "requests", "x".repeat(24)));
   await poster.scan();
   assert.equal(requests.length, 0);
+});
+
+test("a phone-bridge note kind posts as a note; an unknown kind is dropped with one log line", async () => {
+  const root = await mkdtemp(join(tmpdir(), "phone-poster-test-"));
+  roots.push(root);
+  await Promise.all(["requests", "replies"].map((d) => mkdir(join(root, d))));
+  const requests = [];
+  const lines = [];
+  const poster = createPoster({ root, channel, owner, token: "fake", log: (line) => lines.push(line) }, async (url, init) => {
+    if (url.endsWith("/users/@me")) return Response.json({ id: zzang, bot: true });
+    requests.push(JSON.parse(init.body));
+    return Response.json({ channel_id: channel, author: { id: zzang }, id: posted });
+  });
+  const job = (kind) => ({ kind, channel, text: "형 통화 지시: synthetic", expires: Date.now() + 2000 });
+  await atomicJson(jobPath(root, "requests", "a".repeat(24)), job("phone_handoff_refused"));
+  await atomicJson(jobPath(root, "requests", "b".repeat(24)), job("phone_owner_confirmed"));
+  await atomicJson(jobPath(root, "requests", "c".repeat(24)), job("<@1>"));
+  await poster.scan();
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0].content.startsWith(INFO_PREFIX));
+  assert.deepEqual(requests[0].allowed_mentions.users, []);
+  assert.deepEqual(lines.sort(), [`phone_poster_unknown_kind ? ${"c".repeat(24)}`,
+    `phone_poster_unknown_kind phone_owner_confirmed ${"b".repeat(24)}`]);
 });
 
 test("wrong bot identity refuses the worker before any send", async () => {

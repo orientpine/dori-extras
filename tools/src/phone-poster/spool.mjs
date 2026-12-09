@@ -8,11 +8,12 @@ export const WAIT_MS = 3000;
 export const INFO_PREFIX = "[전화 안내 · 정보만] ";
 export const requestId = /^[A-Za-z0-9_-]{24}$/;
 export const snowflake = /^\d{17,20}$/;
-export const kinds = new Set(["late_reply_notice", "voicemail_text", "call_ended_note", "relay_result"]);
+export const kinds = new Set(["late_reply_notice", "voicemail_text", "call_ended_note", "relay_result",
+  "phone_dictation", "phone_question", "phone_unconfirmed", "phone_message", "phone_review", "phone_handoff_refused"]);
 export const jobPath = (root, dir, id) => join(root, dir, `${id}.json`);
 
-// Only an OkDori-authored, explicitly marked order in the owner thread
-// may take the phone callback path instead of the informational spool.
+// Only an order post by `author` (the egress gate's bot, or OkDori's from before the move), explicitly marked,
+// in the owner thread may ring him back with a lead reply.
 export function isPhoneAskedHandoff(post, { channel, author, mark }) {
   return post?.channelId === channel && post.author?.id === author &&
     typeof post.content === "string" && post.content.startsWith(`형 통화 지시${mark}:`);
@@ -65,7 +66,7 @@ export async function postOrFallback(root, request, fallback, { waitMs = WAIT_MS
       await delay(Math.min(40, Math.max(0, expires - Date.now())));
     }
   } catch {
-    // Any spool failure leaves the existing OkDori Discord path available.
+    // Any spool failure ends in the caller's fallback (the phone bridge's posts nothing).
   } finally { await unlink(out).catch(() => {}); }
   return fallback();
 }

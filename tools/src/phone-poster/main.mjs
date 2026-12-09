@@ -23,7 +23,7 @@ function payload(job, owner, nonce) {
   };
 }
 
-export function createPoster({ root, channel, owner, token }, transport = fetch) {
+export function createPoster({ root, channel, owner, token, log = console.log }, transport = fetch) {
   if (!root || !snowflake.test(channel ?? "") || !snowflake.test(owner ?? "") || !token)
     throw new Error("phone_poster_config_invalid");
   const headers = { Authorization: `Bot ${token}`, "Content-Type": "application/json" };
@@ -40,6 +40,8 @@ export function createPoster({ root, channel, owner, token }, transport = fetch)
 
   async function post(id, job) {
     const remaining = job?.expires - Date.now();
+    // a kind this poster does not know is dropped; say so (kind token and request id only, never text)
+    if (job && !kinds.has(job.kind)) log(`phone_poster_unknown_kind ${typeof job.kind === "string" && /^[a-z_]{1,40}$/.test(job.kind) ? job.kind : "?"} ${id}`);
     if (!job || !Number.isSafeInteger(job.expires) || remaining < MIN_SEND_WINDOW_MS || remaining > WAIT_MS ||
         !kinds.has(job.kind) || job.channel !== channel ||
         typeof job.text !== "string" || !job.text.trim() || job.text.length > 2000) return null;
