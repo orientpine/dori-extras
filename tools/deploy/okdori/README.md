@@ -4,7 +4,7 @@ Only these `bot.mjs` paths use the spool:
 
 | Spool kind | Call site and authority boundary |
 |---|---|
-| `late_reply_notice` | The Discord `messageCreate` handler accepts an existing handoff reply after hangup. The notice only links to the written answer; it neither queues speech nor rings. |
+| `late_reply_notice` | The Discord handler links to a written answer after hangup when it cannot or must not ring. Ordinary in-call question replies remain text-only; an explicitly phone-marked OkDori order can ring instead. |
 | `voicemail_text` | `onVoicemail` replaces the retry/last-resort path for a lead answer with a link to that answer. It does not send voicemail content or ring. |
 | `call_ended_note` | `onCallEnd` leaves a link when a lead answer was not read whole. Completed playback, fake calls and the separate voicemail path do not produce this note. |
 | `relay_result` | `onRelayResult` posts the outcome of a proxy call, including partial or hangup results from `phone.mjs`. It is a result, never an instruction. The existing metadata feed uses the actual returned Discord ID, including after fallback. A separately requested proxy-result callback is unchanged. |
@@ -15,7 +15,7 @@ The poster accepts four kinds, one configured thread and one fixed permitted men
 
 ## Apply — instructions only
 
-1. After approval, check the live `bot.mjs` still contains the t5q `PHONE_ASK`-only predicate. The supplied patch was dry-checked against `bot.mjs` SHA-256 `3eb5a652af4127ebeae391dbe9690159a676c7137e33590be0dee30dea8bd646`. If the hash changed, rebase, retest and dry-check; don't force-apply. Obtain `phone-info.patch` from the lane artifact, not from an older migration. Stage the reviewed repository revision at `%h/Documents/dori-tools` before installing the poster unit. Verify the existing ZzangDori credential file and the poster's thread permissions without printing secrets or posting.
+1. After approval, check the live `bot.mjs` still contains the t5q `PHONE_ASK`-only predicate. The supplied patch was dry-checked against `bot.mjs` SHA-256 `3eb5a652af4127ebeae391dbe9690159a676c7137e33590be0dee30dea8bd646`. If the hash changed, rebase, retest and dry-check; don't force-apply. Obtain `phone-info-v2.patch` from the lane artifact, not the superseded v1. Stage the reviewed repository revision at `%h/Documents/dori-tools` before installing the poster unit. Verify the existing ZzangDori credential file and the poster's thread permissions without printing secrets or posting.
 2. Host admin: create an **otherwise empty**, root-owned parent under `/run` and two separately owned subdirectories. For persistence across host reboot, provision the same layout/ACLs at boot before either service; without it the bot safely uses OkDori. Do not reuse a directory with existing data.
 
    ```bash
@@ -50,12 +50,12 @@ The poster accepts four kinds, one configured thread and one fixed permitted men
      install -m 600 /dev/stdin phone-info-spool.mjs' < src/phone-poster/spool.mjs
    node-dori-do okdori bash -lc 'set -eu
      cd ~/.cache/dori-scratch/discord-voice-call/app
-     git apply --check -' < phone-info.patch
+     git apply --check -' < phone-info-v2.patch
    node-dori-do okdori bash -lc 'set -eu
      cd ~/.cache/dori-scratch/discord-voice-call/app
      git apply -
      node --check bot.mjs
-     node --check phone-info-spool.mjs' < phone-info.patch
+     node --check phone-info-spool.mjs' < phone-info-v2.patch
    node-dori-do okdori bash -lc 'set -eu; umask 077
      dir=$HOME/.config/systemd/user/dvc-bot.service.d
      mkdir -p "$dir"
@@ -91,7 +91,7 @@ The poster accepts four kinds, one configured thread and one fixed permitted men
 ## Offline checks
 
 ```bash
-node --test test/phone-poster.test.mjs
-# Feed the reviewed patch preview, not a running process or a log:
-node deploy/okdori/test-bot-preview.mjs < /path/to/patched-preview/bot.mjs
+bun test
+# The harness verifies the two hashes, patches a temporary copy, and runs fakes:
+node deploy/okdori/test-bot-preview.mjs /path/to/original/bot.mjs /path/to/phone-info-v2.patch
 ```

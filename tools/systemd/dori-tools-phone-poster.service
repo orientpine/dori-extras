@@ -1,6 +1,8 @@
 [Unit]
 Description=Post informational OkDori phone notices as ZzangDori
 After=network-online.target
+StartLimitIntervalSec=60s
+StartLimitBurst=5
 
 [Service]
 EnvironmentFile=%h/.zzangdori/discord.env

@@ -11,6 +11,13 @@ export const snowflake = /^\d{17,20}$/;
 export const kinds = new Set(["late_reply_notice", "voicemail_text", "call_ended_note", "relay_result"]);
 export const jobPath = (root, dir, id) => join(root, dir, `${id}.json`);
 
+// Only an OkDori-authored, explicitly marked order in the owner thread
+// may take the phone callback path instead of the informational spool.
+export function isPhoneAskedHandoff(post, { channel, author, mark }) {
+  return post?.channelId === channel && post.author?.id === author &&
+    typeof post.content === "string" && post.content.startsWith(`형 통화 지시${mark}:`);
+}
+
 export async function atomicJson(path, value) {
   const temp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
   // The two directories' default ACLs give the opposite principal read-only access.

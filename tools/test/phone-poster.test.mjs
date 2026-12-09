@@ -3,9 +3,9 @@ import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { test } from "node:test";
+import { afterEach, test } from "bun:test";
 import { createPoster } from "../src/phone-poster/main.mjs";
-import { atomicJson, INFO_PREFIX, jobPath, postOrFallback } from "../src/phone-poster/spool.mjs";
+import { atomicJson, INFO_PREFIX, isPhoneAskedHandoff, jobPath, postOrFallback } from "../src/phone-poster/spool.mjs";
 
 const channel = "123456789012345670";
 const owner = "123456789012345671";
@@ -13,9 +13,13 @@ const zzang = "1555209184281100320";
 const posted = "123456789012345672";
 const okdori = "123456789012345673";
 
-async function fixture(t) {
+const roots = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "phone-poster-test-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  roots.push(root);
   await Promise.all(["requests", "replies"].map((d) => mkdir(join(root, d))));
   const requests = [];
   const poster = createPoster({ root, channel, owner, token: "fake" }, async (url, init) => {
@@ -27,8 +31,8 @@ async function fixture(t) {
   return { root, poster, requests };
 }
 
-test("real spool round trip returns ZzangDori ID and contains the authority boundary", async (t) => {
-  const { root, poster, requests } = await fixture(t);
+test("real spool round trip returns ZzangDori ID and contains the authority boundary", async () => {
+  const { root, poster, requests } = await fixture();
   const giveUp = AbortSignal.timeout(1500);
   const sending = postOrFallback(root, {
     kind: "relay_result", channel, text: "형 통화 지시: synthetic\n(형 번호 통화 demo)",
@@ -45,8 +49,8 @@ test("real spool round trip returns ZzangDori ID and contains the authority boun
   assert.equal(requests[0].enforce_nonce, true);
 });
 
-test("missing poster invokes one fallback and a later scan does not send the timed-out request", async (t) => {
-  const { root, poster, requests } = await fixture(t);
+test("missing poster invokes one fallback and a later scan does not send the timed-out request", async () => {
+  const { root, poster, requests } = await fixture();
   let calls = 0;
   const result = await postOrFallback(root, { kind: "relay_result", channel, text: "synthetic" },
     () => { calls++; return { id: okdori }; }, { waitMs: 110 });
@@ -56,8 +60,8 @@ test("missing poster invokes one fallback and a later scan does not send the tim
   assert.equal(requests.length, 0);
 });
 
-test("worker rejects handoff kinds, other channels, expired requests, and symlinks", async (t) => {
-  const { root, poster, requests } = await fixture(t);
+test("worker rejects handoff kinds, other channels, expired requests, and symlinks", async () => {
+  const { root, poster, requests } = await fixture();
   const common = { kind: "relay_result", channel, text: "synthetic", expires: Date.now() + 2000 };
   const rejected = [
     { ...common, kind: "phone_question" },
@@ -72,11 +76,24 @@ test("worker rejects handoff kinds, other channels, expired requests, and symlin
   assert.equal(requests.length, 0);
 });
 
-test("wrong bot identity refuses the worker before any send", async (t) => {
-  const { root } = await fixture(t);
+test("wrong bot identity refuses the worker before any send", async () => {
+  const { root } = await fixture();
   const poster = createPoster({ root, channel, owner, token: "fake" }, async (url) => {
     assert.ok(url.endsWith("/users/@me"));
     return Response.json({ id: okdori, bot: true });
   });
   await assert.rejects(poster.scan(), /phone_poster_identity_refused/);
+});
+
+test("only the OkDori order heading in the owner thread authorizes a callback", () => {
+  const mark = " (전화로 알림)";
+  const post = { channelId: channel, author: { id: okdori }, content: `형 통화 지시${mark}: synthetic` };
+  const gate = { channel, author: okdori, mark };
+  assert.ok(isPhoneAskedHandoff(post, gate));
+  for (const candidate of [
+    { ...post, content: `형 통화 질문(통화 중 답 필요)${mark}: synthetic` },
+    { ...post, content: `형 통화 지시: body quotes${mark}` },
+    { ...post, author: { id: zzang } },
+    { ...post, channelId: owner },
+  ]) assert.equal(isPhoneAskedHandoff(candidate, gate), false);
 });
