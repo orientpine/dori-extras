@@ -1,5 +1,5 @@
 import { handoffFromEnv, type Handoff } from "../inbox/contract.ts";
-import { confirmForkPick, discordRequest } from "./rest.ts";
+import { discordRequest } from "./rest.ts";
 import { CardError, cardIdPattern, forkIdPattern, readCard, readForkCard, saveCard, type Card } from "./store.ts";
 
 export { findCardIdByMessage } from "./store.ts";
@@ -42,7 +42,6 @@ async function accept(
   answer: {
     readonly line: string;
     readonly handoff: Handoff;
-    readonly confirm?: () => Promise<void>;
     readonly ack?: () => Promise<void>;
     readonly update?: () => Promise<void>;
   },
@@ -50,14 +49,6 @@ async function accept(
   if (record.card.answer !== undefined || answering.has(record.path)) return false;
   answering.add(record.path);
   try {
-    // Gate confirmation is a prerequisite, unlike intake's best-effort Discord ACK.
-    if (answer.confirm) {
-      try {
-        await answer.confirm();
-      } catch (cause) {
-        throw new AnswerError("fork pick gate confirmation failed", cause);
-      }
-    }
     const ackFailure = await answer.ack?.().then(() => undefined, (cause: unknown) =>
       new AnswerError("interaction ACK failed", cause));
     try {
@@ -94,7 +85,7 @@ export function cardFailure(error: unknown): string {
     error instanceof SyntaxError ? "SyntaxError" : error instanceof TypeError ? "TypeError" : "Error";
   const code = "code" in error && typeof error.code === "string" &&
     /^(EACCES|EPERM|ENOSPC|ENOENT|ENOTDIR|EISDIR|EROFS|EIO|EEXIST|EMFILE|ENFILE)$/.test(error.code) ? error.code : undefined;
-  const safe = /^(?:Discord request failed(?: \(HTTP \d{3}\))?|Gate pick failed \(HTTP \d{3}\)|Gate pick unavailable|Invalid interaction id|fork questions\.json contains invalid JSON|set DORI_TOOLS_STATE|missing interaction application ID|answer handoff held for review)$/;
+  const safe = /^(?:Discord request failed(?: \(HTTP \d{3}\))?|fork questions\.json contains invalid JSON|set DORI_TOOLS_STATE|missing interaction application ID|answer handoff held for review)$/;
   // Upstream send errors include stderr; retain only the exit code.
   const exit = /^send lead exited \d+(?=:)/.exec(error.message)?.[0];
   return `${name}: ${code ?? exit ?? (safe.test(error.message) ? error.message : "unknown card failure")}`;
@@ -160,22 +151,20 @@ export async function handleInteraction(ev: Interaction, deps: CardDeps): Promis
   const match = native ?? (fork ? (ev.type === 3 ? forkButton : forkModal).exec(customId) : null);
   if (!match) return false;
   const [, id, choice] = match;
-  // Even stale or duplicate numbered picks must not race the gate's callback.
-  const gatePick = fork && ev.type === 3 && choice !== "other";
   const record = fork ? readForkCard(id) : readCard(id);
   if (record && ev.message && (ev.message.id !== record.card.messageId ||
       (!fork && ev.message.channel_id !== record.card.channel))) return false;
   if ((ev.member?.user?.id ?? ev.user?.id) !== deps.owner) {
-    if (!gatePick) await respond(ev, notice("Only the owner can answer this card."), deps);
+    await respond(ev, notice("Only the owner can answer this card."), deps);
     return true;
   }
   if (!record || record.card.answer !== undefined || answering.has(record.path)) {
-    if (!gatePick) await respond(ev, notice("An answer has already been recorded or this card is no longer available."), deps);
+    await respond(ev, notice("An answer has already been recorded or this card is no longer available."), deps);
     return true;
   }
   const { card } = record;
   if (ev.type === 3 && !ev.message) {
-    if (!gatePick) await respond(ev, notice("This card is no longer available."), deps);
+    await respond(ev, notice("This card is no longer available."), deps);
     return true;
   }
   if (choice === "other") {
@@ -202,14 +191,12 @@ export async function handleInteraction(ev: Interaction, deps: CardDeps): Promis
   const pick = Number(choice) + (fork ? 1 : 0);
   const label = card.options[pick - 1];
   if (label === undefined) {
-    if (!gatePick) await respond(ev, notice("This option is no longer available."), deps);
+    await respond(ev, notice("This option is no longer available."), deps);
     return true;
   }
   await accept(record, {
     line: pickAnswer(card, pick, label),
-    ...(gatePick
-      ? { handoff: deps.handoff, ...(deps.shadow ? {} : { confirm: () => confirmForkPick(ev.id) }) }
-      : interactionAnswer(ev, deps, fold(card, `${pick}. ${label}`, false))),
+    ...interactionAnswer(ev, deps, fold(card, `${pick}. ${label}`, fork)),
   });
   return true;
 }
