@@ -108,3 +108,76 @@ test("Gateway READY scans saved cursors and lane floors, forwards interactions, 
   ]);
   expect([...new Set(requests.map(request => request.split(" ")[0]))]).toEqual(["GET"]);
 });
+
+test("Gateway READY baselines new pair/watch channels and recovers only newer rows across restart, without writes", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-peer-backfill-"));
+  const config: IntakeConfig = {
+    guild: "9", channel: "10", owner: "1", downloads: false, autoUnEye: true, stateDir: dir.path,
+    pairChannel: "40", pairBots: ["4"], watchChannels: ["41"], watchBots: ["5"], watchMatch: /FAILED/,
+  };
+  const rows: string[] = [];
+  const requests: string[] = [];
+  const handoff = async (text: string) => { rows.push(text); return "SHADOW"; };
+  const message = (id: string, channel_id: string, author: string, content: string) => ({
+    id, channel_id, author: { id: author, bot: author !== "1" }, content, timestamp: "2026-01-01T00:00:00.000Z",
+  });
+  const oldPair = message("100", "40", "4", "old coordination");
+  const pair = message("102", "40", "4", "ZzangDori, polish this");
+  const oldWatch = message("201", "41", "5", "old FAILED");
+  const alert = message("203", "41", "5", "new FAILED");
+  const skipped = message("204", "41", "5", "healthy");
+
+  for (const restart of [false, true]) {
+    using state = new DiscordState(dir.path, true);
+    const stop = new AbortController();
+    const fake = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const path = url.pathname.replace("/api/v10", "");
+      requests.push(`${init?.method} ${path}${url.search}`);
+      switch (path) {
+        case "/guilds/9/threads/active": return Response.json({ threads: [] });
+        case "/channels/10/messages": return Response.json([]);
+        case "/channels/40": return Response.json({ id: "40", type: 0, guild_id: "9" });
+        case "/channels/41": return Response.json({ id: "41", type: 0, guild_id: "9" });
+        case "/channels/40/messages":
+          return Response.json(restart ? [pair, oldPair, message("101", "40", "4", "coordination")] : [oldPair]);
+        case "/channels/41/messages":
+          setImmediate(() => stop.abort());
+          return Response.json(restart ? [skipped, oldWatch, alert] : [oldWatch]);
+        default: throw new Error(`unexpected HTTP request ${path}`);
+      }
+    };
+    const rest = new DiscordRest({ token: "fake-only", shadow: true }, Object.assign(fake, { preconnect: fetch.preconnect }));
+    const warn = (event: string) => { throw new Error(event); };
+    const deps = { config, state, rest, handoff, warn };
+    await listen({
+      ...deps, intake: new DiscordIntake(deps), token: "fake-only", shadow: true, signal: stop.signal,
+      open: () => {
+        const gateway = new FakeGateway(() => {
+          gateway.packet({ op: 0, t: "READY", s: 1, d: { user: { id: "2" } } });
+          if (restart) {
+            gateway.packet({ op: 0, t: "MESSAGE_CREATE", s: 2, d: { ...pair, guild_id: "9" } });
+            gateway.packet({ op: 0, t: "MESSAGE_CREATE", s: 3, d: { ...message("205", "41", "1", "ordinary owner post"),
+              guild_id: "9", mentions: [{ id: "2" }] } });
+          } else {
+            // Enroll an already-live delivery in seen without jumping the first history baseline.
+            gateway.packet({ op: 0, t: "MESSAGE_CREATE", s: 2, d: { ...pair, guild_id: "9" } });
+          }
+        });
+        return gateway;
+      },
+    });
+    expect(state.channels().filter(row => ["40", "41"].includes(row.channel)).sort((a, b) => a.channel.localeCompare(b.channel))).toEqual([
+      { channel: "40", cursor: restart ? "102" : "100" },
+      { channel: "41", cursor: restart ? "204" : "201" },
+    ]);
+  }
+  expect(rows.map(line => { const { scope, id } = JSON.parse(line); return `${id} ${scope}`; }).sort()).toEqual([
+    "101 pair-bot", "102 pair-bot", "203 watch", "205 mention",
+  ]);
+  expect(requests.filter(line => /\/4[01]\/messages/.test(line))).toEqual([
+    "GET /channels/40/messages?limit=1", "GET /channels/41/messages?limit=1",
+    "GET /channels/40/messages?after=100&limit=100", "GET /channels/41/messages?after=201&limit=100",
+  ]);
+  expect(requests.every(line => line.startsWith("GET "))).toBe(true);
+});
