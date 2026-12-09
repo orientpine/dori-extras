@@ -72,6 +72,7 @@ original text and any downloaded recording.
 | `src/discord/` | Discord intake: owner channel, threads, DMs, pair and watch channels, mentions, eyes, attachments, voice, webhooks, backfill |
 | `src/cards/` | question cards with buttons and their answers |
 | `src/keeper/` | lead wake/restart when the lead session is gone |
+| `src/bridge/` | forward new alerts from retired accounts to the upstream lead |
 | `src/vault/` | calling `vault-request` and wiring `check-card-discord` |
 
 ## Vault requests
@@ -175,3 +176,42 @@ The files in `systemd/` are user-unit templates, not installed by this repo. Bef
 `~/.config/dori-tools/keeper.env` as `KEY=value` lines, plus any overrides. Use absolute paths and make sure
 the service's `PATH` contains Bun, the runtime binary, and the agent command (set `PATH` in that file if needed).
 The timer checks every ten minutes; grace and retry thresholds are evaluated only on a check.
+
+## Retired account alert bridge
+
+Run `bun src/bridge/main.ts check` for one pass. Set `DORI_TOOLS_BRIDGE_CONFIG`
+to a JSON file like this:
+
+```json
+{
+  "prefix": ["node-dori-do", "{account}"],
+  "sources": [{
+    "name": "soodori",
+    "account": "soodori",
+    "files": ["/home/soodori/.soodori/state/discord/inbox.jsonl"],
+    "body": false
+  }]
+}
+```
+
+Use trusted accounts, files and command prefixes. Each file is read as
+newline-delimited JSON, regardless of its extension. Rows need a `kind` and
+an `id` or `ref`; native `reports.jsonl` rows can use lane key and timestamp
+as their reference. Bridge notices and activity rows are ignored. Set
+`kinds` on a source to restrict which kinds can be forwarded. Only set
+`body: true` if it is safe to send up to 500 characters of source text to
+the lead; otherwise only source name, kind and reference are sent.
+
+For the two-minute systemd user timer template, put `DORI_TOOLS_BRIDGE_CONFIG`,
+`DORI_TOOLS_STATE`, `DORI_HOME=/home/oriclaw/.dori-up` and `DORI_UPSTREAM_CLI`
+(the upstream checkout's `src/cli.ts`) in `~/.config/dori-tools/bridge.env`.
+Ensure Bun and the configured read command are on the service's `PATH`.
+Alternatively set `DORI_TOOLS_SHADOW` to a queue JSONL output path and use a
+**separate** `DORI_TOOLS_STATE` for shadow checks.
+
+Run only one check at a time per state directory. `bridge.json` stores byte
+cursors and the last 10,000 distinct delivered references (across sources).
+New files start at EOF without replaying history. A missing or unreadable file
+is retried without moving its cursor. A detected truncation or replacement
+is scanned from the start, skipping retained `(source name, reference)` pairs.
+A crash between a handoff and a checkpoint write can redeliver that alert.

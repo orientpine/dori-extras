@@ -1,0 +1,9 @@
+[Unit]
+Description=Forward retired Dori account alerts to the upstream lead
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/dori-tools/bridge.env
+WorkingDirectory=%h/Documents/dori-tools
+ExecStart=/usr/bin/env bun src/bridge/main.ts check
+TimeoutStartSec=2min
