@@ -96,7 +96,8 @@ function fixBrief(row: Record<string, unknown>, source: Source, ref: string, wha
   const field = (name: string) => oneLine(String(row[name] ?? "")).trim();
   return [
     "Placement: none",
-    ...(source.faults?.thread ? [`Thread: ${source.faults.thread}`] : []),
+    // Fix lanes never get a Discord thread: lane-threads skips them, so only the lead hears about them.
+    "Thread: none",
     "",
     `# 노드 고장 고치기: ${what}`,
     "",

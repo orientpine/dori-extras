@@ -132,6 +132,27 @@ test("no Thread line: a related open thread name is reused instead of opening on
   expect(sent).toEqual([]);
 });
 
+test("a Thread: none lane is never bound or posted, even beside a related thread; a normal lane still binds", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "fix-mail-triage-watch-12091200",
+    `Placement: none\nThread: none\n\n# 노드 고장 고치기: 정기 작업 'mail-triage-watch'\n\n## 목표\n원인을 찾아 고침 PR까지 낸다.`);
+  const { rest, posts, reads } = fake(undefined, [{ id: old, name: "노드 고장 고치기 mail-triage-watch" }]);
+  const { sent, notify } = notes();
+
+  await provision({ home: home.path, channel, guild }, rest, undefined, notify);
+
+  expect(posts).toEqual([]);
+  expect(reads).toEqual([]);
+  expect(sent).toEqual([]);
+  expect(() => statSync(join(home.path, "lane-thread-map.json"))).toThrow();
+
+  lane(home.path, "kins-v4", `# KINS v4\nThread: ${old}\n\n목표: 덱을 고쳐.`);
+  await provision({ home: home.path, channel, guild }, rest, undefined, notify);
+
+  expect(posts.map(post => post.path)).toEqual([`/channels/${old}/messages`]);
+  expect(Object.keys(JSON.parse(readFileSync(join(home.path, "lane-thread-map.json"), "utf8")))).toEqual(["kins-v4"]);
+});
+
 test("first message of a recently archived thread matches; week-old archives are ignored", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
   lane(home.path, "cohere-eval", "# Cohere 음성 평가\n목표: 비교해.");

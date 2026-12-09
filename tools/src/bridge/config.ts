@@ -6,10 +6,10 @@ export type Route = { readonly type: "discord"; readonly target: string } |
   { readonly type: "lane"; readonly target: string };
 
 /**
- * Node fault ledger rows (fault-open, fault-stale, fault-close): open a fix lane in `cwd` (brief `Thread:` line when
- * `thread` is set, at most `maxLanes` open fix lanes at once), announce stale and close in a Discord channel.
+ * Node fault ledger rows (fault-open, fault-stale, fault-close): open a threadless fix lane in `cwd` (at most
+ * `maxLanes` open fix lanes at once), announce stale in a Discord channel.
  */
-export type Faults = { readonly cwd: string; readonly announce: string; readonly thread?: string; readonly maxLanes: number };
+export type Faults = { readonly cwd: string; readonly announce: string; readonly maxLanes: number };
 export const faultKinds: ReadonlySet<string> = new Set(["fault-open", "fault-stale", "fault-close"]);
 
 export type Source = {
@@ -56,14 +56,13 @@ function parseRoutes(raw: unknown): ReadonlyMap<string, Route> | undefined {
 
 function parseFaults(raw: unknown): Faults | undefined {
   if (raw === undefined) return undefined;
-  const { cwd, announce, thread, maxLanes = 2 } = object(raw) ?? {};
+  const { cwd, announce, maxLanes = 2 } = object(raw) ?? {};
   const channel = typeof announce === "string" ? /^discord:([1-9]\d{16,19})$/.exec(announce)?.[1] : undefined;
   if (typeof cwd !== "string" || !isAbsolute(cwd) || /[\x00-\x1f\x7f]/.test(cwd) || !channel ||
-      (thread !== undefined && (typeof thread !== "string" || !/^[1-9]\d{16,19}$/.test(thread))) ||
       typeof maxLanes !== "number" || !Number.isSafeInteger(maxLanes) || maxLanes < 1) {
-    throw new Error("bridge source faults requires an absolute cwd, an announce discord:<channel id>, an optional thread id and maxLanes >= 1");
+    throw new Error("bridge source faults requires an absolute cwd, an announce discord:<channel id> and maxLanes >= 1");
   }
-  return { cwd, announce: channel, ...(thread === undefined ? {} : { thread }), maxLanes };
+  return { cwd, announce: channel, maxLanes };
 }
 
 export function parseConfig(raw: unknown): BridgeConfig {

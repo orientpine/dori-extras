@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { object } from "../bridge/config.ts";
 import { handoffFromEnv, isShadow } from "../inbox/contract.ts";
 import type { Handoff } from "../inbox/contract.ts";
-import { categoryNames, fromBrief, laneKey, openStatus, parseOpeners } from "./lane-opener.ts";
+import { categoryNames, fromBrief, laneKey, openStatus, parseOpeners, threadless } from "./lane-opener.ts";
 import type { Opener } from "./lane-opener.ts";
 import { DiscordHttpError, DiscordRest } from "./rest.ts";
 import { isId, newer } from "./state.ts";
@@ -67,7 +67,8 @@ function discover(home: string, known: ReadonlyMap<string, Binding>): Opener[] {
     const lane = object(optional(join(dir, entry.name)));
     if (!lane || lane.key !== key || !openStatus(lane.status)) continue;
     // Only upstream's generated brief, never a path supplied by a lane record.
-    result.push(fromBrief(key, readFileSync(join(home, "briefs", `${key}.md`), "utf8")));
+    const brief = readFileSync(join(home, "briefs", `${key}.md`), "utf8");
+    if (!threadless(brief)) result.push(fromBrief(key, brief));
   }
   return result;
 }

@@ -4,6 +4,9 @@ export const laneKey = (key: string): boolean => /^[a-z0-9][a-z0-9_-]{0,79}$/.te
 export const openStatus = (status: unknown): boolean =>
   status === "working" || status === "waiting" || status === "ready" || status === "paused";
 
+/** A brief line `Thread: none` keeps the lane off Discord: no thread, no opener; it reports to the lead only. */
+export const threadless = (brief: string): boolean => /^[ \t]*Thread:[ \t]*none[ \t]*$/im.test(brief);
+
 export type Opener = {
   readonly keys: readonly string[];
   readonly name: string;

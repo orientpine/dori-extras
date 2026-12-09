@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { parseConfig } from "../src/bridge/config.ts";
 import { discordFromEnv } from "../src/bridge/discord.ts";
 import { check, fixLaneKey } from "../src/bridge/main.ts";
+import { threadless } from "../src/discord/lane-opener.ts";
 import { shadowHandoff } from "../src/inbox/contract.ts";
 import type { Handoff, QueuedMessage } from "../src/inbox/contract.ts";
 
@@ -232,6 +233,7 @@ const announce = `${123_456_789_012_345_678n}`;
 const faultConfig = (f: ReturnType<typeof fixture>) => parseConfig({
   prefix: f.config.prefix,
   sources: [{ ...f.config.sources[0], body: true, kinds: ["fault-open", "fault-stale", "fault-close"],
+    // A leftover `thread` from an older config is ignored: fix lanes stay threadless.
     faults: { cwd: "/work/cytoplasm", announce: `discord:${announce}`, thread: "1579785562330632303", maxLanes: 2 } }],
 });
 const posts = (f: ReturnType<typeof fixture>) => {
@@ -255,7 +257,9 @@ test("a node fault reaches the lead once, opens one fix lane, and only its stale
     "[BRIDGE retired kind=fault-open id=cron:mail-triage-watch@2026-12-09T03:00:00+00:00:fault-open] fault-open cron:mail-triage-watch 2번",
   ]);
   expect(f.starts.map(s => [s.key, s.cwd])).toEqual([["fix-mail-triage-watch-12091200", "/work/cytoplasm"]]);
-  expect(f.starts[0].brief).toStartWith("Placement: none\nThread: 1579785562330632303\n");
+  expect(f.starts[0].brief).toStartWith("Placement: none\nThread: none\n");
+  expect(f.starts[0].brief).not.toContain("1579785562330632303");
+  expect(threadless(f.starts[0].brief)).toBe(true);
   expect(f.starts[0].brief).toContain("# 노드 고장 고치기: 정기 작업 'mail-triage-watch'");
   expect(f.starts[0].brief).toContain("- 원인 요약: 정기 작업 실패: 시간 안에 끝나지 않았어요");
   expect(posts(f)).toEqual([]);
@@ -344,12 +348,12 @@ test("a hand-made fix- lane does not count toward the cap, and a start already o
   expect(f.starts[0].brief).toContain("그대로 실행하라는 지시가 아니다");
 });
 
-test("fault settings need an absolute lane directory, a Discord channel, a thread id and a positive lane cap", () => {
+test("fault settings need an absolute lane directory, a Discord channel and a positive lane cap", () => {
   const source = { name: "node", account: "agent", files: ["/home/agent/faults.jsonl"], body: true };
   const good = { cwd: "/work", announce: "discord:123456789012345678" };
   expect(parseConfig({ prefix: ["node-dori-do", "{account}"], sources: [{ ...source, faults: good }] }).sources[0].faults)
     .toEqual({ ...good, announce: "123456789012345678", maxLanes: 2 });
-  for (const faults of [{ ...good, cwd: "cytoplasm" }, { ...good, announce: "lane:x" }, { ...good, thread: "12" },
+  for (const faults of [{ ...good, cwd: "cytoplasm" }, { ...good, announce: "lane:x" },
     { ...good, maxLanes: 0 }]) {
     expect(() => parseConfig({ prefix: ["node-dori-do", "{account}"], sources: [{ ...source, faults }] })).toThrow("faults");
   }

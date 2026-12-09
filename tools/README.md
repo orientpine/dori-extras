@@ -15,7 +15,9 @@ classification replaces both the title and summary with generic text. Use
 explicit sensitivity labels (`회사`, `재정`, or `개인`) in the title or goal of a
 sensitive brief; the rules cannot infer private context from unlabelled prose.
 No report or ready message is forwarded. The lead can send a reviewed summary
-to the bound thread separately.
+to the bound thread separately. A brief with a `Thread: none` line (every
+bridge fix lane) is never bound: no thread, no opener, nothing posted to
+Discord; such a lane reports to the lead only.
 
 Related work stays in its existing thread. Each unbound lane picks one route,
 logged as `LANE_THREAD_BOUND <keys> <thread> via=thread-line|matched|new`:
@@ -284,15 +286,15 @@ secret or job output. Add the node account as a source with `faults`:
   "body": true,
   "kinds": ["fault-open", "fault-stale", "fault-close"],
   "faults": { "cwd": "/home/<user>/Documents/cytoplasm", "announce": "discord:<#zzangdori channel id>",
-              "thread": "<lane thread id>", "maxLanes": 2 }
+              "maxLanes": 2 }
 }
 ```
 
 Every fault row reaches the lead as a normal bridge line. A `fault-open` row
 also opens one fix lane through the upstream `start` (key
 `fix-<name>-<MMDDHHmm KST of the first failure>`, `Placement: none` brief with
-the summary, times, count and action command, a `Thread: <thread>` line when
-`thread` is set, `cwd` from the source); a lane already open under that key
+the summary, times, count and action command, a `Thread: none` line so the lane
+never gets a Discord thread or opener, `cwd` from the source); a lane already open under that key
 counts as started. A name that is not already its own short lowercase slug
 keeps 19 slug characters plus a 4-hex hash of the name, so two problems never
 share a prefix. One problem gets one lane: while a `fix-<name>-<8 digits>` lane
