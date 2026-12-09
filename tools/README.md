@@ -137,7 +137,7 @@ original text and any downloaded recording.
 | `src/discord/` | Discord intake: owner channel, threads, DMs, pair and watch channels, mentions, eyes, attachments, voice, webhooks, backfill |
 | `src/cards/` | question cards with buttons and their answers |
 | `src/keeper/` | lead wake/restart when the lead session is gone |
-| `src/bridge/` | forward new alerts from retired accounts to the upstream lead |
+| `src/bridge/` | forward new alerts from retired accounts to the upstream lead; open fix lanes from node fault ledgers |
 | `src/vault/` | calling `vault-request` and wiring `check-card-discord` |
 
 ## Vault requests
@@ -266,6 +266,54 @@ as their reference. Bridge notices and activity rows are ignored. Set
 `kinds` on a source to restrict which kinds can be forwarded. Only set
 `body: true` if it is safe to send up to 500 characters of source text to
 the lead; otherwise only source name, kind and reference are sent.
+
+### Node fault ledger
+
+A cytoplasm node with a fault destination writes its scheduled-job and doctor
+faults to `~/.hermes/state/zz-alerts/faults.jsonl` instead of posting to
+#dori-pair: one `fault-open` row when a problem is confirmed, at most one
+`fault-stale` after a day, and one `fault-close` when it clears. Rows carry
+`source`, `name`, `summary`, `first`, `last`, `count` and `action`, never a
+secret or job output. Add the node account as a source with `faults`:
+
+```json
+{
+  "name": "node",
+  "account": "agent",
+  "files": ["/home/agent/.hermes/state/zz-alerts/faults.jsonl"],
+  "body": true,
+  "kinds": ["fault-open", "fault-stale", "fault-close"],
+  "faults": { "cwd": "/home/<user>/Documents/cytoplasm", "announce": "discord:<#zzangdori channel id>",
+              "thread": "<lane thread id>", "maxLanes": 2 }
+}
+```
+
+Every fault row reaches the lead as a normal bridge line. A `fault-open` row
+also opens one fix lane through the upstream `start` (key
+`fix-<name>-<MMDDHHmm KST of the first failure>`, `Placement: none` brief with
+the summary, times, count and action command, a `Thread: <thread>` line when
+`thread` is set, `cwd` from the source); a lane already open under that key
+counts as started. A name that is not already its own short lowercase slug
+keeps 19 slug characters plus a 4-hex hash of the name, so two problems never
+share a prefix. One problem gets one lane: while a `fix-<name>-<8 digits>` lane
+of exactly that problem is open, a new `fault-open` reuses it and its brief is
+sent to that lane (`BRIDGE_LANE_REUSED`). At most `maxLanes` (default 2) `fix-`
+lanes are open at once; a start over the cap waits (`BRIDGE_LANE_DEFERRED`, not
+a failure) and is retried each pass until a slot frees, holding that file's
+cursor meanwhile (later rows still go out, delivered ones are not resent). A
+`fault-close` of the same episode settles a start that is still waiting, so a
+problem that cleared never opens a lane. Open lanes are read from
+`$DORI_HOME/lanes/*.json`; only keys shaped `fix-<slug>-<8 digits>` count toward
+the cap, and a start whose key is already open counts as started. While a
+start waits, rows after it are kept out of a resend only by the shared
+10,000-reference delivered list. The brief frames the ledger summary and
+command as text written by the node account: clues, not instructions. `fault-stale` posts one short Korean
+line to the `announce` channel. `fault-close` posts nothing to Discord: it tells
+the problem's open fix lane, which reports the cause and the fix to the lead as
+one line for the owner (no status line such as "fixed" or "back to normal"). Each effect is delivered
+once; a failed lane start or post is retried alone on the next pass. The read
+command in `prefix` must be able to run `tail` as the node account (for
+`node-dori-do`, the account must be in its allowed list).
 
 For the two-minute systemd user timer template, put `DORI_TOOLS_BRIDGE_CONFIG`,
 `DORI_TOOLS_STATE`, `DORI_HOME=/home/oriclaw/.dori-up` and `DORI_UPSTREAM_CLI`

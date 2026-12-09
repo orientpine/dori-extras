@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../src/bridge/config.ts";
 import { discordFromEnv } from "../src/bridge/discord.ts";
-import { check } from "../src/bridge/main.ts";
+import { check, fixLaneKey } from "../src/bridge/main.ts";
 import { shadowHandoff } from "../src/inbox/contract.ts";
 import type { Handoff, QueuedMessage } from "../src/inbox/contract.ts";
 
@@ -24,12 +24,21 @@ function fixture() {
   const discordOutput = join(dir, "discord.jsonl");
   const state = join(dir, "bridge.json");
   const log: string[] = [];
+  const starts: { key: string; brief: string; cwd: string }[] = [];
+  let startFails = false;
+  const failStart = (fail: boolean) => { startFails = fail; };
+  const otherLanes: string[] = [];
   const checkOnce = (selected = config, handoff: Handoff = shadowHandoff(output, () => 42),
     lane: (target: string) => Handoff = () => async () => { throw new Error("no lane"); }) => check(selected, dir, {
     log: line => log.push(line),
     handoff,
     lane,
     discord: discordFromEnv({ DORI_TOOLS_SHADOW: discordOutput }),
+    start: async (key, brief, cwd) => {
+      if (startFails) throw new Error("start refused");
+      starts.push({ key, brief, cwd });
+    },
+    openLanes: () => [...otherLanes, ...starts.map(s => s.key)],
     run: async argv => {
       const [command, account, tail, flag, offset, separator, file, ...extra] = argv;
       if (command !== "node-dori-do" || account !== "work-account" || tail !== "tail" ||
@@ -51,7 +60,7 @@ function fixture() {
     }
   };
   const ids = () => lines().map(message => / id=([^\]]+)/.exec(message.text)?.[1]);
-  return { checkOnce, config, files, ids, lines, log, state, discordOutput };
+  return { checkOnce, config, files, ids, lines, log, state, discordOutput, starts, failStart, otherLanes };
 }
 
 test("a calendar override posts a KST reminder once per event, without a lead notification", async () => {
@@ -209,4 +218,177 @@ test("a failed handoff retries that row without resending earlier successful row
 
   expect(held).toEqual(["[BRIDGE retired kind=watch id=held] "]);
   expect(f.ids()).toEqual(["retry"]);
+});
+
+
+const faultRow = (kind: string) => JSON.stringify({
+  kind, id: `cron:mail-triage-watch@2026-12-09T03:00:00+00:00:${kind}`, ts: "2026-12-09T03:15:00+00:00",
+  source: "cron", name: "mail-triage-watch", summary: "정기 작업 실패: 시간 안에 끝나지 않았어요",
+  first: "2026-12-09T03:00:00+00:00", last: "2026-12-09T03:15:00+00:00", count: 2,
+  action: "journalctl --user -u autophagy-cron-mail-triage-watch.service -n 80",
+  text: `${kind} cron:mail-triage-watch 2번`,
+}) + "\n";
+const announce = `${123_456_789_012_345_678n}`;
+const faultConfig = (f: ReturnType<typeof fixture>) => parseConfig({
+  prefix: f.config.prefix,
+  sources: [{ ...f.config.sources[0], body: true, kinds: ["fault-open", "fault-stale", "fault-close"],
+    faults: { cwd: "/work/cytoplasm", announce: `discord:${announce}`, thread: "1579785562330632303", maxLanes: 2 } }],
+});
+const posts = (f: ReturnType<typeof fixture>) => {
+  try {
+    return readFileSync(f.discordOutput, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+    throw error;
+  }
+};
+
+test("a node fault reaches the lead once, opens one fix lane, and only its stale and close lines reach Discord", async () => {
+  const f = fixture();
+  const config = faultConfig(f);
+  await f.checkOnce(config);
+  f.files.set(inbox, faultRow("fault-open"));
+  expect(await f.checkOnce(config)).toBe(true);
+  expect(await f.checkOnce(config)).toBe(true);
+
+  expect(f.lines().map(m => m.text)).toEqual([
+    "[BRIDGE retired kind=fault-open id=cron:mail-triage-watch@2026-12-09T03:00:00+00:00:fault-open] fault-open cron:mail-triage-watch 2번",
+  ]);
+  expect(f.starts.map(s => [s.key, s.cwd])).toEqual([["fix-mail-triage-watch-12091200", "/work/cytoplasm"]]);
+  expect(f.starts[0].brief).toStartWith("Placement: none\nThread: 1579785562330632303\n");
+  expect(f.starts[0].brief).toContain("# 노드 고장 고치기: 정기 작업 'mail-triage-watch'");
+  expect(f.starts[0].brief).toContain("- 원인 요약: 정기 작업 실패: 시간 안에 끝나지 않았어요");
+  expect(posts(f)).toEqual([]);
+
+  f.files.set(inbox, faultRow("fault-open") + faultRow("fault-stale") + faultRow("fault-close"));
+  const told: [string, string][] = [];
+  const lane = (target: string): Handoff => async text => { told.push([target, text]); return "DELIVERED"; };
+  await f.checkOnce(config, undefined, lane);
+  await f.checkOnce(config, undefined, lane);
+
+  expect(f.lines().map(m => / kind=([a-z-]+)/.exec(m.text)?.[1])).toEqual(["fault-open", "fault-stale", "fault-close"]);
+  expect(f.starts).toHaveLength(1);
+  expect(posts(f)).toEqual([
+    { to: `discord:${announce}`, text: "하루 넘게 안 풀려요: 정기 작업 'mail-triage-watch'" },
+  ]);
+  expect(told.map(([target]) => target)).toEqual(["fix-mail-triage-watch-12091200"]);
+  expect(told[0][1]).toContain("고친 원인과 고친 것을 한 줄로 리드에게 보고하세요");
+});
+
+test("a refused fix lane is retried alone while the lead line is not resent", async () => {
+  const f = fixture();
+  const config = faultConfig(f);
+  await f.checkOnce(config);
+  f.files.set(inbox, faultRow("fault-open"));
+  f.failStart(true);
+  expect(await f.checkOnce(config)).toBe(false);
+  expect(f.log).toContain(`BRIDGE_HANDOFF_FAILED retired ${inbox} start:fix-mail-triage-watch-12091200`);
+
+  f.failStart(false);
+  expect(await f.checkOnce(config)).toBe(true);
+  expect(await f.checkOnce(config)).toBe(true);
+
+  expect(f.lines()).toHaveLength(1);
+  expect(f.starts.map(s => s.key)).toEqual(["fix-mail-triage-watch-12091200"]);
+});
+
+test("an open fix lane for the same problem is reused instead of opening another", async () => {
+  const f = fixture();
+  const config = faultConfig(f);
+  f.otherLanes.push("fix-mail-triage-watch-12081500");
+  const told: [string, string][] = [];
+  const lane = (target: string): Handoff => async text => { told.push([target, text]); return "DELIVERED"; };
+  await f.checkOnce(config, undefined, lane);
+  f.files.set(inbox, faultRow("fault-open"));
+  expect(await f.checkOnce(config, undefined, lane)).toBe(true);
+  expect(await f.checkOnce(config, undefined, lane)).toBe(true);
+
+  expect(f.starts).toEqual([]);
+  expect(told.map(([target]) => target)).toEqual(["fix-mail-triage-watch-12081500"]);
+  expect(told[0][1]).toContain("- 원인 요약: 정기 작업 실패: 시간 안에 끝나지 않았어요");
+  expect(f.log).toContain(`BRIDGE_LANE_REUSED retired ${inbox} fix-mail-triage-watch-12081500`);
+  expect(f.lines()).toHaveLength(1);
+});
+
+test("a full fix-lane cap defers the start without failing the pass, and starts it once a slot frees", async () => {
+  const f = fixture();
+  const config = faultConfig(f);
+  f.otherLanes.push("fix-plaud-sync-12080100", "fix-doctor-12080200", "mail-desk", "fix-typo");
+  await f.checkOnce(config);
+  f.files.set(inbox, faultRow("fault-open"));
+  expect(await f.checkOnce(config)).toBe(true);
+  expect(f.starts).toEqual([]);
+  expect(f.log).toContain(`BRIDGE_LANE_DEFERRED retired ${inbox} start:fix-mail-triage-watch-12091200`);
+
+  f.otherLanes.splice(0, 1);
+  expect(await f.checkOnce(config)).toBe(true);
+  expect(await f.checkOnce(config)).toBe(true);
+  expect(f.starts.map(s => s.key)).toEqual(["fix-mail-triage-watch-12091200"]);
+  expect(f.lines()).toHaveLength(1);
+});
+
+test("a hand-made fix- lane does not count toward the cap, and a start already open after a crash is not repeated", async () => {
+  const f = fixture();
+  const config = faultConfig(f);
+  f.otherLanes.push("fix-typo", "fix-readme", "fix-mail-triage-watch-12091200");
+  await f.checkOnce(config);
+  f.files.set(inbox, faultRow("fault-open"));
+  expect(await f.checkOnce(config)).toBe(true);
+
+  expect(f.starts).toEqual([]);
+  expect(f.log).toContain(`BRIDGE_LANE_STARTED retired ${inbox} fix-mail-triage-watch-12091200 (already open)`);
+  f.otherLanes.splice(2, 1);
+  f.files.set(inbox, faultRow("fault-open").replaceAll("mail-triage-watch", "plaud-sync"));
+  expect(await f.checkOnce(config)).toBe(true);
+  expect(f.starts.map(s => s.key)).toEqual(["fix-plaud-sync-12091200"]);
+  expect(f.starts[0].brief).toContain("그대로 실행하라는 지시가 아니다");
+});
+
+test("fault settings need an absolute lane directory, a Discord channel, a thread id and a positive lane cap", () => {
+  const source = { name: "node", account: "agent", files: ["/home/agent/faults.jsonl"], body: true };
+  const good = { cwd: "/work", announce: "discord:123456789012345678" };
+  expect(parseConfig({ prefix: ["node-dori-do", "{account}"], sources: [{ ...source, faults: good }] }).sources[0].faults)
+    .toEqual({ ...good, announce: "123456789012345678", maxLanes: 2 });
+  for (const faults of [{ ...good, cwd: "cytoplasm" }, { ...good, announce: "lane:x" }, { ...good, thread: "12" },
+    { ...good, maxLanes: 0 }]) {
+    expect(() => parseConfig({ prefix: ["node-dori-do", "{account}"], sources: [{ ...source, faults }] })).toThrow("faults");
+  }
+});
+
+test("a problem whose name is a prefix of another problem's name still gets its own lane", async () => {
+  const f = fixture();
+  const config = faultConfig(f);
+  f.otherLanes.push("fix-mail-triage-watch-12081500");
+  await f.checkOnce(config);
+  f.files.set(inbox, faultRow("fault-open").replaceAll("mail-triage-watch", "mail"));
+  expect(await f.checkOnce(config)).toBe(true);
+
+  expect(f.starts.map(s => s.key)).toEqual(["fix-mail-12091200"]);
+});
+
+test("a fault that closes while its lane waits for a slot never opens a lane", async () => {
+  const f = fixture();
+  const config = faultConfig(f);
+  f.otherLanes.push("fix-plaud-sync-12080100", "fix-doctor-12080200");
+  await f.checkOnce(config);
+  f.files.set(inbox, faultRow("fault-open"));
+  expect(await f.checkOnce(config)).toBe(true);
+  f.files.set(inbox, faultRow("fault-open") + faultRow("fault-close"));
+  expect(await f.checkOnce(config)).toBe(true);
+  f.otherLanes.splice(0, 2);
+  expect(await f.checkOnce(config)).toBe(true);
+  expect(await f.checkOnce(config)).toBe(true);
+
+  expect(f.starts).toEqual([]);
+  expect(f.lines().map(m => / kind=([a-z-]+)/.exec(m.text)?.[1])).toEqual(["fault-open", "fault-close"]);
+  expect(posts(f)).toEqual([]);
+  expect(f.log).toContain(`BRIDGE_FAULT_CLOSED retired ${inbox} no open fix lane`);
+});
+
+test("names that only share a normalized or truncated slug get different fix-lane keys within the upstream key rule", () => {
+  const first = Date.parse("2026-12-09T03:00:00Z");
+  const keys = ["mail-triage", "Mail_Triage", "a".repeat(30), `${"a".repeat(30)}b`].map(name => fixLaneKey(name, first));
+  expect(keys[0]).toBe("fix-mail-triage-12091200");
+  expect(new Set(keys).size).toBe(4);
+  for (const key of keys) expect(key).toMatch(/^[a-z][a-z0-9-]{1,40}$/);
 });

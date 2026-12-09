@@ -5,6 +5,13 @@ const reservedTargets = new Set(["lead", "self", "duty", "duty-loop", "hourly-lo
 export type Route = { readonly type: "discord"; readonly target: string } |
   { readonly type: "lane"; readonly target: string };
 
+/**
+ * Node fault ledger rows (fault-open, fault-stale, fault-close): open a fix lane in `cwd` (brief `Thread:` line when
+ * `thread` is set, at most `maxLanes` open fix lanes at once), announce stale and close in a Discord channel.
+ */
+export type Faults = { readonly cwd: string; readonly announce: string; readonly thread?: string; readonly maxLanes: number };
+export const faultKinds: ReadonlySet<string> = new Set(["fault-open", "fault-stale", "fault-close"]);
+
 export type Source = {
   readonly name: string;
   readonly account: string;
@@ -12,6 +19,7 @@ export type Source = {
   readonly body: boolean;
   readonly kinds?: readonly string[];
   readonly routes?: ReadonlyMap<string, Route>;
+  readonly faults?: Faults;
 };
 export type BridgeConfig = { readonly prefix: readonly string[]; readonly sources: readonly Source[] };
 
@@ -46,6 +54,18 @@ function parseRoutes(raw: unknown): ReadonlyMap<string, Route> | undefined {
   }));
 }
 
+function parseFaults(raw: unknown): Faults | undefined {
+  if (raw === undefined) return undefined;
+  const { cwd, announce, thread, maxLanes = 2 } = object(raw) ?? {};
+  const channel = typeof announce === "string" ? /^discord:([1-9]\d{16,19})$/.exec(announce)?.[1] : undefined;
+  if (typeof cwd !== "string" || !isAbsolute(cwd) || /[\x00-\x1f\x7f]/.test(cwd) || !channel ||
+      (thread !== undefined && (typeof thread !== "string" || !/^[1-9]\d{16,19}$/.test(thread))) ||
+      typeof maxLanes !== "number" || !Number.isSafeInteger(maxLanes) || maxLanes < 1) {
+    throw new Error("bridge source faults requires an absolute cwd, an announce discord:<channel id>, an optional thread id and maxLanes >= 1");
+  }
+  return { cwd, announce: channel, ...(thread === undefined ? {} : { thread }), maxLanes };
+}
+
 export function parseConfig(raw: unknown): BridgeConfig {
   const { prefix, sources } = object(raw) ?? {};
   if (!strings(prefix) || !prefix.includes("{account}") || prefix[0] === "{account}" || !Array.isArray(sources)) {
@@ -53,7 +73,7 @@ export function parseConfig(raw: unknown): BridgeConfig {
   }
   const names = new Set<string>();
   return { prefix, sources: sources.map((entry: unknown): Source => {
-    const { name, account, files, body, kinds, routes } = object(entry) ?? {};
+    const { name, account, files, body, kinds, routes, faults } = object(entry) ?? {};
     if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name) || names.has(name) ||
         typeof account !== "string" || !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(account) ||
         !strings(files) || !files.length || !files.every(isAbsolute) || typeof body !== "boolean" ||
@@ -61,6 +81,6 @@ export function parseConfig(raw: unknown): BridgeConfig {
       throw new Error("bridge source requires a unique name, account, absolute file paths, boolean body, and optional kinds array");
     }
     names.add(name);
-    return { name, account, files: [...new Set(files)], body, kinds, routes: parseRoutes(routes) };
+    return { name, account, files: [...new Set(files)], body, kinds, routes: parseRoutes(routes), faults: parseFaults(faults) };
   }) };
 }
