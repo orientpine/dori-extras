@@ -38,6 +38,8 @@ export class DiscordState {
       CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS history (channel TEXT PRIMARY KEY, cursor TEXT);
       CREATE TABLE IF NOT EXISTS eyes (channel TEXT, id TEXT, PRIMARY KEY(channel, id));
+      CREATE TABLE IF NOT EXISTS pair_uncalled (id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS pair_answered (id TEXT PRIMARY KEY);
     `);
   }
 
@@ -73,5 +75,23 @@ export class DiscordState {
 
   clearEyes(channel: string, id: string): void {
     this.db.run("DELETE FROM eyes WHERE channel = ? AND id = ?", [channel, id]);
+  }
+
+  recordPairUncalled(id: string): void {
+    this.db.run("INSERT OR IGNORE INTO pair_uncalled VALUES (?)", [id]);
+  }
+
+  recordPairAnswers(ids: readonly string[]): void {
+    for (const id of ids) this.db.run("INSERT OR IGNORE INTO pair_answered VALUES (?)", [id]);
+  }
+
+  answeredEyes(channel: string): string[] {
+    return this.db.query<{ id: string }, [string]>(
+      "SELECT eyes.id FROM eyes JOIN pair_uncalled USING (id) JOIN pair_answered USING (id) WHERE channel = ?",
+    ).all(channel).map(row => row.id);
+  }
+
+  eyeChannel(id: string): string | undefined {
+    return this.db.query<{ channel: string }, [string]>("SELECT channel FROM eyes WHERE id = ?").get(id)?.channel;
   }
 }

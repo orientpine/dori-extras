@@ -30,6 +30,7 @@ function fixture(dir: string, options: Partial<IntakeConfig> & { shadow?: boolea
     "12": { id: "12", type: 12, guild_id: "9", parent_id: "14" },
     "13": { id: "13", type: 1 },
     "14": { id: "14", type: 0, guild_id: "9", parent_id: "10" },
+    "15": { id: "15", type: 11, guild_id: "9", parent_id: "14" },
   };
   const fake = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -37,6 +38,7 @@ function fixture(dir: string, options: Partial<IntakeConfig> & { shadow?: boolea
     requests.push({ method, url, auth: new Headers(init?.headers).get("Authorization") });
     if (method === "PUT" || method === "DELETE") return new Response(null, { status: 204 });
     if (url.hostname === "cdn.discordapp.com") return new Response("downloaded-bytes");
+    if (url.pathname === "/api/v10/guilds/9/members/2") return Response.json({ roles: ["80"] });
     const id = url.pathname.match(/^\/api\/v10\/channels\/(\d+)$/)?.[1];
     if (id && channels[id]) return Response.json(channels[id]);
     throw new Error(`Unexpected fake request ${method} ${url.pathname}`);
@@ -59,7 +61,6 @@ test.each([
   ["bot claiming owner ID", message("20", { author: { id: owner.id, bot: true } }), undefined],
   ["own-channel thread, regardless of lane open time", message("20", { channel_id: "11" }), "[OWNER discord ch=10 thread=11 msg=20] hello"],
   ["REST DM", message("20", { channel_id: "13", guild_id: undefined }), "[OWNER discord ch=13 msg=20] hello"],
-  ["mention in another channel", message("20", { channel_id: "14", mentions: [bot] }), "[OWNER discord ch=14 msg=20] hello"],
   ["reply calling the bot", message("20", { channel_id: "14", type: 19, referenced_message: { author: bot }, message_reference: { message_id: "19" } }), "[OWNER discord ch=14 msg=20 reply=19] hello"],
   ["ordinary channel with a parent, no mention", message("20", { channel_id: "14" }), undefined],
   ["registered owner webhook", message("20", { author: { id: "3", bot: true }, webhook_id: "3" }), "[OWNER discord ch=10 msg=20 via=owner-webhook] hello"],
@@ -72,6 +73,108 @@ test.each([
   await f.intake.receive(message("19"), "rest");
   await f.intake.receive(input, "rest");
   expect(f.texts().slice(1)).toEqual(expected ? [expected] : []);
+});
+
+test("pair peers and watch alerts reach the lead as fork rows, but not unlisted authors, non-alerts, or self", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-scoped-"));
+  const f = fixture(dir.path, {
+    shadow: false, downloads: false,
+    pairChannel: "40", pairBots: ["4", bot.id], watchChannels: ["41"], watchBots: ["5", bot.id],
+  });
+  using state = f.state;
+  const attachment = { filename: "sample.png", url: "https://cdn.discordapp.com/attachments/40/20/sample.png" };
+  const pair = message("20", {
+    channel_id: "40", author: { id: "4", bot: true }, content: "ZzangDori: polish this",
+    attachments: [attachment], message_reference: { message_id: "19" },
+  });
+  const watch = message("25", { channel_id: "41", author: { id: "5", bot: true }, content: "신규 실패: embedding" });
+  for (const input of [
+    pair,
+    { ...pair, id: "21", content: "Thanks, got it", attachments: [], message_reference: undefined },
+    { ...pair, id: "22", author: { id: "6", bot: true }, mentions: [bot] },
+    { ...pair, id: "23", author: bot, message_reference: undefined },
+    { ...pair, id: "24", guild_id: "8" },
+    watch,
+    { ...watch, id: "26", content: "신규 실패: 없음" },
+    { ...watch, id: "27", author: { id: "6", bot: true } },
+    { ...watch, id: "28", channel_id: "42" },
+    { ...watch, id: "29", author: bot },
+  ]) await f.intake.receive(input, "gateway");
+
+  const rows = f.texts().map(line => JSON.parse(line));
+  expect(rows.map(row => [row.id, row.scope])).toEqual([["20", "pair-bot"], ["21", "pair-bot"], ["25", "watch"]]);
+  expect(rows[0]).toEqual({
+    ts: pair.timestamp, id: "20", channel_id: "40", scope: "pair-bot", author_id: "4",
+    content: pair.content, transcript: null, attachments: [{ ...attachment, content_type: null }], reply_to: "19",
+  });
+  expect(rows[1].content).toBe("Thanks, got it");
+  expect(rows[2].link).toBe("https://discord.com/channels/9/41/25");
+  expect(f.requests).toEqual([]);
+});
+
+test.each([
+  [message("20", { channel_id: "14", mentions: [bot] }), "gateway"],
+  [message("20", { channel_id: "15", mention_roles: ["80"] }), "rest"],
+  [message("20", { channel_id: "15", mention_roles: ["81"] }), "gateway"],
+] as const)("hands authenticated bot/member/configured role mentions over without losing the original channel", async (input, source) => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-mention-"));
+  const f = fixture(dir.path, { shadow: false, mentionRoleIds: ["81"] });
+  using state = f.state;
+  await f.intake.receive({ ...input, id: "19", author: { id: "4" } }, source);
+  await f.intake.receive({ ...input, id: "21", author: { id: "5", bot: true } }, source);
+  await f.intake.receive(input, source);
+  expect(f.texts().map(line => JSON.parse(line))).toMatchObject([{
+    id: "20", scope: "mention", channel_id: input.channel_id, author_id: owner.id,
+    link: `https://discord.com/channels/9/${input.channel_id}/20`,
+  }]);
+  expect(f.requests.filter(req => req.method !== "GET").map(req => req.url.pathname)).toEqual([
+    `/api/v10/channels/${input.channel_id}/messages/20/reactions/%F0%9F%91%80/@me`,
+  ]);
+  await f.intake.receive(message("22", {
+    author: bot, content: `Answered https://discord.com/channels/9/${input.channel_id}/20`,
+  }), "gateway");
+  expect(f.requests.filter(req => req.method === "DELETE").map(req => req.url.pathname)).toEqual([
+    `/api/v10/channels/${input.channel_id}/messages/20/reactions/%F0%9F%91%80/@me`,
+  ]);
+});
+
+test("a listed peer's reply clears only the uncalled owner pair message, including across restart", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-pair-eyes-"));
+  const options = { shadow: false, pairChannel: "40", pairBots: ["4"], callNames: ["ZzangDori"] };
+  const peer = message("23", {
+    channel_id: "40", author: { id: "4", bot: true }, message_reference: { message_id: "20" },
+    content: "Answered both https://discord.com/channels/9/40/21",
+  });
+  {
+    const f = fixture(dir.path, options);
+    using state = f.state;
+    await f.intake.receive(peer, "gateway");
+  }
+  const f = fixture(dir.path, options);
+  using state = f.state;
+  await f.intake.receive(message("20", { channel_id: "40" }), "gateway");
+  await f.intake.receive(message("21", { channel_id: "40", content: "ZZANGDORI, take this" }), "gateway");
+  await f.intake.receive(peer, "gateway");
+  expect(f.texts().map(line => { const { id, called } = JSON.parse(line); return [id, called]; })).toEqual([
+    ["23", undefined], ["20", false], ["21", true],
+  ]);
+  expect(f.requests.filter(req => req.method !== "GET").map(req => [req.method, req.url.pathname.split("/")[6]])).toEqual([
+    ["PUT", "20"], ["DELETE", "20"], ["PUT", "21"],
+  ]);
+});
+
+test("an unregistered owner-channel audio webhook is informational, not an owner spoof", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-audio-hook-"));
+  const f = fixture(dir.path, { downloads: false, ownerWebhook: undefined });
+  using state = f.state;
+  await f.intake.receive(message("20", { webhook_id: "4" }), "gateway");
+  await f.intake.receive(message("21", {
+    webhook_id: "4", author: { id: "5", bot: true },
+    attachments: [{ filename: "voice.m4a", url: "https://cdn.discordapp.com/attachments/10/21/voice.m4a" }],
+  }), "gateway");
+  expect(f.texts().map(line => JSON.parse(line))).toMatchObject([{
+    id: "21", scope: "channel", via: "unknown-webhook", webhook_id: "4", author_id: "5",
+  }]);
 });
 
 test("lane openedAt rejects older messages even if they mention the bot", async () => {
@@ -158,7 +261,7 @@ test("replay CLI requires shadow and writes the contract queue offline", async (
   })) + "\n");
   const args = [process.execPath, "--no-env-file", "src/discord/main.ts", "replay", input];
   const env = {
-    PATH: process.env.PATH, DORI_DISCORD_GUILD: "9", DORI_DISCORD_CHANNEL: "10",
+    PATH: process.env.PATH, HOME: dir.path, DORI_DISCORD_GUILD: "9", DORI_DISCORD_CHANNEL: "10",
     DORI_DISCORD_OWNER: "1", DORI_TOOLS_STATE: dir.path,
   };
   const refused = Bun.spawn(args, { env, stderr: "pipe", stdin: "ignore" });
@@ -170,6 +273,45 @@ test("replay CLI requires shadow and writes the contract queue offline", async (
   expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
     at: expect.any(Number), from: "discord", text: "[OWNER discord ch=10 msg=20] hello\n(files: undownloaded:photo.png)",
   });
+});
+
+test("replay CLI loads the existing peer/watch environment names and hands off fork rows", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-replay-scope-"));
+  const input = join(dir.path, "fixture.jsonl");
+  const output = join(dir.path, "queue.jsonl");
+  const fake = join(dir.path, "fake.ts");
+  writeFileSync(fake, `
+    globalThis.fetch = async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (init?.method !== "GET") throw new Error("write in shadow");
+      if (pathname === "/api/v10/users/@me") return Response.json({ id: "2" });
+      if (["/api/v10/channels/40", "/api/v10/channels/41"].includes(pathname))
+        return Response.json({ id: pathname.split("/").at(-1), guild_id: "9", type: 0 });
+      throw new Error("unexpected offline HTTP request");
+    };
+  `);
+  writeFileSync(input, [
+    message("20", { guild_id: undefined, channel_id: "40", author: { id: "7", bot: true }, content: "ZzangDori, polish" }),
+    message("21", { guild_id: undefined, channel_id: "41", author: { id: "5", bot: true }, content: "FAIL" }),
+    message("22", { guild_id: undefined, channel_id: "41", author: { id: "5", bot: true }, content: "반복 실패" }),
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  const run = Bun.spawn([process.execPath, "--no-env-file", "--preload", fake, "src/discord/main.ts", "replay", input], {
+    env: {
+      PATH: process.env.PATH, HOME: dir.path, DORI_DISCORD_TOKEN: "fake-only",
+      DORI_DISCORD_GUILD: "9", DORI_DISCORD_CHANNEL: "10", DORI_DISCORD_OWNER: "1",
+      DORI_DISCORD_PAIR_CHANNEL: "40", DORI_DISCORD_PAIR_BOT: "4,6 7",
+      DORI_DISCORD_WATCH_CHANNELS: "41", DORI_DISCORD_WATCH_BOTS: "5", DORI_DISCORD_WATCH_MATCH: "^FAIL$",
+      DORI_TOOLS_STATE: dir.path, DORI_TOOLS_SHADOW: output,
+    },
+    stderr: "pipe", stdin: "ignore",
+  });
+  expect(await new Response(run.stderr).text()).toBe("");
+  expect(await run.exited).toBe(0);
+  expect(readFileSync(output, "utf8").trim().split("\n").map(line => {
+    const { from, text } = JSON.parse(line);
+    const { id, scope } = JSON.parse(text);
+    return [from, id, scope];
+  })).toEqual([["discord", "20", "pair-bot"], ["discord", "21", "watch"]]);
 });
 
 test("a voice note that is not downloaded is still named", async () => {

@@ -27,6 +27,7 @@ export async function listen(options: ListenerOptions): Promise<void> {
           case "READY":
             intake.ready(event.d.user.id);
             scan = track(scan.then(() => backfill(options)), "Discord backfill failed");
+            if (!shadow) track(intake.reconcilePairEyes(), "Discord pair eyes cleanup failed");
             break;
           case "GUILD_CREATE":
             if (event.d.id === config.guild) {
