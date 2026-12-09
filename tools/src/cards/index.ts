@@ -1,11 +1,11 @@
 import { handoffFromEnv, type Handoff } from "../inbox/contract.ts";
 import { discordRequest } from "./rest.ts";
-import { cardIdPattern, forkIdPattern, readCard, readForkCard, saveCard, type Card } from "./store.ts";
+import { CardError, cardIdPattern, forkIdPattern, readCard, readForkCard, saveCard, type Card } from "./store.ts";
 
 export { findCardIdByMessage } from "./store.ts";
 
 /** A Discord gateway INTERACTION_CREATE payload (the fields cards read). */
-export type Interaction = { readonly id: string; readonly token: string; readonly type: number; readonly data?: { readonly custom_id?: string; readonly components?: readonly unknown[] }; readonly member?: { readonly user?: { readonly id: string } }; readonly user?: { readonly id: string }; readonly message?: { readonly id: string; readonly channel_id: string } };
+export type Interaction = { readonly id: string; readonly application_id?: string; readonly token: string; readonly type: number; readonly data?: { readonly custom_id?: string; readonly components?: readonly unknown[] }; readonly member?: { readonly user?: { readonly id: string } }; readonly user?: { readonly id: string }; readonly message?: { readonly id: string; readonly channel_id: string } };
 
 export type CardDeps = {
   readonly handoff: Handoff;
@@ -23,6 +23,12 @@ const IS_COMPONENTS_V2 = 1 << 15;
 // One intake process owns a state directory; text replies and button events can overlap in that process.
 const answering = new Set<string>();
 
+class AnswerError extends Error {
+  constructor(stage: string, cause: unknown) {
+    super(`${stage}: ${cardFailure(cause)}`, { cause });
+  }
+}
+
 async function respond(ev: Interaction, body: object, deps: CardDeps): Promise<void> {
   if (!deps.shadow) {
     await discordRequest(`/interactions/${encodeURIComponent(ev.id)}/${encodeURIComponent(ev.token)}/callback`, {
@@ -33,18 +39,56 @@ async function respond(ev: Interaction, body: object, deps: CardDeps): Promise<v
 
 async function accept(
   record: NonNullable<ReturnType<typeof readCard>>,
-  answer: { readonly line: string; readonly handoff: Handoff; readonly update?: () => Promise<void> },
+  answer: {
+    readonly line: string;
+    readonly handoff: Handoff;
+    readonly ack?: () => Promise<void>;
+    readonly update?: () => Promise<void>;
+  },
 ): Promise<boolean> {
   if (record.card.answer !== undefined || answering.has(record.path)) return false;
   answering.add(record.path);
   try {
-    await answer.update?.();
-    saveCard({ ...record.card, answer: answer.line }, record.path);
-    await answer.handoff(answer.line, "discord");
+    const ackFailure = await answer.ack?.().then(() => undefined, (cause: unknown) =>
+      new AnswerError("interaction ACK failed", cause));
+    try {
+      saveCard({ ...record.card, answer: answer.line }, record.path);
+    } catch (cause) {
+      throw new AnswerError("answer receipt write failed", cause);
+    }
+    // Keep the receipt if send fails: the upstream inbox may already contain the
+    // answer, so retrying automatically could deliver it twice.
+    let status: string;
+    try {
+      status = await answer.handoff(answer.line, "discord");
+    } catch (cause) {
+      throw new AnswerError("answer handoff failed", cause);
+    }
+    if (status === "HELD") throw new CardError("answer handoff held for review");
+    if (ackFailure) throw ackFailure;
+    try {
+      await answer.update?.();
+    } catch (cause) {
+      throw new AnswerError("Discord answer edit failed", cause);
+    }
     return true;
   } finally {
     answering.delete(record.path);
   }
+}
+
+/** Only forward diagnostic text from known, content-free error forms. */
+export function cardFailure(error: unknown): string {
+  if (!(error instanceof Error)) return "NonError: unknown card failure";
+  if (error instanceof AnswerError) return `AnswerError: ${error.message}`;
+  const name = error instanceof CardError ? "CardError" :
+    error instanceof SyntaxError ? "SyntaxError" : error instanceof TypeError ? "TypeError" : "Error";
+  const code = "code" in error && typeof error.code === "string" &&
+    /^(EACCES|EPERM|ENOSPC|ENOENT|ENOTDIR|EISDIR|EROFS|EIO|EEXIST|EMFILE|ENFILE)$/.test(error.code) ? error.code : undefined;
+  const safe = /^(?:Discord request failed(?: \(HTTP \d{3}\))?|fork questions\.json contains invalid JSON|set DORI_TOOLS_STATE|missing interaction application ID|answer handoff held for review)$/;
+  // Upstream send errors include stderr; retain only the exit code.
+  const exit = /^send lead exited \d+(?=:)/.exec(error.message)?.[0];
+  return `${name}: ${code ?? exit ?? (safe.test(error.message) ? error.message : "unknown card failure")}`;
 }
 
 function pickAnswer(card: NonNullable<ReturnType<typeof readCard>>["card"], pick: number, label: string): string {
@@ -74,13 +118,28 @@ function fold(card: Card, answer: string, fork: boolean): object {
   const head = `✅ **${card.id}** `;
   const tail = `\n→ **${answer}**`;
   const text = `${head}${card.question.slice(0, Math.max(0, limit - head.length - tail.length))}${tail}`.slice(0, limit);
-  return { type: 7, data: {
+  return {
     ...(fork ? {
       flags: IS_COMPONENTS_V2,
       components: [{ type: 17, components: [{ type: 10, content: text }] }],
     } : { content: text, components: [] }),
     allowed_mentions: { parse: [] },
-  } };
+  };
+}
+
+function interactionAnswer(ev: Interaction, deps: CardDeps, body: object) {
+  return {
+    handoff: deps.handoff,
+    ack: () => respond(ev, ev.message ? { type: 6 } : { type: 5, data: { flags: 64 } }, deps),
+    update: async () => {
+      if (deps.shadow) return;
+      if (!ev.application_id) throw new CardError("missing interaction application ID");
+      await discordRequest(
+        `/webhooks/${encodeURIComponent(ev.application_id)}/${encodeURIComponent(ev.token)}/messages/@original`,
+        { body, method: "PATCH", authenticated: false },
+      );
+    },
+  };
 }
 
 /** Called for each INTERACTION_CREATE; unrelated IDs and copied components are not ours. */
@@ -100,7 +159,7 @@ export async function handleInteraction(ev: Interaction, deps: CardDeps): Promis
     return true;
   }
   if (!record || record.card.answer !== undefined || answering.has(record.path)) {
-    await respond(ev, notice("This card has already been answered or is no longer available."), deps);
+    await respond(ev, notice("An answer has already been recorded or this card is no longer available."), deps);
     return true;
   }
   const { card } = record;
@@ -124,9 +183,8 @@ export async function handleInteraction(ev: Interaction, deps: CardDeps): Promis
       return true;
     }
     await accept(record, {
-      line: `[ANSWER card=${id} text=${value}]`, handoff: deps.handoff,
-      // A modal submitted without a source message has nothing for a type 6/7 callback to update.
-      update: () => respond(ev, ev.message ? fold(card, value, fork) : notice("Answer received."), deps),
+      line: `[ANSWER card=${id} text=${value}]`,
+      ...interactionAnswer(ev, deps, ev.message ? fold(card, value, fork) : { content: "Answer received." }),
     });
     return true;
   }
@@ -137,8 +195,8 @@ export async function handleInteraction(ev: Interaction, deps: CardDeps): Promis
     return true;
   }
   await accept(record, {
-    line: pickAnswer(card, pick, label), handoff: deps.handoff,
-    update: () => respond(ev, fold(card, `${pick}. ${label}`, fork), deps),
+    line: pickAnswer(card, pick, label),
+    ...interactionAnswer(ev, deps, fold(card, `${pick}. ${label}`, fork)),
   });
   return true;
 }

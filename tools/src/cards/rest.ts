@@ -2,6 +2,7 @@ import { CardError } from "./store.ts";
 
 export async function discordRequest(path: string, request: {
   readonly body?: object;
+  readonly method?: "PATCH";
   readonly authenticated: boolean;
   readonly onStatus?: (status: number) => void;
 }): Promise<Response> {
@@ -14,7 +15,7 @@ export async function discordRequest(path: string, request: {
   let response: Response;
   try {
     response = await fetch(`https://discord.com/api/v10${path}`, {
-      method: request.body ? "POST" : "GET", headers, body: JSON.stringify(request.body), redirect: "error",
+      method: request.method ?? (request.body ? "POST" : "GET"), headers, body: JSON.stringify(request.body), redirect: "error",
       signal: AbortSignal.timeout(request.authenticated ? 10_000 : 2_500),
     });
   } catch {

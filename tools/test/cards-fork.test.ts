@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { answerFromText, findCardIdByMessage, handleInteraction } from "../src/cards/index.ts";
+import { answerFromText, cardFailure, findCardIdByMessage, handleInteraction } from "../src/cards/index.ts";
 import type { CardDeps, Interaction } from "../src/cards/index.ts";
 
 const question = {
@@ -25,6 +25,7 @@ let originals: Readonly<Record<string, string>>;
 let previous: readonly (string | undefined)[];
 let restoreFetch: () => void;
 let callbackStatus: number | undefined;
+let editStatus: number | undefined;
 
 function seed(records: unknown) {
   originals = {
@@ -47,16 +48,18 @@ beforeEach(() => {
   requests.length = 0;
   delivered.length = 0;
   callbackStatus = undefined;
+  editStatus = undefined;
   const fakeFetch = async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const path = String(url);
     const method = init?.method ?? "GET";
     const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     requests.push({ method, path, body });
+    if (path === original && method === "PATCH") return new Response(null, { status: editStatus ?? 200 });
     if (path !== callback || method !== "POST") return new Response(null, { status: 404 });
     // Model the documented response forms; do not accept any arbitrary callback as a 204.
     const { type, data } = JSON.parse(String(init?.body));
     const valid = type === 4 && data?.flags === 64 ||
-      type === 7 && data?.flags === 32768 && data?.components?.[0]?.type === 17 && !("content" in data) ||
+      type === 6 && data === undefined || type === 5 && data?.flags === 64 ||
       type === 9 && typeof data?.custom_id === "string";
     return new Response(null, { status: callbackStatus ?? (valid ? 204 : 400) });
   };
@@ -85,26 +88,32 @@ afterEach(() => {
 });
 
 const callback = "https://discord.com/api/v10/interactions/555/fake-interaction/callback";
+const original = "https://discord.com/api/v10/webhooks/111/fake-interaction/messages/@original";
 const click = {
-  id: "555", token: "fake-interaction", type: 3, data: { custom_id: "q:Q42:0" },
+  id: "555", application_id: "111", token: "fake-interaction", type: 3, data: { custom_id: "q:Q42:0" },
   message: { id: question.message, channel_id: question.channel }, member: { user: { id: owner } },
 } satisfies Interaction;
 const other = { ...click, data: { custom_id: "q:Q42:other" } };
 const modal = {
-  id: click.id, token: click.token, type: 5, user: { id: owner },
+  id: click.id, application_id: click.application_id, token: click.token, type: 5, user: { id: owner },
   data: { custom_id: "m:Q42", components: [{ type: 1, components: [
-    { type: 4, custom_id: "unrelated", value: "Wrong input" },
     { type: 4, custom_id: "answer", value: "  A custom answer  " },
   ] }] },
 } satisfies Interaction;
 
+const labelModal = { ...modal, data: { ...modal.data, components: [{ type: 18, id: 1,
+  component: { type: 4, custom_id: "answer", value: "  A custom answer  " },
+}] } };
+const receipt = () => join(state, "fork-answers", "Q42.json");
+
 test("fork index zero hands off pick one and updates the original V2 card", async () => {
   expect(await handleInteraction(click, deps)).toBe(true);
   expect(delivered).toEqual([{ text: line, from: "discord" }]);
-  expect(requests).toEqual([{ method: "POST", path: callback, body: {
-    type: 7, data: { flags: 32768, components: [{ type: 17, components: [
+  expect(requests).toEqual([{ method: "POST", path: callback, body: { type: 6 } },
+    { method: "PATCH", path: original, body: {
+    flags: 32768, components: [{ type: 17, components: [
       { type: 10, content: expect.stringContaining("→ **1. First**") },
-    ] }], allowed_mentions: { parse: [] } },
+    ] }], allowed_mentions: { parse: [] },
   } }]);
 });
 
@@ -140,7 +149,7 @@ test("a duplicate fork click cannot hand off or update again", async () => {
   await handleInteraction(click, deps);
   await handleInteraction({ ...click, data: { custom_id: "q:Q42:1" } }, deps);
   expect(delivered).toEqual([{ text: line, from: "discord" }]);
-  expect(requests.map(({ body }) => body)).toMatchObject([{ type: 7 }, { type: 4, data: { flags: 64 } }]);
+  expect(requests).toMatchObject([{ body: { type: 6 } }, { method: "PATCH" }, { body: { type: 4, data: { flags: 64 } } }]);
   expect(JSON.parse(readFileSync(join(state, "fork-answers", "Q42.json"), "utf8")).answer).toBe(line);
 });
 
@@ -171,38 +180,59 @@ test("owner modal submission reads the answer input and shares the pick deduplic
   await handleInteraction(click, deps);
   expect(delivered).toEqual([{ text: "[ANSWER card=Q42 text=A custom answer]", from: "discord" }]);
   expect(requests.map(({ body }) => body)).toMatchObject([
-    { type: 4, data: { content: "Answer received.", flags: 64 } },
-    { type: 4, data: { content: expect.stringContaining("already been answered"), flags: 64 } },
+    { type: 5, data: { flags: 64 } },
+    { content: "Answer received." },
+    { type: 4, data: { content: expect.stringContaining("already been recorded"), flags: 64 } },
   ]);
 });
 
-test.each([click, { ...modal, message: click.message }, modal])("fork callback precedes receipt and handoff", async (event) => {
+test.each([["legacy", modal], ["label", labelModal]] as const)("fork %s modal defers, saves, hands off, then folds", async (_name, payload) => {
   const statuses: number[] = [];
   const handoff = async (text: string, from: string) => {
     expect(statuses).toEqual([204]);
-    expect(requests).toMatchObject([{ method: "POST", path: callback }]);
-    await Bun.sleep(event === click ? 5000 : 0);
+    expect(requests).toEqual([{ method: "POST", path: callback, body: { type: 6 } }]);
+    expect(JSON.parse(readFileSync(receipt(), "utf8")).answer).toBe(text);
     return deps.handoff(text, from);
   };
-  await handleInteraction(event, { ...deps, handoff, callbackStatus: status => {
-    expect(existsSync(join(state, "fork-answers", "Q42.json"))).toBe(false);
+  await handleInteraction({ ...payload, message: click.message }, { ...deps, handoff, callbackStatus: status => {
+    expect(existsSync(receipt())).toBe(false);
     statuses.push(status);
   } });
-  expect(delivered).toHaveLength(1);
-}, 7000);
+  expect(delivered).toEqual([{ text: "[ANSWER card=Q42 text=A custom answer]", from: "discord" }]);
+  expect(requests[1]).toMatchObject({ method: "PATCH", path: original, body: { flags: 32768, components: [
+    { type: 17, components: [{ type: 10, content: expect.stringContaining("→ **A custom answer**") }] },
+  ] } });
+});
 
-test("a rejected callback logs the HTTP status, leaves no answer, and allows retry", async () => {
-  const statuses: number[] = [];
-  const logged = { ...deps, callbackStatus: (status: number) => statuses.push(status) };
-  callbackStatus = 400;
-  await expect(handleInteraction(click, logged)).rejects.toThrow("Discord request failed (HTTP 400)");
-  expect(statuses).toEqual([400]);
+test.each(["ACK", "edit"])("fork modal saves and hands off despite Discord %s failure", async (stage) => {
+  if (stage === "ACK") callbackStatus = 400;
+  else editStatus = 500;
+  const event = { ...modal, message: click.message };
+  await expect(handleInteraction(event, deps)).rejects.toThrow(`Discord request failed (HTTP ${stage === "ACK" ? 400 : 500})`);
+  expect(delivered).toEqual([{ text: "[ANSWER card=Q42 text=A custom answer]", from: "discord" }]);
+  expect(JSON.parse(readFileSync(receipt(), "utf8")).answer).toBe(delivered[0]?.text);
+  expect(requests.filter(({ method }) => method === "PATCH")).toHaveLength(stage === "ACK" ? 0 : 1);
+});
+
+test("fork modal keeps the receipt but never folds when handoff fails", async () => {
+  const handoff: CardDeps["handoff"] = async (text) => {
+    expect(JSON.parse(readFileSync(receipt(), "utf8")).answer).toBe(text);
+    throw new Error(`send lead exited 7: ${text} private stderr`);
+  };
+  const event = { ...labelModal, message: click.message };
+  const failure = await handleInteraction(event, { ...deps, handoff }).catch((error: unknown) => error);
+  expect(cardFailure(failure)).toBe("AnswerError: answer handoff failed: Error: send lead exited 7");
+  expect(requests).toEqual([{ method: "POST", path: callback, body: { type: 6 } }]);
+  await handleInteraction(event, deps);
   expect(delivered).toEqual([]);
-  expect(existsSync(join(state, "fork-answers", "Q42.json"))).toBe(false);
-  callbackStatus = undefined;
-  await handleInteraction(click, logged);
-  expect(statuses).toEqual([400, 204]);
-  expect(delivered).toHaveLength(1);
+});
+
+test("fork modal does not fold or hand off when saving fails", async () => {
+  writeFileSync(state, "");
+  const failure = await handleInteraction({ ...modal, message: click.message }, deps).catch((error: unknown) => error);
+  expect(cardFailure(failure)).toBe("AnswerError: answer receipt write failed: Error: ENOTDIR");
+  expect(requests).toEqual([{ method: "POST", path: callback, body: { type: 6 } }]);
+  expect(delivered).toEqual([]);
 });
 
 test("reply lookup matches a fork card by channel or thread and records its text answer once", async () => {

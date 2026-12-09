@@ -1,4 +1,4 @@
-import { handleInteraction } from "../cards/index.ts";
+import { cardFailure, handleInteraction } from "../cards/index.ts";
 import type { Handoff } from "../inbox/contract.ts";
 import { runGateway } from "./gateway.ts";
 import { backfill } from "./history.ts";
@@ -45,7 +45,8 @@ export async function listen(options: ListenerOptions): Promise<void> {
             track(Promise.resolve().then(() => cards(event.d, {
               handoff, shadow, owner: config.owner,
               callbackStatus: status => warn(`Discord card callback HTTP ${status}`),
-            })), "Discord card handling failed");
+            })).catch((error: unknown) => warn(`Discord card handling failed: ${cardFailure(error)}`)),
+            "Discord card failure logging failed");
             break;
         }
       },

@@ -55,6 +55,8 @@ beforeEach(() => {
     }
     if (/^https:\/\/discord\.com\/api\/v10\/interactions\/\d+\/fake-interaction\/callback$/.test(request.url) &&
         request.method === "POST") return new Response(null, { status: 204 });
+    if (request.url === "https://discord.com/api/v10/webhooks/111/fake-interaction/messages/@original" &&
+        request.method === "PATCH") return new Response(null, { status: 200 });
     return new Response(null, { status: 404 });
   };
   const fake = spyOn(globalThis, "fetch").mockImplementation(Object.assign(fakeFetch, {
@@ -79,7 +81,7 @@ async function postedCard(questionText = question) {
   const button = requests[0]?.body.components?.[0]?.components[1];
   if (!cardId || !button) throw new Error("ask did not post and record the card");
   const click = {
-    id: "555", token: "fake-interaction", type: 3, data: { custom_id: button.custom_id },
+    id: "555", application_id: "111", token: "fake-interaction", type: 3, data: { custom_id: button.custom_id },
     message: { id: message, channel_id: channel }, member: { user: { id: owner } },
   };
   return { output, cardId, click };
@@ -108,9 +110,8 @@ test("owner click edits the card once and hands off the numbered choice", async 
   expect(delivered).toEqual([{
     text: `[ANSWER card=${cardId} q=${"x".repeat(80)} pick=2 Plan B by=owner msg=${message}]`, from: "discord",
   }]);
-  expect(requests).toHaveLength(1);
-  expect(requests[0]?.body).toMatchObject({ type: 7, data: { components: [] } });
-  expect(requests[0]?.body.data?.content).toContain("→ **2. Plan B**");
+  expect(requests).toMatchObject([{ body: { type: 6 } }, { method: "PATCH", body: { components: [] } }]);
+  expect(requests[1]?.body.content).toContain("→ **2. Plan B**");
 });
 
 test("non-owner click is refused without a handoff", async () => {
@@ -142,14 +143,15 @@ test.each([3, 5])("native callback is the first REST call and precedes saving an
     { type: 18, component: { type: 4, custom_id: "answer", value: "Native answer" } },
   ] } };
   const handoff: CardDeps["handoff"] = async (text, from) => {
-    expect(requests).toMatchObject([{ method: "POST", auth: null, body: { type: 7, data: { components: [] } } }]);
-    if (type === 5) expect(requests[0]?.body.data?.content).toContain("Native answer");
+    expect(requests).toMatchObject([{ method: "POST", auth: null, body: { type: 6 } }]);
+    expect(JSON.parse(readFileSync(join(state, "cards", `${cardId}.json`), "utf8")).answer).toBe(text);
     return deps.handoff(text, from);
   };
   await handleInteraction({ ...ev, type }, { ...deps, handoff, callbackStatus: status => {
     expect(status).toBe(204);
     expect(JSON.parse(readFileSync(join(state, "cards", `${cardId}.json`), "utf8")).answer).toBeUndefined();
   } });
+  if (type === 5) expect(requests[1]?.body.content).toContain("Native answer");
   expect(delivered).toHaveLength(1);
 });
 
