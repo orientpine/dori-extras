@@ -37,6 +37,7 @@ export async function backfill(deps: HistoryDeps): Promise<void> {
   }
   for (const id of lanes.keys()) if (!cursors.has(id)) cursors.set(id, null);
   const additionalChannels = new Set([
+    ...(config.ownerWebhook ? config.ownerWebhookChannels ?? [] : []),
     ...(config.pairChannel ? [config.pairChannel] : []),
     ...(config.watchBots?.length ? config.watchChannels ?? [] : []),
   ]);
