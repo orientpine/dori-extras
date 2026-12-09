@@ -8,12 +8,15 @@ import { runCards } from "../src/cards/main.ts";
 const channel = "123";
 const message = "456";
 const owner = "789";
+const followupId = "888";
+const threadId = "321";
 const question = "Which plan?";
 const args = ["ask", "--channel", channel, "--question", question, "--option", "Plan A", "--option", "Plan B", "--recommended", "2"];
 
 type Button = { readonly type: number; readonly custom_id: string; readonly label: string; readonly style: number };
 type Payload = {
   readonly type?: number;
+  readonly allowed_mentions?: object;
   readonly content?: string;
   readonly components?: readonly { readonly type: number; readonly components: readonly Button[] }[];
   readonly data?: Payload & { readonly flags?: number };
@@ -57,6 +60,8 @@ beforeEach(() => {
         request.method === "POST") return new Response(null, { status: 204 });
     if (request.url === "https://discord.com/api/v10/webhooks/111/fake-interaction/messages/@original" &&
         request.method === "PATCH") return new Response(null, { status: 200 });
+    if (request.url === "https://discord.com/api/v10/webhooks/111/fake-interaction?wait=true" &&
+        request.method === "POST") return Response.json({ id: followupId, channel_id: threadId });
     return new Response(null, { status: 404 });
   };
   const fake = spyOn(globalThis, "fetch").mockImplementation(Object.assign(fakeFetch, {
@@ -83,6 +88,7 @@ async function postedCard(questionText = question) {
   const click = {
     id: "555", application_id: "111", token: "fake-interaction", type: 3, data: { custom_id: button.custom_id },
     message: { id: message, channel_id: channel }, member: { user: { id: owner } },
+    channel: { id: threadId, type: 11 },
   };
   return { output, cardId, click };
 }
@@ -110,8 +116,60 @@ test("owner click edits the card once and hands off the numbered choice", async 
   expect(delivered).toEqual([{
     text: `[ANSWER card=${cardId} q=${"x".repeat(80)} pick=2 Plan B by=owner msg=${message}]`, from: "discord",
   }]);
-  expect(requests).toMatchObject([{ body: { type: 6 } }, { method: "PATCH", body: { components: [] } }]);
+  expect(requests).toMatchObject([
+    { body: { type: 6 } }, { method: "PATCH", body: { components: [] } },
+    { method: "POST", auth: null, url: "https://discord.com/api/v10/webhooks/111/fake-interaction?wait=true" },
+  ]);
   expect(requests[1]?.body.content).toContain("→ **2. Plan B**");
+});
+
+test("owner answer posts exactly one interaction follow-up and records its id on the card", async () => {
+  const { cardId, click } = await postedCard();
+  requests.length = 0;
+
+  await handleInteraction(click, deps);
+
+  const followups = requests.filter(({ method, url }) => method === "POST" && url.includes("/webhooks/"));
+  expect(followups).toHaveLength(1);
+  expect(followups[0]?.body).toEqual({ content: "형 답: Plan B", allowed_mentions: { parse: [] } });
+  const saved = JSON.parse(readFileSync(join(state, "cards", `${cardId}.json`), "utf8"));
+  expect(saved).toMatchObject({ followupMessageId: followupId, followupChannelId: threadId });
+  expect(saved.followupSkipped).toBeUndefined();
+});
+
+test.each([{ id: channel, type: 0 }, undefined])("a card outside a thread (%j) gets no follow-up and records the skip", async (where) => {
+  const { cardId, click } = await postedCard();
+  requests.length = 0;
+
+  await handleInteraction({ ...click, channel: where }, deps);
+
+  expect(delivered).toHaveLength(1);
+  expect(requests.filter(({ url }) => url.includes("/webhooks/111/fake-interaction?wait=true"))).toEqual([]);
+  const saved = JSON.parse(readFileSync(join(state, "cards", `${cardId}.json`), "utf8"));
+  expect(saved.followupSkipped).toBe("not-in-thread");
+  expect(saved.followupMessageId).toBeUndefined();
+});
+
+test("a repeated owner press in a thread posts one follow-up in total", async () => {
+  const { click } = await postedCard();
+  requests.length = 0;
+
+  await handleInteraction(click, deps);
+  await handleInteraction({ ...click, id: "556" }, deps);
+
+  expect(requests.filter(({ url }) => url.includes("/webhooks/111/fake-interaction?wait=true"))).toHaveLength(1);
+});
+
+test("owner modal answer posts the typed text as the follow-up", async () => {
+  const { click, cardId } = await postedCard();
+  requests.length = 0;
+
+  await handleInteraction({ ...click, type: 5, data: { custom_id: `dori-card:${cardId}`, components: [
+    { type: 18, component: { type: 4, custom_id: "answer", value: "Neither plan" } },
+  ] } }, deps);
+
+  const followups = requests.filter(({ url }) => url.includes("/webhooks/111/fake-interaction?wait=true"));
+  expect(followups.map(({ body }) => body.content)).toEqual(["형 답: Neither plan"]);
 });
 
 test("non-owner click is refused without a handoff", async () => {
@@ -123,6 +181,7 @@ test("non-owner click is refused without a handoff", async () => {
   expect(delivered).toEqual([]);
   expect(requests).toHaveLength(1);
   expect(requests[0]?.body).toMatchObject({ type: 4, data: { flags: 64 } });
+  expect(requests.some(({ url }) => url.includes("/webhooks/"))).toBe(false);
 });
 
 test("a repeated click is acknowledged without editing or handing off a second time", async () => {
@@ -134,6 +193,7 @@ test("a repeated click is acknowledged without editing or handing off a second t
 
   expect(delivered).toHaveLength(1);
   expect(requests).toMatchObject([{ body: { type: 4, data: { flags: 64 } } }]);
+  expect(requests.some(({ url }) => url.includes("/webhooks/"))).toBe(false);
 });
 
 test.each([3, 5])("native callback is the first REST call and precedes saving and handoff (type %i)", async (type) => {
