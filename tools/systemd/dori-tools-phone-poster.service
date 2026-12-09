@@ -1,0 +1,15 @@
+[Unit]
+Description=Post informational OkDori phone notices as ZzangDori
+After=network-online.target
+
+[Service]
+EnvironmentFile=%h/.zzangdori/discord.env
+EnvironmentFile=%h/.config/dori-tools/phone-poster.env
+ExecStart=%h/.bun/bin/bun %h/Documents/dori-tools/src/phone-poster/main.mjs
+Restart=on-failure
+RestartSec=2
+UMask=0027
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
