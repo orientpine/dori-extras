@@ -1,5 +1,35 @@
 # dori-tools
 
+## Upstream lane threads
+
+`dori-tools-lane-threads.timer` runs the `dori-tools-lane-threads.service`
+user unit once a minute. Install the templates from `systemd/` in the user unit
+directory and enable the timer. The service uses the existing Discord intake
+environment files. The bot must be able to create public threads and post in them
+in the configured Discord text channel.
+
+The service reads open `lanes/*.json` and their upstream `briefs/<key>.md`.
+It opens one thread and posts one opener per unbound key: the first level-one
+heading and first sentence under `목표` or `[목표]`. Company, finance and personal
+classification replaces both the title and summary with generic text. Use
+explicit sensitivity labels (`회사`, `재정`, or `개인`) in the title or goal of a
+sensitive brief; the rules cannot infer private context from unlabelled prose.
+No report or ready message is forwarded. The lead can send a reviewed summary
+to the bound thread separately.
+
+The private `$DORI_HOME/lane-thread-map.json` maps lane keys to
+`{threadId, name, createdAt}` (epoch milliseconds). This is not the intake
+allowlist: owner posts in child threads of `DORI_DISCORD_CHANNEL` are already
+accepted, so the provisioning service never edits `lane-threads.json`.
+
+For a reviewed migration, run `bun src/discord/lane-threads.ts import FILE` with
+the same environment and `flock` used by the service. The manifest is an array
+of `{keys, name, line, link?}`; grouped keys share one thread and one message.
+Use only approved opener text and a Discord permalink for `link`. If a
+`lane-thread-map.json.pending` file remains after failure, inspect Discord and
+reconcile it against the map under the same lock before retrying. In particular,
+do not blindly remove it and retry an uncertain creation or opener.
+
 Tools that run beside the upstream Dori harness (sisyphuslabs/dori-superagent), outside it. Owner decision Q741
 (2026-12-04): one tools repository for the 'bundle 3' features upstream does not have, so Dori itself stays upstream.
 
