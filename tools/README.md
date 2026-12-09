@@ -261,6 +261,11 @@ to a JSON file like this:
 }
 ```
 
+An empty `"prefix": []` reads the files directly as the service user (a plain
+`tail`, no account hop), for files the service can already read, for example
+through a read ACL; `account` is then only a label for the source. A non-empty
+prefix must still contain a separate `{account}` argument, not first.
+
 Use trusted accounts, files and command prefixes. Each file is read as
 newline-delimited JSON, regardless of its extension. Rows need a `kind` and
 an `id` or `ref`; native `reports.jsonl` rows can use lane key and timestamp

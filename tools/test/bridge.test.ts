@@ -1,5 +1,5 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../src/bridge/config.ts";
@@ -395,4 +395,41 @@ test("names that only share a normalized or truncated slug get different fix-lan
   expect(keys[0]).toBe("fix-mail-triage-12091200");
   expect(new Set(keys).size).toBe(4);
   for (const key of keys) expect(key).toMatch(/^[a-z][a-z0-9-]{1,40}$/);
+});
+
+test("an empty prefix reads source files directly: a line appended to the file is forwarded with no prefix command", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "dt-bridge-direct-"));
+  onTestFinished(() => rmSync(dir, { force: true, recursive: true }));
+  const file = join(dir, "phone.jsonl");
+  writeFileSync(file, row("old"));
+  const config = parseConfig({ prefix: [], sources: [{ name: "phone", account: "dori-phone", files: [file], body: false }] });
+  const commands: string[][] = [];
+  const delivered: string[] = [];
+  const pass = () => check(config, dir, {
+    log: () => {},
+    handoff: async text => { delivered.push(text); return "OK"; },
+    lane: () => async () => { throw new Error("no lane"); },
+    discord: async () => { throw new Error("no discord"); },
+    start: async () => { throw new Error("no start"); },
+    openLanes: () => [],
+    run: async argv => {
+      commands.push([...argv]);
+      const child = Bun.spawn([...argv], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+      const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).arrayBuffer()]);
+      return { code, stdout: Buffer.from(stdout) };
+    },
+  });
+  expect(await pass()).toBe(true);
+  appendFileSync(file, row("new"));
+  expect(await pass()).toBe(true);
+  expect(delivered).toEqual(["[BRIDGE phone kind=watch id=new] "]);
+  expect(commands.length).toBeGreaterThan(0);
+  expect(commands.every(argv => argv[0] === "tail")).toBe(true);
+});
+
+test("a non-empty prefix still needs a separate {account} argument that is not first", () => {
+  const source = { name: "retired", account: "work-account", files: [inbox], body: false };
+  for (const prefix of [["node-dori-do"], ["node-dori-do", "x{account}"], ["{account}", "tail"], ["{account}"]]) {
+    expect(() => parseConfig({ prefix, sources: [source] })).toThrow("{account}");
+  }
 });

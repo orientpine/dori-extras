@@ -67,8 +67,9 @@ function parseFaults(raw: unknown): Faults | undefined {
 
 export function parseConfig(raw: unknown): BridgeConfig {
   const { prefix, sources } = object(raw) ?? {};
-  if (!strings(prefix) || !prefix.includes("{account}") || prefix[0] === "{account}" || !Array.isArray(sources)) {
-    throw new Error("bridge config requires a command prefix with a separate {account} argument and a sources array");
+  // An empty prefix is the explicit opt-in to read the files directly as the service user; `account` is then only a label.
+  if (!strings(prefix) || (prefix.length && (!prefix.includes("{account}") || prefix[0] === "{account}")) || !Array.isArray(sources)) {
+    throw new Error("bridge config requires a command prefix with a separate {account} argument (or an empty prefix to read the files directly) and a sources array");
   }
   const names = new Set<string>();
   return { prefix, sources: sources.map((entry: unknown): Source => {
