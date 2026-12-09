@@ -157,9 +157,14 @@ For cutover, set `DORI_TOOLS_FORK_CARDS` to the fork's card directory. Owner
 picks and “other” modal answers still work on open fork cards, and the same
 reply lookup recognizes their original channel or thread and message ID.
 The intake reads `questions.json` without changing it or `answers.jsonl`.
-Answer receipts go to `$DORI_TOOLS_STATE/fork-answers/<id>.json` so a card
+Local deduplication records go to `$DORI_TOOLS_STATE/fork-answers/<id>.json` so a card
 cannot hand off a second answer. With the setting absent or the store missing,
 fork interactions are ignored.
+
+Deploy the gate's `owner_proof.intake_picks` support first. A live numbered fork pick sends only its interaction ID
+to the gate's loopback Discord listener (port 3130); intake saves and hands off only after HTTP 204. There is no
+direct Discord fallback on failure. Only the gate's private receipt is owner proof; neither this file nor the
+handoff line is an authorization. Native buttons, modals, text replies and shadow intake are unchanged.
 
 `DORI_TOOLS_SHADOW` forbids `ask`. For comparisons, point shadow intake at a
 separate state directory seeded with any native card records to compare; it
