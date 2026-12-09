@@ -26,6 +26,7 @@ let previous: readonly (string | undefined)[];
 let restoreFetch: () => void;
 let callbackStatus: number | undefined;
 let editStatus: number | undefined;
+let gateFault: "down" | "refusing" | "slow" | undefined;
 
 function seed(records: unknown) {
   originals = {
@@ -47,6 +48,7 @@ beforeEach(() => {
   seed({ seq: 42, questions: [question] });
   requests.length = 0;
   delivered.length = 0;
+  gateFault = undefined;
   callbackStatus = undefined;
   editStatus = undefined;
   const fakeFetch = async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -54,6 +56,11 @@ beforeEach(() => {
     const method = init?.method ?? "GET";
     const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     requests.push({ method, path, body });
+    if (new URL(path).hostname === "127.0.0.1" && gateFault) {
+      if (gateFault === "down") throw new TypeError("connection refused");
+      if (gateFault === "slow") await Bun.sleep(3_100);
+      return new Response(null, { status: 403 });
+    }
     if (path === original && method === "PATCH") return new Response(null, { status: editStatus ?? 200 });
     if (path !== callback || method !== "POST") return new Response(null, { status: 404 });
     // Model the documented response forms; do not accept any arbitrary callback as a 204.
@@ -257,3 +264,29 @@ test("ignores fork IDs when fork support is disabled", async () => {
   expect(delivered).toEqual([]);
   expect(requests).toEqual([]);
 });
+
+// Exercise the live-mode handler, but intercept every transport. This is the route
+// that previously delegated the only initial response to the gate at localhost.
+for (const fault of ["down", "refusing", "slow"] as const) {
+  test.each([
+    ["numbered", click, 6, line],
+    ["open modal", other, 9, undefined],
+    ["submit modal", { ...labelModal, message: click.message }, 6, "[ANSWER card=Q42 text=A custom answer]"],
+  ] as const)(`intake ACKs %s with gate ${fault}`, async (_label, event, type, answer) => {
+    gateFault = fault;
+    const start = performance.now();
+    const acknowledgments: number[] = [];
+    expect(await handleInteraction(event, { ...deps, callbackStatus: status => {
+      expect(status).toBe(204);
+      acknowledgments.push(performance.now() - start);
+      expect(delivered).toHaveLength(0);
+      expect(existsSync(receipt())).toBe(false);
+    } })).toBe(true);
+    expect(acknowledgments).toHaveLength(1);
+    expect(acknowledgments[0]!).toBeLessThan(3_000);
+    expect(requests.map(r => r.path)).toEqual(answer ? [callback, original] : [callback]);
+    expect(requests[0]?.body).toMatchObject({ type });
+    expect(delivered.map(r => r.text)).toEqual(answer ? [answer] : []);
+    if (answer) expect(JSON.parse(readFileSync(receipt(), "utf8")).answer).toBe(answer);
+  });
+}
