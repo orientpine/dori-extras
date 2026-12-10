@@ -67,6 +67,8 @@ function configuration(shadow: boolean): IntakeConfig {
       throw new Error("DORI_TRANSCRIBE_CMD must be a nonempty JSON argv array");
     transcribe = argv;
   }
+  const guestPerMinute = Number(process.env.DORI_DISCORD_GUEST_PER_MIN?.trim() || "5");
+  if (!Number.isSafeInteger(guestPerMinute) || guestPerMinute < 0) throw new Error("invalid DORI_DISCORD_GUEST_PER_MIN");
   return {
     guild: requiredId("DORI_DISCORD_GUILD"),
     channel: requiredId("DORI_DISCORD_CHANNEL"),
@@ -78,6 +80,8 @@ function configuration(shadow: boolean): IntakeConfig {
     watchBots: idList("DORI_DISCORD_WATCH_BOTS"),
     watchMatch,
     ...mentionSettings(),
+    guestGuilds: idList("DORI_DISCORD_GUEST_GUILDS"),
+    guestPerMinute,
     laneFile: process.env.DORI_TOOLS_LANE_THREADS,
     downloads: !shadow || process.env.DORI_TOOLS_SHADOW_DOWNLOADS === "1",
     autoUnEye: process.env.DORI_DISCORD_AUTO_UNEYE !== "0",

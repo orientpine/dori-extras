@@ -16,7 +16,9 @@ const message = (id: string, extra: Partial<DiscordMessage> = {}): DiscordMessag
   timestamp: new Date(openedAt).toISOString(), ...extra,
 });
 
-function fixture(dir: string, options: Partial<IntakeConfig> & { shadow?: boolean } = {}) {
+function fixture(dir: string, options: Partial<IntakeConfig> & {
+  shadow?: boolean; warn?: (event: string) => void; failHandoff?: (text: string) => boolean;
+} = {}) {
   const laneFile = join(dir, "lanes.json");
   writeFileSync(laneFile, JSON.stringify({ "12": openedAt, "11": openedAt + 1000 }));
   const config: IntakeConfig = {
@@ -31,6 +33,9 @@ function fixture(dir: string, options: Partial<IntakeConfig> & { shadow?: boolea
     "13": { id: "13", type: 1 },
     "14": { id: "14", type: 0, guild_id: "9", parent_id: "10" },
     "15": { id: "15", type: 11, guild_id: "9", parent_id: "14" },
+    "50": { id: "50", type: 0, guild_id: "8", name: "general" },
+    "51": { id: "51", type: 0, guild_id: "7", name: "lab" },
+    "52": { id: "52", type: 0, guild_id: "8", name: "random" },
   };
   const fake = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -39,15 +44,23 @@ function fixture(dir: string, options: Partial<IntakeConfig> & { shadow?: boolea
     if (method === "PUT" || method === "DELETE") return new Response(null, { status: 204 });
     if (url.hostname === "cdn.discordapp.com") return new Response("downloaded-bytes");
     if (url.pathname === "/api/v10/guilds/9/members/2") return Response.json({ roles: ["80"] });
+    if (url.pathname === "/api/v10/guilds/8/members/2") return Response.json({ roles: ["88"] });
+    if (url.pathname === "/api/v10/guilds/8") return Response.json({ id: "8", name: "Friends" });
+    if (url.pathname === "/api/v10/guilds/7") return Response.json({ id: "7", name: "Lab" });
     const id = url.pathname.match(/^\/api\/v10\/channels\/(\d+)$/)?.[1];
     if (id && channels[id]) return Response.json(channels[id]);
     throw new Error(`Unexpected fake request ${method} ${url.pathname}`);
   };
   const output = join(dir, "output.jsonl");
-  const handoff = shadowHandoff(output, () => 42);
+  const shadowed = shadowHandoff(output, () => 42);
+  const handoff: typeof shadowed = async (text, from) => {
+    if (options.failHandoff?.(text)) throw new Error("fake handoff failure");
+    return shadowed(text, from);
+  };
   const rest = new DiscordRest({ token: "fake-only", shadow }, Object.assign(fake, { preconnect: fetch.preconnect }));
   const state = new DiscordState(dir, shadow);
-  const intake = new DiscordIntake({ state, config, rest, handoff, warn: event => { throw new Error(event); } });
+  const warn = options.warn ?? (event => { throw new Error(event); });
+  const intake = new DiscordIntake({ state, config, rest, handoff, warn });
   intake.ready(bot.id);
   return {
     intake, state, requests,
@@ -136,6 +149,74 @@ test.each([
   expect(f.requests.filter(req => req.method === "DELETE").map(req => req.url.pathname)).toEqual([
     `/api/v10/channels/${input.channel_id}/messages/20/reactions/%F0%9F%91%80/@me`,
   ]);
+});
+
+test("calls from another server reach the lead as guest-call rows; the owner guild still hears only the owner", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-guest-"));
+  const warnings: string[] = [];
+  const f = fixture(dir.path, {
+    shadow: false, callNames: ["짱돌"], guestGuilds: ["8", "7"], guestPerMinute: 4,
+    warn: event => warnings.push(event), failHandoff: text => JSON.parse(text).id === "29",
+  });
+  using state = f.state;
+  const guest = (id: string, extra: Partial<DiscordMessage> = {}) => message(id, {
+    guild_id: "8", channel_id: "50", author: { id: "6", username: "friend", global_name: "Friend" }, ...extra,
+  });
+  for (const input of [
+    guest("20", { mentions: [bot] }),
+    guest("21", { mention_roles: ["88"], member: { nick: "Buddy" } }),
+    guest("22", { content: "짱돌아 안녕" }),
+    guest("23", { referenced_message: { author: bot }, message_reference: { message_id: "19" } }),
+    guest("24"),
+    guest("25", { author: { id: "7", bot: true }, mentions: [bot] }),
+    guest("26", { webhook_id: "4", mentions: [bot] }),
+    guest("27", { content: "내짱돌 어디 갔지" }),
+    guest("28", { guild_id: "6", mentions: [bot] }),
+    message("30", { channel_id: "14", author: { id: "6" }, mentions: [bot], content: "짱돌" }),
+    guest("31", { mentions: [bot] }),
+  ]) await f.intake.receive(input, "gateway");
+  await f.intake.receive(guest("29", { guild_id: "7", channel_id: "51", mentions: [bot] }), "gateway");
+  await f.intake.receive(guest("32", { guild_id: "7", channel_id: "51", mentions: [bot] }), "gateway");
+
+  const rows = f.texts().map(line => JSON.parse(line));
+  expect(rows.map(row => [row.id, row.scope, row.guild_id, row.author_name])).toEqual([
+    ["20", "guest-call", "8", "Friend"], ["21", "guest-call", "8", "Buddy"], ["22", "guest-call", "8", "Friend"],
+    ["23", "guest-call", "8", "Friend"], ["32", "guest-call", "7", "Friend"],
+  ]);
+  expect(rows[0]).toMatchObject({
+    channel_id: "50", author_id: "6", content: "hello", guild_name: "Friends", channel_name: "general",
+    link: "https://discord.com/channels/8/50/20",
+  });
+  expect(rows[4]).toMatchObject({ guild_name: "Lab", channel_name: "lab", link: "https://discord.com/channels/7/51/32" });
+  expect(warnings).toEqual([
+    "guest call limit (4/min) reached; message 31 in guild 8 not handed over",
+    "guest call 29 in guild 7 could not be handed over and is not retried",
+  ]);
+  expect(f.requests.filter(req => req.method === "PUT").map(req => req.url.pathname.split("/")[6])).toEqual(["20", "21", "22", "23", "32"]);
+});
+
+test("simultaneous calls in different channels of one server share its limit", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-guest-burst-"));
+  const warnings: string[] = [];
+  const f = fixture(dir.path, { shadow: false, guestGuilds: ["8"], guestPerMinute: 1, warn: event => warnings.push(event) });
+  using state = f.state;
+  const call = (id: string, channel_id: string) =>
+    message(id, { guild_id: "8", channel_id, author: { id: "6" }, mentions: [bot] });
+  await Promise.all([f.intake.receive(call("20", "50"), "gateway"), f.intake.receive(call("21", "52"), "gateway")]);
+  expect(f.texts().map(line => JSON.parse(line).id)).toEqual(["20"]);
+  expect(warnings).toEqual(["guest call limit (1/min) reached; message 21 in guild 8 not handed over"]);
+});
+
+test.each([
+  ["no listed servers", { guestPerMinute: 5 }],
+  ["a zero limit", { guestGuilds: ["8"], guestPerMinute: 0 }],
+] as const)("other servers are ignored with %s", async (_name, options) => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-guest-off-"));
+  const f = fixture(dir.path, options);
+  using state = f.state;
+  await f.intake.receive(message("19"), "gateway");
+  await f.intake.receive(message("20", { guild_id: "8", channel_id: "50", author: { id: "6" }, mentions: [bot] }), "gateway");
+  expect(f.texts()).toEqual(["[OWNER discord ch=10 msg=19] hello"]);
 });
 
 test("a listed peer's reply clears only the uncalled owner pair message, including across restart", async () => {

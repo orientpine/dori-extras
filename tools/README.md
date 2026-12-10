@@ -104,6 +104,8 @@ and add reactions in the channels it watches. Use one receiver per state directo
 | `DORI_TOOLS_STATE` | Tool-owned directory for seen IDs, history cursors, eyes and `files/<message-id>/`; not Dori home |
 | `DORI_TOOLS_LANE_THREADS` | Optional JSON file mapping thread IDs to opening times (Unix milliseconds) |
 | `DORI_DISCORD_AUTO_UNEYE` | Set to `0` to keep 👀 after the bot later posts in that channel (default: remove) |
+| `DORI_DISCORD_GUEST_GUILDS` | Comma- or whitespace-separated IDs of other servers whose calls reach the lead; empty (default) ignores every other server |
+| `DORI_DISCORD_GUEST_PER_MIN` | Calls handed to the lead per listed server per rolling minute (default `5`; `0` ignores other servers) |
 | `DORI_TRANSCRIBE_CMD` | Optional JSON argv array; the downloaded audio path is appended as a single argument and stdout becomes the message text |
 | `DORI_TOOLS_SHADOW` | Queue JSONL output path instead of invoking the harness; disables all Discord REST writes and uses a separate cursor/seen database |
 | `DORI_TOOLS_SHADOW_DOWNLOADS` | `1` to download in shadow (default `0`, which also skips transcription) |
@@ -113,6 +115,16 @@ Pair, peer, watch, and mention handoffs use the fork's JSON inbox row as the `se
 including the original channel, author, reply ID, and attachment metadata. Peer and watch
 rows are not owner requests. An unrelated user or bot cannot route a post by mentioning
 this bot or its roles.
+
+In the configured guild only the owner is heard. Other servers are ignored unless listed in
+`DORI_DISCORD_GUEST_GUILDS` (a public bot can be added anywhere, so each server is opted in).
+In a listed server, a person (not a bot or webhook) who mentions the bot or one of its roles
+there, replies to it, or starts a word with one of `discord.callNames` is handed to the lead
+as an untrusted `guest-call` row with the server, channel and author names and a link; the
+lead may answer in that channel with `dori send discord`. These rows are never owner
+requests (the owner's own posts in a guest server arrive the same way), get 👀 like mentions, and are not recovered on reconnect: a failed handoff is
+logged and lost. Past `DORI_DISCORD_GUEST_PER_MIN` calls in a minute from one server, further
+calls from it are dropped with a warning.
 
 Recovery scans the owner channel, its active threads, listed lane threads, pair and watch
 channels, and previously discovered channels. The first scan of a pair or watch channel

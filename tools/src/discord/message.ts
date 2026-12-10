@@ -11,7 +11,8 @@ export type DiscordMessage = {
   readonly id: string;
   readonly channel_id: string;
   readonly guild_id?: string;
-  readonly author: { readonly id: string; readonly bot?: boolean };
+  readonly author: { readonly id: string; readonly bot?: boolean; readonly username?: string; readonly global_name?: string | null };
+  readonly member?: { readonly nick?: string | null };
   readonly webhook_id?: string;
   readonly timestamp: string;
   readonly content?: string;
@@ -35,9 +36,16 @@ export type Channel = {
   readonly type: number;
   readonly guild_id?: string;
   readonly parent_id?: string | null;
+  readonly name?: string;
 };
 
 export const isThread = (channel: Channel): boolean => [10, 11, 12].includes(channel.type);
+
+/** A call name at the start of a word ("짱돌아" counts, "내짱돌" and "xZzangDori" do not). */
+const calledByName = (text: string, name: string): boolean => {
+  const word = name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return Boolean(word) && new RegExp(`(?:^|[^\\p{L}\\p{N}])${word}`, "iu").test(text);
+};
 
 export type IntakeConfig = {
   readonly guild: string;
@@ -52,6 +60,10 @@ export type IntakeConfig = {
   readonly watchMatch?: RegExp;
   readonly mentionRoleIds?: readonly string[];
   readonly callNames?: readonly string[];
+  /** Other servers whose calls reach the lead; empty or unset ignores every other server (the bot may be public). */
+  readonly guestGuilds?: readonly string[];
+  /** Calls handed over per guest server per rolling minute; 0 ignores them. */
+  readonly guestPerMinute?: number;
   readonly laneFile?: string;
   readonly stateDir: string;
   readonly downloads: boolean;
@@ -69,7 +81,9 @@ type IntakeDeps = {
 
 export class DiscordIntake {
   private self: string | undefined;
-  private roles: Promise<readonly string[]> | undefined;
+  private readonly roles = new Map<string, Promise<readonly string[]>>();
+  private readonly guilds = new Map<string, string>();
+  private readonly guestCalls = new Map<string, number[]>();
   private readonly channels = new Map<string, Channel>();
   private readonly pending = new Map<string, Promise<void>>();
 
@@ -77,7 +91,8 @@ export class DiscordIntake {
 
   ready(self: string): void {
     this.self = self;
-    this.roles = undefined;
+    this.roles.clear();
+    this.guilds.clear();
     this.channels.clear();
   }
 
@@ -102,15 +117,18 @@ export class DiscordIntake {
     return this.self;
   }
 
-  private memberRoles(bot: string): Promise<readonly string[]> {
-    const { config, warn } = this.deps;
-    this.roles ??= this.deps.rest.get<{ roles?: string[] }>(`/guilds/${config.guild}/members/${bot}`)
-      .then(member => member.roles ?? []).catch(error => {
-        this.roles = undefined;
-        warn("Discord bot member roles unavailable");
-        throw error;
-      });
-    return this.roles;
+  private memberRoles(bot: string, guild = this.deps.config.guild): Promise<readonly string[]> {
+    let roles = this.roles.get(guild);
+    if (!roles) {
+      roles = this.deps.rest.get<{ roles?: string[] }>(`/guilds/${guild}/members/${bot}`)
+        .then(member => member.roles ?? []).catch(error => {
+          this.roles.delete(guild);
+          this.deps.warn("Discord bot member roles unavailable");
+          throw error;
+        });
+      this.roles.set(guild, roles);
+    }
+    return roles;
   }
 
   private addressed(message: DiscordMessage, roles: readonly string[]): boolean {
@@ -149,7 +167,8 @@ export class DiscordIntake {
       if (config.autoUnEye) await this.sweep(message);
       return;
     }
-    if (state.hasSeen(message.id) || (message.guild_id && message.guild_id !== config.guild)) return;
+    if (state.hasSeen(message.id)) return;
+    if (message.guild_id && message.guild_id !== config.guild) return this.guest(message, message.guild_id);
     const fromPairBot = channelId === config.pairChannel && config.pairBots?.includes(message.author.id);
     const fromWatch = config.watchChannels?.includes(channelId) && config.watchBots?.includes(message.author.id) &&
       (config.watchMatch ?? WATCH_MATCH).test(message.content ?? "");
@@ -223,6 +242,51 @@ export class DiscordIntake {
     state.markSeen(message.id);
     if (routed !== "pair-bot" && routed !== "watch") await this.react(channelId, message.id, "PUT");
     if (routed === "pair-bot" || called === false) await this.reconcilePairEyes();
+  }
+
+  /** A person in another server the bot was invited to called it: the lead may answer there; never an owner request. */
+  private async guest(message: DiscordMessage, guild: string): Promise<void> {
+    const { config, state, handoff, warn } = this.deps;
+    const limit = config.guestPerMinute ?? 0;
+    if (!limit || !config.guestGuilds?.includes(guild) || message.webhook_id || message.author.bot) return;
+    const bot = await this.identity();
+    const roles = message.mention_roles?.length ? await this.memberRoles(bot, guild).catch(() => []) : [];
+    const text = message.content ?? "";
+    if (!this.addressed(message, roles) && message.referenced_message?.author?.id !== bot &&
+        !config.callNames?.some(name => calledByName(text, name))) return;
+    // Calls in different channels run concurrently: check and reserve the slot in the shared array before any await.
+    const now = Date.now();
+    let recent = this.guestCalls.get(guild);
+    if (!recent) this.guestCalls.set(guild, recent = []);
+    while (recent.length && now - (recent[0] ?? now) >= 60_000) recent.shift();
+    if (recent.length >= limit) {
+      state.markSeen(message.id);
+      warn(`guest call limit (${limit}/min) reached; message ${message.id} in guild ${guild} not handed over`);
+      return;
+    }
+    recent.push(now);
+    try {
+      await handoff(scopedLine(message, "guest-call", { guild, ...await this.guestNames(guild, message.channel_id) }), "discord");
+    } catch {
+      // Guest channels are never backfilled, so a retry cannot happen: free the slot and report the loss once.
+      const slot = recent.indexOf(now);
+      if (slot >= 0) recent.splice(slot, 1);
+      warn(`guest call ${message.id} in guild ${guild} could not be handed over and is not retried`);
+      return;
+    }
+    state.markSeen(message.id);
+    await this.react(message.channel_id, message.id, "PUT");
+  }
+
+  private async guestNames(guild: string, channel: string): Promise<{ guildName?: string; channelName?: string }> {
+    const { rest, warn } = this.deps;
+    const guildName = this.guilds.get(guild) ?? await rest.get<{ name?: string }>(`/guilds/${guild}`).then(info => {
+      this.guilds.set(guild, info.name ?? "");
+      return info.name;
+    }, () => warn(`guest server name unavailable for guild ${guild}`));
+    const channelName = await this.channel(channel).then(info => info.name,
+      () => warn(`guest channel name unavailable for channel ${channel}`));
+    return { guildName: guildName || undefined, channelName: channelName ?? undefined };
   }
 
   async reconcilePairEyes(): Promise<void> {
