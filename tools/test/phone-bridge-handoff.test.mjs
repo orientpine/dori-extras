@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "bun:test";
-import { gateText, pendingReadback, phoneAskedOrder, PHONE_MARK, postGateHandoff, routeHandoff } from "../phone-bridge/handoff.mjs";
+import { gateText, isLeadReplyPost, pendingReadback, phoneAskedOrder, PHONE_MARK, postGateHandoff, routeHandoff } from "../phone-bridge/handoff.mjs";
 import { streamGuard } from "../phone-bridge/stream-guard.mjs";
 import { INFO_PREFIX } from "../src/phone-poster/spool.mjs";
 
@@ -267,11 +267,14 @@ test("a test call and a stranger post nothing", async () => {
   }
 });
 
-test("a lead reply rings him only for an order he marked, in the post or by his reply", () => {
+test("a lead reply rings him only for the gate's order he marked, in the post or by his reply", () => {
   const post = (author, content, id = posted) => ({ id, channelId: channel, author: { id: author }, content });
-  const opts = { channel, authors: [gateBot, oldBot], marked: new Set(["123456789012345679"]) };
+  const opts = { channel, gate: gateBot, marked: new Set(["123456789012345679"]) };
   assert.ok(phoneAskedOrder(post(gateBot, `형 통화 지시${PHONE_MARK}: 회의`), opts));
-  assert.ok(phoneAskedOrder(post(oldBot, `형 통화 지시${PHONE_MARK}: 회의`), opts));
+  // any other bot's order post rings nobody, the bridge's own login bot (the lead's bot since 2026-12-10) included
+  assert.equal(phoneAskedOrder(post(oldBot, `형 통화 지시${PHONE_MARK}: 회의`), opts), false);
+  assert.equal(phoneAskedOrder(post(oldBot, "형 통화 지시: 회의", "123456789012345679"), opts), false);
+  assert.equal(phoneAskedOrder(post(gateBot, `형 통화 지시${PHONE_MARK}: 회의`), { ...opts, gate: undefined }), false);
   assert.ok(phoneAskedOrder(post(gateBot, "형 통화 지시: 회의", "123456789012345679"), opts));
   assert.equal(phoneAskedOrder(post(gateBot, "형 통화 지시: 회의"), opts), false);
   assert.equal(phoneAskedOrder(post("123456789012345678", `형 통화 지시${PHONE_MARK}: 회의`), opts), false);
@@ -279,6 +282,19 @@ test("a lead reply rings him only for an order he marked, in the post or by his 
   // a note marked by his reply is still no order: neither its words nor the poster's bot ring him
   assert.equal(phoneAskedOrder(post(gateBot, `${INFO_PREFIX}통화 메모(확인 안 됨): 회의`, "123456789012345679"), opts), false);
   assert.equal(phoneAskedOrder(post("123456789012345674", "형 통화 지시: 회의", "123456789012345679"), opts), false);
+});
+
+test("only a lead bot's own words are read to him, whichever bot the bridge logs in as", () => {
+  const leadBot = "123456789012345675";
+  const opts = { leadBots: new Set([leadBot]), handoffIds: new Set([posted]) };
+  const msg = (author, content, { id = "123456789012345676", bot = true } = {}) => ({ id, author: { id: author, bot }, content });
+  assert.ok(isLeadReplyPost(msg(leadBot, "3시로 잡았어"), opts));
+  assert.equal(isLeadReplyPost(msg(oldBot, "3시로 잡았어"), opts), false); // the login bot is no lead bot by itself
+  assert.equal(isLeadReplyPost(msg(leadBot, "3시로 잡았어", { bot: false }), opts), false);
+  assert.equal(isLeadReplyPost(msg(leadBot, "통화 메모: 회의", { id: posted }), opts), false); // one of its handoff posts
+  assert.equal(isLeadReplyPost(msg(leadBot, `${INFO_PREFIX}형, 통화가 끝났어. 답은 글로 봐 줘.`), opts), false); // the poster's note
+  assert.equal(isLeadReplyPost(msg(leadBot, `형 통화 지시${PHONE_MARK}: 회의`), opts), false);
+  assert.equal(isLeadReplyPost(msg(leadBot, "[시험] 형 통화 지시: 회의"), opts), false);
 });
 
 test("a refused or unconfirmed note always fits the poster's 2000 units, cut by code point", async () => {

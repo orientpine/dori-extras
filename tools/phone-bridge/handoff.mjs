@@ -112,9 +112,20 @@ export function pendingReadback() {
   };
 }
 
-// Whether a lead reply to this post may ring him: an order post (the gate's, or ours from before the move) that carries the
-// mark, or that he marked afterwards by replying '전화로 알려 줘' (gate posts are never edited, so that mark is kept here).
-export function phoneAskedOrder(post, { channel, authors, marked }) {
-  return authors.some((author) => isPhoneAskedHandoff(post, { channel, author, mark: PHONE_MARK })
-    || (marked.has(post?.id) && isPhoneAskedHandoff(post, { channel, author, mark: '' })));
+// Whether a lead reply to this post may ring him: the gate's order post (VC_GATE_BOT_ID) that carries the mark, or that he
+// marked afterwards by replying '전화로 알려 줘' (gate posts are never edited, so that mark is kept here). No other bot's post
+// counts, the bridge's own login bot included: since 2026-12-10 that is the lead's bot, whose posts the lead writes.
+export function phoneAskedOrder(post, { channel, gate, marked }) {
+  return Boolean(gate) && (isPhoneAskedHandoff(post, { channel, author: gate, mark: PHONE_MARK })
+    || (marked.has(post?.id) && isPhoneAskedHandoff(post, { channel, author: gate, mark: '' })));
+}
+
+// Whether a post holds the lead's own words, read to him on the call: a bot in VC_LEAD_REPLY_BOTS (root's dvc.env), never one
+// of this bridge's handoff posts, never the phone-poster's own note (its poster starts each with INFO_PREFIX) and never an
+// order post. The caller also requires a reply to one of this bridge's handoff posts. The login bot is not trusted by itself:
+// the lead's bot posts both the lead's replies and the poster's notes.
+export function isLeadReplyPost(x, { leadBots, handoffIds }) {
+  const content = typeof x?.content === 'string' ? x.content : '';
+  return x?.author?.bot === true && leadBots.has(x.author.id) && !handoffIds.has(x.id)
+    && !content.startsWith(INFO_PREFIX) && !/^(\[시험\] )?형 통화 지시( \(전화로 알림\))?:/.test(content);
 }

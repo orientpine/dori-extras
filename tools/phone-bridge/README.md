@@ -19,6 +19,10 @@ owner thread on Discord for the lead's replies.
   prefixes `INFO_PREFIX`. With no answer from the poster the note stays unposted.
 - This bot never sends or edits a Discord message. Its token reads the owner thread (lead replies, `status`, his
   "전화로 알려 줘" replies, which mark an order in `VC_PHONE_MARKED` because gate posts are never edited).
+- The bot it logs in as gives no authority by itself (since 2026-12-10 it is the lead's bot, which also posts the
+  poster's notes). A lead reply is a post by a bot in `VC_LEAD_REPLY_BOTS` that replies to one of this bridge's handoff
+  posts, is not one itself and starts with neither `INFO_PREFIX` nor an order prefix (`isLeadReplyPost`); only the
+  gate's (`VC_GATE_BOT_ID`) order post lets a lead reply ring him (`phoneAskedOrder`).
 - A fake call is a test: it never reaches Discord.
 - One stream per call id (`stream-guard.mjs`): a second signed connection for a call already on the line is refused (409).
   A failed WebSocket handshake frees the id when its socket closes; a call id that had a session stays refused for 10

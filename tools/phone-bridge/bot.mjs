@@ -14,7 +14,7 @@ import prism from 'prism-media';
 import WebSocket from 'ws';
 import { startPhone } from './phone.mjs';
 import { postOrFallback } from '../src/phone-poster/spool.mjs';
-import { PHONE_ASK, phoneAskedOrder, postGateHandoff, routeHandoff } from './handoff.mjs';
+import { isLeadReplyPost, PHONE_ASK, phoneAskedOrder, postGateHandoff, routeHandoff } from './handoff.mjs';
 import { readLeadFile } from './lead-file.mjs';
 
 const E = process.env;
@@ -239,9 +239,7 @@ const snowMs = (id) => Number((BigInt(id) >> 22n) + 1420070400000n);
 const callSince = () => (phone?.onCall() ? phone.callStart() : voiceSince);
 const thisCall = (id) => snowMs(id) >= callSince() - 2000;
 function isLeadReply(x) {
-  return (x.author.id === client.user.id || (x.author.bot === true && LEAD_REPLY_BOTS.has(x.author.id)))
-    && !handoffIds.has(x.id)
-    && !/^(\[시험\] )?형 통화 지시( \(전화로 알림\))?:/.test(x.content);
+  return isLeadReplyPost(x, { leadBots: LEAD_REPLY_BOTS, handoffIds });
 }
 // what the lead replied (--reply) to this call's handoff posts; nothing else is read to him
 async function status() {
@@ -303,9 +301,9 @@ async function writtenAnswer(kind, s) {
   const body = `${kind !== 'call_ended_note' ? `<@${OWNER}> ` : ''}형, ${note} ${link}`;
   log({ ev: 'phone_info_post', kind, ref: s.ref, id: await postInfo(kind, body, { replyId: s.replyId }) });
 }
-// an order post by the gate (VC_GATE_BOT_ID) or by this bot from before the move
+// an order post by the gate (VC_GATE_BOT_ID) only
 function phoneAsked(post) {
-  return phoneAskedOrder(post, { channel: TEXT_CHANNEL, authors: [E.VC_GATE_BOT_ID, client.user.id].filter(Boolean), marked: markedIds });
+  return phoneAskedOrder(post, { channel: TEXT_CHANNEL, gate: E.VC_GATE_BOT_ID, marked: markedIds });
 }
 async function callOwner(s, retryReady = false) {
   if (!phone || E.VC_PHONE_RING !== '1' || s.test || !s.phone) return writtenAnswer('late_reply_notice', s);
