@@ -13,7 +13,10 @@ import { overlap, RELATED, terms } from "./thread-match.ts";
 type Binding = { readonly threadId: string; readonly name: string; readonly createdAt: number };
 type Destination = { readonly home: string; readonly channel: string; readonly guild: string };
 type Thread = { readonly id: string; readonly name: string; readonly latest: string };
-type Route = { readonly id: string; readonly name?: string; readonly via: "thread-line" | "matched" | "new" };
+type Route = {
+  readonly id: string; readonly name?: string; readonly via: "thread-line" | "matched" | "new";
+  readonly archived?: boolean; readonly parent?: string;
+};
 type Starters = { readonly text: Map<string, string>; fetches: number };
 
 const ARCHIVED_DAYS = 7;
@@ -77,6 +80,9 @@ function rejected(error: unknown): boolean {
   return error instanceof DiscordHttpError && error.status >= 400 && error.status < 500 && error.status !== 408;
 }
 
+/** A named thread the bot may read but not reopen or post in (or that just vanished). */
+const barred = (error: unknown): boolean => error instanceof DiscordHttpError && [403, 404].includes(error.status);
+
 function ownThread(raw: unknown, dest: Destination): Thread | undefined {
   const thread = object(raw);
   const meta = object(thread?.thread_metadata);
@@ -85,6 +91,7 @@ function ownThread(raw: unknown, dest: Destination): Thread | undefined {
   return { id: thread.id, name: thread.name, latest: isId(thread.last_message_id) ? thread.last_message_id : thread.id };
 }
 
+/** A brief's `Thread:` line names any public, unlocked thread of the guild, under whichever channel it lives. */
 async function explicit(id: string, dest: Destination, rest: DiscordRest): Promise<Route | string> {
   if (id === dest.channel) return "channel, not a thread";
   let raw: unknown;
@@ -94,10 +101,12 @@ async function explicit(id: string, dest: Destination, rest: DiscordRest): Promi
     throw error;
   }
   const thread = object(raw);
-  if (thread?.guild_id !== dest.guild || thread.parent_id !== dest.channel) return "outside channel";
-  if (object(thread.thread_metadata)?.locked === true) return "locked";
-  const found = ownThread(raw, dest);
-  return found ? { id: found.id, name: found.name, via: "thread-line" } : "not a public thread";
+  if (thread?.guild_id !== dest.guild) return "outside guild";
+  if (thread.id !== id || ![10, 11].includes(Number(thread.type)) || typeof thread.name !== "string") return "not a public thread";
+  const meta = object(thread.thread_metadata);
+  if (meta?.locked === true) return "locked";
+  return { id, name: thread.name, via: "thread-line", archived: meta?.archived === true,
+    parent: isId(thread.parent_id) ? thread.parent_id : undefined };
 }
 
 /** Open threads plus public threads archived in the last week, newest activity first; category threads hold unrelated private work. */
@@ -194,12 +203,57 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
     if (existing.every(Boolean)) continue;
     if (existing.some(Boolean)) throw new Error("reviewed group is partly bound; reconcile before retrying");
 
-    let route: Route | undefined;
+    const refuse = (why: string) => console.log(`LANE_THREAD_LINE_REJECTED ${job.keys.join(",")} ${job.thread} ${why}`);
+    /** Posts the opener and binds; false only when a named thread bars the post (its pending record is cleared). */
+    const deliver = async (route: Route): Promise<boolean> => {
+      // Posting into a matched archived, unlocked thread unarchives it.
+      const binding = { threadId: route.id, name: route.name || job.name, createdAt: Date.now() };
+      save(pending, { keys: job.keys, parent: route.parent ?? dest.channel, ...binding });
+      try {
+        await rest.request("POST", `/channels/${binding.threadId}/messages`, {
+          content: job.link ? `${job.line} <${job.link}>` : job.line,
+          allowed_mentions: { parse: [] },
+          flags: 4,
+        });
+      } catch (error) {
+        if (route.via !== "thread-line" || !barred(error)) throw error;
+        rmSync(pending);
+        refuse("cannot post");
+        return false;
+      }
+      for (const key of job.keys) known.set(key, binding);
+      save(file, Object.fromEntries(known));
+      rmSync(pending);
+      console.log(`LANE_THREAD_BOUND ${job.keys.join(",")} ${binding.threadId} via=${route.via}`);
+      if (route.via === "new" && notify) {
+        try {
+          await notify(`[REPORT] lane-threads: new lane thread ${binding.threadId} for ${job.keys.join(",")} (no related thread found)`,
+            "lane-threads");
+        } catch (error) {
+          console.error(`LANE_THREAD_NOTIFY_ERROR ${job.keys.join(",")} ${binding.threadId} ${error instanceof Error ? error.message : ""}`);
+        }
+      }
+      return true;
+    };
+
+    let named: Route | undefined;
     if (job.thread) {
       const checked = await explicit(job.thread, dest, rest);
-      if (typeof checked === "string") console.log(`LANE_THREAD_LINE_REJECTED ${job.keys.join(",")} ${job.thread} ${checked}`);
-      else route = checked;
+      if (typeof checked === "string") refuse(checked);
+      else named = checked;
     }
+    // A named archived thread is reopened before any pending record (idempotent, nothing to reconcile).
+    if (named?.archived) {
+      try { await rest.request("PATCH", `/channels/${named.id}`, { archived: false }); }
+      catch (error) {
+        if (!barred(error)) throw error;
+        refuse("cannot reopen");
+        named = undefined;
+      }
+    }
+    if (named && await deliver(named)) continue;
+
+    let route: Route | undefined;
     // Reviewed imports keep their own grouping; sensitive lanes never join by similarity.
     if (!route && !reviewed && !job.sensitive) {
       threads ??= await recent(dest, rest);
@@ -214,26 +268,7 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
         starters.text.set(route.id, job.line);
       }
     }
-    // Posting into an archived, unlocked thread unarchives it.
-    const binding = { threadId: route.id, name: route.name || job.name, createdAt: Date.now() };
-    save(pending, { keys: job.keys, parent: dest.channel, ...binding });
-    await rest.request("POST", `/channels/${binding.threadId}/messages`, {
-      content: job.link ? `${job.line} <${job.link}>` : job.line,
-      allowed_mentions: { parse: [] },
-      flags: 4,
-    });
-    for (const key of job.keys) known.set(key, binding);
-    save(file, Object.fromEntries(known));
-    rmSync(pending);
-    console.log(`LANE_THREAD_BOUND ${job.keys.join(",")} ${binding.threadId} via=${route.via}`);
-    if (route.via === "new" && notify) {
-      try {
-        await notify(`[REPORT] lane-threads: new lane thread ${binding.threadId} for ${job.keys.join(",")} (no related thread found)`,
-          "lane-threads");
-      } catch (error) {
-        console.error(`LANE_THREAD_NOTIFY_ERROR ${job.keys.join(",")} ${binding.threadId} ${error instanceof Error ? error.message : ""}`);
-      }
-    }
+    await deliver(route);
   }
 }
 

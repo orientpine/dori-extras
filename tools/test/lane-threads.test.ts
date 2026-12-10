@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { provision, run } from "../src/discord/lane-threads.ts";
@@ -12,7 +12,7 @@ const id = "323456789012345678";
 
 type FakeThread = {
   id: string; name: string; parent_id?: string; type?: number; guild_id?: string;
-  locked?: boolean; archivedAt?: number; first?: string; firstStatus?: number;
+  locked?: boolean; archivedAt?: number; first?: string; firstStatus?: number; patchStatus?: number; postStatus?: number;
 };
 
 const raw = (t: FakeThread) => ({
@@ -50,7 +50,11 @@ function fake(mode?: "uncertain" | "rejected", threads: FakeThread[] = []) {
       if (mode === "rejected") return new Response(null, { status: 403 });
       return Response.json({ id, parent_id: channel, type: 11 });
     }
+    const target = threads.find(t => path === `/channels/${t.id}/messages`);
+    if (target?.postStatus) return new Response(null, { status: target.postStatus });
     if (path.endsWith("/messages")) return Response.json({ id: "423456789012345678" });
+    const patched = threads.find(t => path === `/channels/${t.id}`);
+    if (init?.method === "PATCH" && patched) return patched.patchStatus ? new Response(null, { status: patched.patchStatus }) : Response.json({});
     throw new Error("unexpected route");
   };
   const transport = Object.assign(request, { preconnect: fetch.preconnect });
@@ -85,7 +89,7 @@ test("similarity: thread words found in the lane, Korean particles, generic word
   expect(overlap(terms("업무 확인"), terms("업무 확인"))).toBe(0);
 });
 
-test("Thread line posts the opener into that archived thread and opens nothing", async () => {
+test("Thread line reopens that archived thread, posts the opener there and opens nothing", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
   lane(home.path, "kins-v4", `# KINS v4\nThread: ${old}\n\n목표: 덱을 고쳐.`);
   const { rest, posts } = fake(undefined, [{ id: old, name: "로컬 LLM", archivedAt: Date.now() - 86_400_000 }]);
@@ -93,14 +97,38 @@ test("Thread line posts the opener into that archived thread and opens nothing",
 
   await provision({ home: home.path, channel, guild }, rest, undefined, notify);
 
-  expect(posts.map(post => post.path)).toEqual([`/channels/${old}/messages`]);
+  expect(posts.map(post => post.path)).toEqual([`/channels/${old}`, `/channels/${old}/messages`]);
+  expect(posts[0]?.body).toEqual({ archived: false });
   expect(bound(home.path, "kins-v4")).toBe(old);
+  expect(sent).toEqual([]);
+});
+
+// 2026-12-10: an archived E7 thread under another channel of the guild was refused and a new thread was opened.
+test.each([
+  ["archived", Date.now() - 30 * 86_400_000, [`/channels/${old}`, `/channels/${old}/messages`]],
+  ["open", undefined, [`/channels/${old}/messages`]],
+] as const)("a Thread line naming an %s thread under another channel of the guild binds there", async (_state, archivedAt, paths) => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "e7-plan", `Thread: ${old}\n\n# E7 재개 계획\n목표: 다시 본다.`);
+  const { rest, posts } = fake(undefined, [{ id: old, name: "✅ E7 강화학습", parent_id: other, archivedAt }]);
+  const { sent, notify } = notes();
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await provision({ home: home.path, channel, guild }, rest, undefined, notify);
+    expect(log.mock.calls.map(call => String(call[0]))).toEqual([`LANE_THREAD_BOUND e7-plan ${old} via=thread-line`]);
+  } finally {
+    log.mockRestore();
+  }
+  expect(posts.map(post => post.path)).toEqual([...paths]);
+  expect(bound(home.path, "e7-plan")).toBe(old);
   expect(sent).toEqual([]);
 });
 
 for (const [why, thread] of [
   ["locked", { id: old, name: "잠긴 스레드", locked: true }],
-  ["outside the channel", { id: old, name: "다른 채널", parent_id: other }],
+  ["another server's", { id: old, name: "다른 서버", guild_id: "923456789012345678" }],
+  ["private", { id: old, name: "비공개", type: 12, parent_id: other }],
+  ["non-thread channel's", { id: old, name: "일반", type: 0, parent_id: other }],
   ["missing", { id: other, name: "없는 스레드" }],
 ] as const) {
   test(`a ${why} Thread line is refused and the lane falls back to a new thread`, async () => {
@@ -115,6 +143,28 @@ for (const [why, thread] of [
     expect(sent).toEqual([`[REPORT] lane-threads: new lane thread ${id} for job (no related thread found)`]);
   });
 }
+
+test.each([
+  ["reopen", { patchStatus: 403, archivedAt: Date.now() - 86_400_000 }, "cannot reopen", [`/channels/${old}`]],
+  ["post", { postStatus: 403 }, "cannot post", [`/channels/${old}/messages`]],
+] as const)("a named thread that refuses the %s falls through to a new thread and leaves no pending write", async (_step, refusal, why, tried) => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "job", `# 새 도구\nThread: ${old}\n목표: 검증해.`);
+  const { rest, posts } = fake(undefined, [{ id: old, name: "읽기 전용", parent_id: other, ...refusal }]);
+  const { notify } = notes();
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await provision({ home: home.path, channel, guild }, rest, undefined, notify);
+    expect(log.mock.calls.map(call => String(call[0]))).toEqual([
+      `LANE_THREAD_LINE_REJECTED job ${old} ${why}`, `LANE_THREAD_BOUND job ${id} via=new`,
+    ]);
+  } finally {
+    log.mockRestore();
+  }
+  expect(posts.map(post => post.path)).toEqual([...tried, `/channels/${channel}/threads`, `/channels/${id}/messages`]);
+  expect(bound(home.path, "job")).toBe(id);
+  expect(existsSync(join(home.path, "lane-thread-map.json.pending"))).toBe(false);
+});
 
 test("no Thread line: a related open thread name is reused instead of opening one", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));

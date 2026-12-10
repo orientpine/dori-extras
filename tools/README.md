@@ -23,9 +23,11 @@ Related work stays in its existing thread. Each unbound lane picks one route,
 logged as `LANE_THREAD_BOUND <keys> <thread> via=thread-line|matched|new`:
 
 1. **Thread line**: a brief line `Thread: <17-20 digit id>` binds the lane to
-   that thread if it is a public, unlocked thread of `DORI_DISCORD_CHANNEL` (the
-   channel itself is refused). An archived thread is reopened by the opener post. A
-   refused line logs `LANE_THREAD_LINE_REJECTED` and falls through to matching.
+   that thread if it is a public, unlocked thread anywhere in `DORI_DISCORD_GUILD`, under any
+   channel (the lane channel itself, other servers, private, missing and locked threads are refused).
+   An archived thread is reopened before the opener post. A refused line, or a thread that
+   answers the reopen or the opener post with 403/404, logs `LANE_THREAD_LINE_REJECTED` and
+   falls through to matching.
 2. **Matched**: otherwise the open threads and those archived in the last 7 days
    are compared with the lane key, title and goal (the raw brief text is used
    locally only). Words are lower-cased NFKC runs of letters and digits, at least
