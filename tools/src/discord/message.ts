@@ -37,6 +37,7 @@ export type Channel = {
   readonly type: number;
   readonly guild_id?: string;
   readonly parent_id?: string | null;
+  readonly owner_id?: string | null;
   readonly name?: string;
 };
 
@@ -66,6 +67,8 @@ export type IntakeConfig = {
   /** Calls handed over per guest server per rolling minute; 0 ignores them. */
   readonly guestPerMinute?: number;
   readonly laneFile?: string;
+  /** Bots (besides this one) whose posts in a configured-guild thread make the owner's posts there addressed to us. */
+  readonly threadBots?: readonly string[];
   /** Optional 0600 JSONL file: one `{id, ts, channel_id, author_id, content}` row per owner message handed off. */
   readonly ownerLog?: string;
   readonly stateDir: string;
@@ -88,6 +91,7 @@ export class DiscordIntake {
   private readonly guilds = new Map<string, string>();
   private readonly guestCalls = new Map<string, number[]>();
   private readonly channels = new Map<string, Channel>();
+  private readonly botThreads = new Set<string>();
   private readonly pending = new Map<string, Promise<void>>();
 
   constructor(private readonly deps: IntakeDeps) {}
@@ -101,6 +105,29 @@ export class DiscordIntake {
 
   remember(channel: Channel): void {
     if (isId(channel.id)) this.channels.set(channel.id, channel);
+  }
+
+  /**
+   * True if this bot or a listed thread bot opened the thread, wrote the message it hangs off (e.g. a card), or posted
+   * among its latest 100 messages. Only matches are cached, so a bot that posts later is still found.
+   * A lookup the bot may not make (400 on a forum parent, 403, 404) counts as no match; other failures (rate limit,
+   * auth, 5xx, network) reject for the caller to log, leaving the post unseen.
+   */
+  private async botThread(thread: Channel, self: string): Promise<boolean> {
+    if (this.botThreads.has(thread.id)) return true;
+    const bots = new Set([self, ...this.deps.config.threadBots ?? []]);
+    const unseen = (error: unknown) => {
+      if (error instanceof DiscordHttpError && [400, 403, 404].includes(error.status)) return undefined;
+      throw error;
+    };
+    const { rest } = this.deps;
+    const found = Boolean((thread.owner_id && bots.has(thread.owner_id)) ||
+      (thread.parent_id && bots.has((await rest.get<DiscordMessage>(
+        `/channels/${thread.parent_id}/messages/${thread.id}`).catch(unseen))?.author.id ?? "")) ||
+      (await rest.get<DiscordMessage[]>(`/channels/${thread.id}/messages?limit=100`).catch(unseen))
+        ?.some(post => bots.has(post.author.id)));
+    if (found) this.botThreads.add(thread.id);
+    return found;
   }
 
   async channel(id: string): Promise<Channel> {
@@ -205,13 +232,19 @@ export class DiscordIntake {
           if (!(thread && channel === config.channel)) {
             const openedAt = thread ? readLaneThreads(config.laneFile).get(thread) : undefined;
             if (openedAt !== undefined) {
-              if (!(Date.parse(message.timestamp) >= openedAt)) return;
+              if (!(Date.parse(message.timestamp) >= openedAt)) {
+                this.deps.warn(`owner message ${message.id} in lane thread ${channelId} not handed over (older than the lane)`);
+                return;
+              }
             } else {
               const bot = await this.identity();
               const roles = message.mention_roles?.length ? await this.memberRoles(bot).catch(() => []) : [];
               if (this.addressed(message, roles)) routed = "mention";
-              else if (message.referenced_message?.author?.id !== bot) return;
-              // Preserve the replacement's existing owner reply-to-bot handoff.
+              // A reply to the bot or a post in a bot's thread (cards included) is a plain owner message.
+              else if (message.referenced_message?.author?.id !== bot && !(info && thread && await this.botThread(info, bot))) {
+                this.deps.warn(`owner message ${message.id} in channel ${channelId} not handed over (no lane or bot thread, mention or reply to the bot)`);
+                return;
+              }
             }
           }
         }
