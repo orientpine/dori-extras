@@ -103,11 +103,12 @@ and add reactions in the channels it watches. Use one receiver per state directo
 | `DORI_CONFIG` | Optional existing Dori config path (default `~/.dori/config.json`); reads `discord.mentionRoleIds` and `discord.callNames` |
 | `DORI_TOOLS_STATE` | Tool-owned directory for seen IDs, history cursors, eyes and `files/<message-id>/`; not Dori home |
 | `DORI_TOOLS_LANE_THREADS` | Optional JSON file mapping thread IDs to opening times (Unix milliseconds) |
+| `DORI_TOOLS_OWNER_LOG` | Optional JSONL file (kept 0600) that gets one `{id, ts, channel_id, author_id, content}` row per owner message after its handoff, for readers such as the recall watcher; a failed append is only warned (message id and error code); ignored in shadow |
 | `DORI_DISCORD_AUTO_UNEYE` | Set to `0` to keep 👀 after the bot later posts in that channel (default: remove) |
 | `DORI_DISCORD_GUEST_GUILDS` | Comma- or whitespace-separated IDs of other servers whose calls reach the lead; empty (default) ignores every other server |
 | `DORI_DISCORD_GUEST_PER_MIN` | Calls handed to the lead per listed server per rolling minute (default `5`; `0` ignores other servers) |
 | `DORI_TRANSCRIBE_CMD` | Optional JSON argv array; the downloaded audio path is appended as a single argument and stdout becomes the message text |
-| `DORI_TOOLS_SHADOW` | Queue JSONL output path instead of invoking the harness; disables all Discord REST writes and uses a separate cursor/seen database |
+| `DORI_TOOLS_SHADOW` | Queue JSONL output path instead of invoking the harness; disables all Discord REST writes and the owner log, and uses a separate cursor/seen database |
 | `DORI_TOOLS_SHADOW_DOWNLOADS` | `1` to download in shadow (default `0`, which also skips transcription) |
 | `DORI_HOME`, `DORI_UPSTREAM_CLI` | Upstream harness home and upstream `src/cli.ts` path; required for non-shadow handoff |
 

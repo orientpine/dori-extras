@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { shadowHandoff } from "../src/inbox/contract.ts";
@@ -86,6 +86,48 @@ test.each([
   await f.intake.receive(message("19"), "rest");
   await f.intake.receive(input, "rest");
   expect(f.texts().slice(1)).toEqual(expected ? [expected] : []);
+});
+
+test("owner log gets one 0600 row per handed-off owner message, none for webhooks or other users", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-owner-log-"));
+  const ownerLog = join(dir.path, "owner.jsonl");
+  writeFileSync(ownerLog, "", { mode: 0o644 });
+  const f = fixture(dir.path, { ownerLog });
+  using state = f.state;
+  await f.intake.receive(message("20"), "rest");
+  await f.intake.receive(message("21", { author: { id: "4" } }), "rest");
+  await f.intake.receive(message("22", { author: { id: "3", bot: true }, webhook_id: "3" }), "rest");
+  await f.intake.receive(message("23", { channel_id: "11", content: "in thread" }), "rest");
+  await f.intake.receive(message("20"), "rest");
+  expect(f.texts()).toHaveLength(3);
+  expect(statSync(ownerLog).mode & 0o777).toBe(0o600);
+  expect(readFileSync(ownerLog, "utf8").trim().split("\n").map(line => JSON.parse(line))).toEqual([
+    { id: "20", ts: new Date(openedAt).toISOString(), channel_id: "10", author_id: owner.id, content: "hello" },
+    { id: "23", ts: new Date(openedAt).toISOString(), channel_id: "11", author_id: owner.id, content: "in thread" },
+  ]);
+});
+
+test("owner log records a voice note's transcript", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-owner-log-"));
+  const ownerLog = join(dir.path, "owner.jsonl");
+  const f = fixture(dir.path, { ownerLog, transcribe: ["/bin/sh", "-c", "printf 'spoken words'"] });
+  using state = f.state;
+  await f.intake.receive(message("20", {
+    content: "", flags: 1 << 13,
+    attachments: [{ filename: "voice.ogg", url: "https://cdn.discordapp.com/attachments/10/99/v.ogg", content_type: "audio/ogg" }],
+  }), "rest");
+  expect(JSON.parse(readFileSync(ownerLog, "utf8")).content).toBe("spoken words");
+});
+
+test("a failed owner-log append warns with its code and still delivers and marks the message seen", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-owner-log-"));
+  const warnings: string[] = [];
+  const f = fixture(dir.path, { ownerLog: join(dir.path, "missing", "owner.jsonl"), warn: event => warnings.push(event) });
+  using state = f.state;
+  await f.intake.receive(message("20"), "rest");
+  expect(f.texts()).toEqual(["[OWNER discord ch=10 msg=20] hello"]);
+  expect(f.state.hasSeen("20")).toBe(true);
+  expect(warnings).toEqual(["owner log append failed for message 20 (ENOENT)"]);
 });
 
 test("pair peers and watch alerts reach the lead as fork rows, but not unlisted authors, non-alerts, or self", async () => {
@@ -348,9 +390,11 @@ test("replay CLI requires shadow and writes the contract queue offline", async (
   const refused = Bun.spawn(args, { env, stderr: "pipe", stdin: "ignore" });
   expect(await new Response(refused.stderr).text()).toContain("replay requires DORI_TOOLS_SHADOW");
   expect(await refused.exited).toBe(1);
-  const result = Bun.spawn(args, { env: { ...env, DORI_TOOLS_SHADOW: output }, stderr: "pipe", stdin: "ignore" });
+  const ownerLog = join(dir.path, "owner.jsonl");
+  const result = Bun.spawn(args, { env: { ...env, DORI_TOOLS_SHADOW: output, DORI_TOOLS_OWNER_LOG: ownerLog }, stderr: "pipe", stdin: "ignore" });
   expect(await new Response(result.stderr).text()).toBe("");
   expect(await result.exited).toBe(0);
+  expect(existsSync(ownerLog)).toBe(false);
   expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
     at: expect.any(Number), from: "discord", text: "[OWNER discord ch=10 msg=20] hello\n(files: undownloaded:photo.png)",
   });

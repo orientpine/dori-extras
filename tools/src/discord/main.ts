@@ -83,6 +83,7 @@ function configuration(shadow: boolean): IntakeConfig {
     guestGuilds: idList("DORI_DISCORD_GUEST_GUILDS"),
     guestPerMinute,
     laneFile: process.env.DORI_TOOLS_LANE_THREADS,
+    ownerLog: shadow ? undefined : process.env.DORI_TOOLS_OWNER_LOG?.trim() || undefined,
     downloads: !shadow || process.env.DORI_TOOLS_SHADOW_DOWNLOADS === "1",
     autoUnEye: process.env.DORI_DISCORD_AUTO_UNEYE !== "0",
   };

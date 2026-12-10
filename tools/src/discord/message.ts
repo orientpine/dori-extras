@@ -1,3 +1,4 @@
+import { appendFileSync, chmodSync } from "node:fs";
 import { formatOwnerMessage } from "../inbox/contract.ts";
 import type { Handoff } from "../inbox/contract.ts";
 import { DiscordHttpError, ShadowWrite } from "./rest.ts";
@@ -65,6 +66,8 @@ export type IntakeConfig = {
   /** Calls handed over per guest server per rolling minute; 0 ignores them. */
   readonly guestPerMinute?: number;
   readonly laneFile?: string;
+  /** Optional 0600 JSONL file: one `{id, ts, channel_id, author_id, content}` row per owner message handed off. */
+  readonly ownerLog?: string;
   readonly stateDir: string;
   readonly downloads: boolean;
   readonly transcribe?: readonly string[];
@@ -225,12 +228,13 @@ export class DiscordIntake {
     const replyTo = (message.type === undefined || message.type === 19) && reference?.type !== 1 &&
       isId(reference?.message_id) ? reference.message_id : undefined;
     const called = routed === "pair" ? await this.pairCalled(message, media.transcript) : undefined;
+    const text = media.transcript ?? message.content ?? "";
     await handoff(routed ? scopedLine(message, routed, { guild: config.guild, transcript: media.transcript, called }) : formatOwnerMessage({
-      source: "discord", channel, thread, id: message.id,
-      text: media.transcript ?? message.content ?? "",
+      source: "discord", channel, thread, id: message.id, text,
       via: media.transcript ? "voice" : webhook ? "owner-webhook" : undefined,
       attachments: media.paths, replyTo,
     }), "discord");
+    if (owner && !routed && config.ownerLog) this.logOwner(config.ownerLog, message, text);
     if (called === false) state.recordPairUncalled(message.id);
     if (routed === "pair-bot") {
       const reply = message.message_reference?.message_id;
@@ -287,6 +291,18 @@ export class DiscordIntake {
     const channelName = await this.channel(channel).then(info => info.name,
       () => warn(`guest channel name unavailable for channel ${channel}`));
     return { guildName: guildName || undefined, channelName: channelName ?? undefined };
+  }
+
+  /** Best effort after the handoff: a failed append must not block or repeat the owner's delivery. */
+  private logOwner(file: string, message: DiscordMessage, content: string): void {
+    const row = { id: message.id, ts: message.timestamp, channel_id: message.channel_id, author_id: message.author.id, content };
+    try {
+      appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+      chmodSync(file, 0o600); // the create mode does not tighten a file that already existed
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? ` (${String(error.code)})` : "";
+      this.deps.warn(`owner log append failed for message ${message.id}${code}`);
+    }
   }
 
   async reconcilePairEyes(): Promise<void> {
