@@ -281,10 +281,12 @@ export async function markReadConfirmed(open: OpenSession, long: (id: string) =>
 
 // The script a CLI on PATH runs. npm installs a CLI on native Windows as a .cmd shim that starts
 // "%dp0%\node_modules\<package>\...\cli.js" (no symlink to resolve), so the script is read from the shim.
+// The shim's target is split on both separators: its backslashes are not separators off Windows, where this
+// branch is still reachable from the tests.
 export const cliScript = (path: string): string => {
   if (!/\.cmd$/i.test(path)) return path;
   const target = /"%dp0%\\([^"]+\.js)"/.exec(readFileSync(path, "utf8"))?.[1];
-  return target ? join(dirname(path), target) : path;
+  return target ? join(dirname(path), ...target.split(/[\\/]/)) : path;
 };
 
 // The agent-messenger SDK the CLI ships with (its CLI has no sync, read-back or refresh), found next to the resolved CLI
