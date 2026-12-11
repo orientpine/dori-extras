@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { object } from "../bridge/config.ts";
 import { handoffFromEnv, isShadow } from "../inbox/contract.ts";
 import type { Handoff } from "../inbox/contract.ts";
+import { closeDone } from "./lane-close.ts";
 import { categoryNames, fromBrief, laneKey, openStatus, parseOpeners, threadless } from "./lane-opener.ts";
 import type { Opener } from "./lane-opener.ts";
 import { DiscordHttpError, DiscordRest } from "./rest.ts";
@@ -303,8 +304,17 @@ export async function run(args: readonly string[], env = process.env, transport:
   let notify: Handoff;
   try { notify = handoffFromEnv(env); }
   catch (error) { notify = async () => { throw error; }; }
-  await provision({ home: DORI_HOME, channel: DORI_DISCORD_CHANNEL, guild: DORI_DISCORD_GUILD },
-    new DiscordRest({ token: DORI_DISCORD_TOKEN, shadow: false }, transport), reviewed, notify);
+  const rest = new DiscordRest({ token: DORI_DISCORD_TOKEN, shadow: false }, transport);
+  await provision({ home: DORI_HOME, channel: DORI_DISCORD_CHANNEL, guild: DORI_DISCORD_GUILD }, rest, reviewed, notify);
+  if (mode !== "check") return;
+  const { DORI_DISCORD_OWNER, DORI_DISCORD_STATE_DIR, DORI_TOOLS_KEEP_THREADS } = env;
+  const keep = (DORI_TOOLS_KEEP_THREADS ?? "").split(",").map(id => id.trim()).filter(Boolean);
+  if (!isId(DORI_DISCORD_OWNER) || !DORI_DISCORD_STATE_DIR || !keep.every(isId)) {
+    console.log("LANE_THREAD_CLOSE_SKIPPED owner, card state or keep list not configured");
+    return;
+  }
+  await closeDone({ home: DORI_HOME, channel: DORI_DISCORD_CHANNEL, guild: DORI_DISCORD_GUILD, owner: DORI_DISCORD_OWNER,
+    questions: join(DORI_DISCORD_STATE_DIR, "questions.json"), keep: new Set(keep) }, rest);
 }
 
 if (import.meta.main) {

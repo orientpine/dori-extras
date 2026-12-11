@@ -63,6 +63,20 @@ The private `$DORI_HOME/lane-thread-map.json` maps lane keys to
 allowlist: owner posts in child threads of `DORI_DISCORD_CHANNEL` are already
 accepted, so the provisioning service never edits `lane-threads.json`.
 
+Each `check` also closes finished lane threads, the step upstream `done` no longer
+runs: a thread of `DORI_DISCORD_CHANNEL` whose bound lanes are all `done` for 30
+minutes is renamed with a leading ✅ (replacing 🔄/🔔/⏳) and archived, posting
+nothing. A lane that is not done or whose record is missing, an open card for the
+thread in `$DORI_DISCORD_STATE_DIR/questions.json`, a last message from
+`DORI_DISCORD_OWNER`, a 📌 name or an ID in `DORI_TOOLS_KEEP_THREADS`
+(comma-separated) holds it; an unreadable card file or a malformed keep list skips
+the pass. At most two threads close per run, and only a changed name is sent; a 429
+rests the pass ten minutes, a 400/403/404 drops that thread, other errors end the
+pass for the next run. `$DORI_HOME/lane-thread-closed.json` records each close (and each
+finished thread found already archived), so a thread the owner reopens stays open until
+another of its lanes finishes. Each close
+logs `LANE_THREAD_CLOSED <thread> lanes=<keys>`.
+
 For a reviewed migration, run `bun src/discord/lane-threads.ts import FILE` with
 the same environment and `flock` used by the service. The manifest is an array
 of `{keys, name, line, link?}`; grouped keys share one thread and one message.
@@ -108,6 +122,7 @@ and add reactions in the channels it watches. Use one receiver per state directo
 | `DORI_CONFIG` | Optional existing Dori config path (default `~/.dori/config.json`); reads `discord.mentionRoleIds` and `discord.callNames` |
 | `DORI_TOOLS_STATE` | Tool-owned directory for seen IDs, history cursors, eyes and `files/<message-id>/`; not Dori home |
 | `DORI_TOOLS_LANE_THREADS` | Optional JSON file mapping thread IDs to opening times (Unix milliseconds) |
+| `DORI_TOOLS_KEEP_THREADS` | Optional comma-separated thread IDs the lane-thread close never archives (standing threads) |
 | `DORI_DISCORD_THREAD_BOTS` | Comma- or whitespace-separated bot IDs (e.g. a gate bot that posts cards); in the configured guild, the owner's posts in a thread this bot or a listed bot started or posted in reach the lead without a mention |
 | `DORI_TOOLS_OWNER_LOG` | Optional JSONL file (kept 0600) that gets one `{id, ts, channel_id, author_id, content}` row per owner message after its handoff, for readers such as the recall watcher; a failed append is only warned (message id and error code); ignored in shadow |
 | `DORI_DISCORD_AUTO_UNEYE` | Set to `0` to keep 👀 after the bot later posts in that channel (default: remove) |
