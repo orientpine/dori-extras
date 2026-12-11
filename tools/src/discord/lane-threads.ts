@@ -198,7 +198,30 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
     throw new Error("lane destination is not the configured guild text channel");
 
   let threads: Thread[] | undefined;
+  /** Reopen outcomes of this run: later lanes neither retry a barred thread nor reopen one a second time. */
+  const reopens = new Map<string, boolean>();
   const starters: Starters = { text: new Map(), fetches: 0 };
+  const candidates = (list: readonly Thread[]): Thread[] => list
+    .filter(thread => reopens.get(thread.id) !== false)
+    .map(thread => reopens.get(thread.id) ? { ...thread, archived: false } : thread);
+
+  /** An archived thread is reopened before any pending record (idempotent); false when the thread bars it. */
+  const reopened = async (route: Route): Promise<boolean> => {
+    if (!route.archived) return true;
+    const known = reopens.get(route.id);
+    if (known !== undefined) return known;
+    try { await rest.request("PATCH", `/channels/${route.id}`, { archived: false }); }
+    catch (error) {
+      if (!barred(error)) throw error;
+      reopens.set(route.id, false);
+      threads = threads && candidates(threads);
+      return false;
+    }
+    reopens.set(route.id, true);
+    threads = threads && candidates(threads);
+    return true;
+  };
+
   for (const job of jobs) {
     const existing = job.keys.map(key => known.get(key));
     if (existing.every(Boolean)) continue;
@@ -233,17 +256,6 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
       }
     };
 
-    /** An archived thread is reopened before any pending record (idempotent); false when the thread bars it. */
-    const reopened = async (route: Route): Promise<boolean> => {
-      if (!route.archived) return true;
-      try { await rest.request("PATCH", `/channels/${route.id}`, { archived: false }); }
-      catch (error) {
-        if (!barred(error)) throw error;
-        return false;
-      }
-      return true;
-    };
-
     let named: Route | undefined;
     if (job.thread) {
       const checked = await explicit(job.thread, dest, rest);
@@ -262,7 +274,7 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
     let route: Route | undefined;
     // Reviewed imports keep their own grouping; sensitive lanes never join by similarity.
     if (!route && !reviewed && !job.sensitive) {
-      threads ??= await recent(dest, rest);
+      threads ??= candidates(await recent(dest, rest));
       const match = await related(job, threads, starters, rest);
       const matched: Route | undefined = match && { id: match.id, name: match.name, via: "matched", archived: match.archived };
       if (matched && await reopened(matched)) route = matched;

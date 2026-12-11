@@ -226,6 +226,46 @@ test("a matched archived thread that refuses the reopen is skipped for a new thr
   expect(bound(home.path, "cohere-eval")).toBe(id);
 });
 
+test("a thread that refused the reopen is not tried again by a later lane of the same run", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "cohere-a", "# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere-b", "# Cohere 음성 품질 비교\n목표: 비교해.");
+  const { rest, posts } = fake(undefined, [
+    { id: old, name: "Cohere 음성 품질", archivedAt: Date.now() - 3_600_000, patchStatus: 403 },
+  ]);
+
+  await provision({ home: home.path, channel, guild }, rest, undefined, notes().notify);
+
+  expect(posts.map(post => post.path)).toEqual([`/channels/${old}`, `/channels/${channel}/threads`, `/channels/${id}/messages`]);
+  expect([bound(home.path, "cohere-a"), bound(home.path, "cohere-b")]).toEqual([id, id]);
+});
+
+test("a Thread line naming a thread that already refused the reopen in this run is not patched again", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "cohere-a", "# Cohere 음성 품질\n목표: 비교해.");
+  lane(home.path, "cohere-b", `# 다른 일\nThread: ${old}\n목표: 해.`);
+  const { rest, posts } = fake(undefined, [
+    { id: old, name: "Cohere 음성 품질", archivedAt: Date.now() - 3_600_000, patchStatus: 403 },
+  ]);
+
+  const lines = await logged("log", () => provision({ home: home.path, channel, guild }, rest, undefined, notes().notify));
+
+  expect(posts.filter(post => post.path === `/channels/${old}`)).toHaveLength(1);
+  expect(lines).toContain(`LANE_THREAD_LINE_REJECTED cohere-b ${old} cannot reopen`);
+});
+
+test("a thread reopened for one lane is not reopened again for the next lane of the same run", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "cohere-a", "# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere-b", "# Cohere 음성 품질 비교\n목표: 비교해.");
+  const { rest, posts } = fake(undefined, [{ id: old, name: "Cohere 음성 품질", archivedAt: Date.now() - 3_600_000 }]);
+
+  await provision({ home: home.path, channel, guild }, rest, undefined, notes().notify);
+
+  expect(posts).toEqual([{ path: `/channels/${old}`, body: { archived: false } }]);
+  expect([bound(home.path, "cohere-a"), bound(home.path, "cohere-b")]).toEqual([old, old]);
+});
+
 test("two related lanes in one run share the thread the first one opened", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
   lane(home.path, "deck-a", "# KINS 발표 수정\n목표: 고쳐.");
