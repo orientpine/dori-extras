@@ -21,12 +21,12 @@ export type Opener = {
 };
 
 const categories = [
-  [/finance|pension|valuation|bank|payment|payroll|재정|연금|금융|투자|계좌|지급|비용|금액|세금/i, "재정", "재정 업무 확인"],
-  [/company|business|client|portal|isd-update|회사|고객|거래처|사내|포털|기밀|업무 메일/i, "회사", "회사 업무 정리"],
-  [/private|personal|family|password|secret|credential|token|e-?mail|개인|가족|사적|비공개|비밀|메일|비밀번호|전화번호|주소|진료|[^\s]+@[^\s]+|https?:\/\//i, "개인", "개인 업무 정리"],
+  [/finance|pension|valuation|bank|payment|payroll|재정|연금|금융|투자|계좌|지급|비용|금액|세금/i, "재정 업무 확인"],
+  [/company|business|client|portal|isd-update|회사|고객|거래처|사내|포털|기밀|업무 메일/i, "회사 업무 정리"],
+  [/private|personal|family|password|secret|credential|token|e-?mail|개인|가족|사적|비공개|비밀|메일|비밀번호|전화번호|주소|진료|[^\s]+@[^\s]+|https?:\/\//i, "개인 업무 정리"],
 ] as const;
 
-export const categoryNames: ReadonlySet<string> = new Set(categories.map(category => category[2]));
+export const categoryNames: ReadonlySet<string> = new Set(categories.map(category => category[1]));
 
 function clean(value: string, max: number): string {
   return [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim()].slice(0, max).join("");
@@ -45,7 +45,8 @@ export function fromBrief(key: string, brief: string): Opener {
   const thread = /^[ \t]*Thread:[ \t]*(\d{17,20})[ \t]*$/im.exec(brief)?.[1];
   const route = thread ? { thread, topic } : { topic };
   const category = categories.find(([pattern]) => pattern.test(topic));
-  if (category) return { keys: [key], name: category[2], line: `${category[1]} 일: ${category[2]}`, sensitive: true, ...route };
+  // A category opener is never posted (lane-threads); its line is only the generic thread name.
+  if (category) return { keys: [key], name: category[1], line: category[1], sensitive: true, ...route };
   const name = clean(title, 90) || "새 작업";
   const summary = clean(sentence, 400);
   return { keys: [key], name, line: `${name} — ${summary || "작업을 시작해."}`, ...route };

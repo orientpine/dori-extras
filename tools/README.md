@@ -9,9 +9,12 @@ environment files. The bot must be able to create public threads and post in the
 in the configured Discord text channel.
 
 The service reads open `lanes/*.json` and their upstream `briefs/<key>.md`.
-It opens one thread and posts one opener per unbound key: the first level-one
-heading and first sentence under `목표` or `[목표]`. Company, finance and personal
-classification replaces both the title and summary with generic text. Use
+It binds each unbound key to one thread. Only a thread it opens for an
+uncategorised lane gets an opener: the first level-one heading and first sentence
+under `목표` or `[목표]`. A lane bound to an existing thread (thread line or match)
+posts nothing there; the `LANE_THREAD_BOUND` log line is the record. Company,
+finance and personal classification names a new thread with generic text
+(`개인 업무 정리`...) and posts no opener. Use
 explicit sensitivity labels (`회사`, `재정`, or `개인`) in the title or goal of a
 sensitive brief; the rules cannot infer private context from unlabelled prose.
 No report or ready message is forwarded. The lead can send a reviewed summary
@@ -25,9 +28,8 @@ logged as `LANE_THREAD_BOUND <keys> <thread> via=thread-line|matched|new`:
 1. **Thread line**: a brief line `Thread: <17-20 digit id>` binds the lane to
    that thread if it is a public, unlocked thread anywhere in `DORI_DISCORD_GUILD`, under any
    channel (the lane channel itself, other servers, private, missing and locked threads are refused).
-   An archived thread is reopened before the opener post. A refused line, or a thread that
-   answers the reopen or the opener post with 403/404, logs `LANE_THREAD_LINE_REJECTED` and
-   falls through to matching.
+   An archived thread is reopened. A refused line, or a thread that answers the reopen
+   with 403/404, logs `LANE_THREAD_LINE_REJECTED` and falls through to matching.
 2. **Matched**: otherwise the open threads and those archived in the last 7 days
    are compared with the lane key, title and goal (the raw brief text is used
    locally only). Words are lower-cased NFKC runs of letters and digits, at least
@@ -39,7 +41,8 @@ logged as `LANE_THREAD_BOUND <keys> <thread> via=thread-line|matched|new`:
    wins, ties go to the most recently active thread. Threads named like a
    category opener (`재정 업무 확인`...) are never candidates, at most 30 first
    messages are read per run (newest threads first), and a refused (4xx) read
-   scores nothing. Category (sensitive) lanes and reviewed imports skip this
+   scores nothing. A matched archived thread is reopened; one that refuses the reopen
+   (403/404) is skipped for a new thread. Category (sensitive) lanes and reviewed imports skip this
    step entirely: they use their `Thread:` line or a new thread.
 3. **New**: only when nothing matches, a thread is opened and the lead gets one
    `send lead` line: `[REPORT] lane-threads: new lane thread <id> for <keys> (no related thread found)`.

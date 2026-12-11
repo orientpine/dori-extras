@@ -12,7 +12,7 @@ import { overlap, RELATED, terms } from "./thread-match.ts";
 
 type Binding = { readonly threadId: string; readonly name: string; readonly createdAt: number };
 type Destination = { readonly home: string; readonly channel: string; readonly guild: string };
-type Thread = { readonly id: string; readonly name: string; readonly latest: string };
+type Thread = { readonly id: string; readonly name: string; readonly latest: string; readonly archived: boolean };
 type Route = {
   readonly id: string; readonly name?: string; readonly via: "thread-line" | "matched" | "new";
   readonly archived?: boolean; readonly parent?: string;
@@ -88,7 +88,8 @@ function ownThread(raw: unknown, dest: Destination): Thread | undefined {
   const meta = object(thread?.thread_metadata);
   if (!thread || !isId(thread.id) || thread.parent_id !== dest.channel || thread.type !== 11 || meta?.locked === true ||
     typeof thread.name !== "string") return undefined;
-  return { id: thread.id, name: thread.name, latest: isId(thread.last_message_id) ? thread.last_message_id : thread.id };
+  return { id: thread.id, name: thread.name, latest: isId(thread.last_message_id) ? thread.last_message_id : thread.id,
+    archived: meta?.archived === true };
 }
 
 /** A brief's `Thread:` line names any public, unlocked thread of the guild, under whichever channel it lives. */
@@ -204,26 +205,23 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
     if (existing.some(Boolean)) throw new Error("reviewed group is partly bound; reconcile before retrying");
 
     const refuse = (why: string) => console.log(`LANE_THREAD_LINE_REJECTED ${job.keys.join(",")} ${job.thread} ${why}`);
-    /** Posts the opener and binds; false only when a named thread bars the post (its pending record is cleared). */
-    const deliver = async (route: Route): Promise<boolean> => {
-      // Posting into a matched archived, unlocked thread unarchives it.
+    /**
+     * Binds the lane. Only a thread opened here for an uncategorised lane gets the opener: an existing
+     * thread is the owner's conversation, and a category line only repeats the thread name. The log is the record.
+     */
+    const deliver = async (route: Route): Promise<void> => {
       const binding = { threadId: route.id, name: route.name || job.name, createdAt: Date.now() };
-      save(pending, { keys: job.keys, parent: route.parent ?? dest.channel, ...binding });
-      try {
+      if (route.via === "new" && !job.sensitive) {
+        save(pending, { keys: job.keys, parent: route.parent ?? dest.channel, ...binding });
         await rest.request("POST", `/channels/${binding.threadId}/messages`, {
           content: job.link ? `${job.line} <${job.link}>` : job.line,
           allowed_mentions: { parse: [] },
           flags: 4,
         });
-      } catch (error) {
-        if (route.via !== "thread-line" || !barred(error)) throw error;
-        rmSync(pending);
-        refuse("cannot post");
-        return false;
       }
       for (const key of job.keys) known.set(key, binding);
       save(file, Object.fromEntries(known));
-      rmSync(pending);
+      rmSync(pending, { force: true });
       console.log(`LANE_THREAD_BOUND ${job.keys.join(",")} ${binding.threadId} via=${route.via}`);
       if (route.via === "new" && notify) {
         try {
@@ -232,6 +230,16 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
         } catch (error) {
           console.error(`LANE_THREAD_NOTIFY_ERROR ${job.keys.join(",")} ${binding.threadId} ${error instanceof Error ? error.message : ""}`);
         }
+      }
+    };
+
+    /** An archived thread is reopened before any pending record (idempotent); false when the thread bars it. */
+    const reopened = async (route: Route): Promise<boolean> => {
+      if (!route.archived) return true;
+      try { await rest.request("PATCH", `/channels/${route.id}`, { archived: false }); }
+      catch (error) {
+        if (!barred(error)) throw error;
+        return false;
       }
       return true;
     };
@@ -242,29 +250,28 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
       if (typeof checked === "string") refuse(checked);
       else named = checked;
     }
-    // A named archived thread is reopened before any pending record (idempotent, nothing to reconcile).
-    if (named?.archived) {
-      try { await rest.request("PATCH", `/channels/${named.id}`, { archived: false }); }
-      catch (error) {
-        if (!barred(error)) throw error;
-        refuse("cannot reopen");
-        named = undefined;
-      }
+    if (named && !await reopened(named)) {
+      refuse("cannot reopen");
+      named = undefined;
     }
-    if (named && await deliver(named)) continue;
+    if (named) {
+      await deliver(named);
+      continue;
+    }
 
     let route: Route | undefined;
     // Reviewed imports keep their own grouping; sensitive lanes never join by similarity.
     if (!route && !reviewed && !job.sensitive) {
       threads ??= await recent(dest, rest);
       const match = await related(job, threads, starters, rest);
-      if (match) route = { id: match.id, name: match.name, via: "matched" };
+      const matched: Route | undefined = match && { id: match.id, name: match.name, via: "matched", archived: match.archived };
+      if (matched && await reopened(matched)) route = matched;
     }
     if (!route) {
       route = await open(job, dest, rest, pending);
       if (threads && !job.sensitive) {
         // Later lanes in this run can join the thread just opened.
-        threads.unshift({ id: route.id, name: job.name, latest: route.id });
+        threads.unshift({ id: route.id, name: job.name, latest: route.id, archived: false });
         starters.text.set(route.id, job.line);
       }
     }

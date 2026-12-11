@@ -12,7 +12,7 @@ const id = "323456789012345678";
 
 type FakeThread = {
   id: string; name: string; parent_id?: string; type?: number; guild_id?: string;
-  locked?: boolean; archivedAt?: number; first?: string; firstStatus?: number; patchStatus?: number; postStatus?: number;
+  locked?: boolean; archivedAt?: number; first?: string; firstStatus?: number; patchStatus?: number;
 };
 
 const raw = (t: FakeThread) => ({
@@ -50,8 +50,6 @@ function fake(mode?: "uncertain" | "rejected", threads: FakeThread[] = []) {
       if (mode === "rejected") return new Response(null, { status: 403 });
       return Response.json({ id, parent_id: channel, type: 11 });
     }
-    const target = threads.find(t => path === `/channels/${t.id}/messages`);
-    if (target?.postStatus) return new Response(null, { status: target.postStatus });
     if (path.endsWith("/messages")) return Response.json({ id: "423456789012345678" });
     const patched = threads.find(t => path === `/channels/${t.id}`);
     if (init?.method === "PATCH" && patched) return patched.patchStatus ? new Response(null, { status: patched.patchStatus }) : Response.json({});
@@ -89,7 +87,7 @@ test("similarity: thread words found in the lane, Korean particles, generic word
   expect(overlap(terms("업무 확인"), terms("업무 확인"))).toBe(0);
 });
 
-test("Thread line reopens that archived thread, posts the opener there and opens nothing", async () => {
+test("Thread line reopens that archived thread, posts nothing there and opens nothing", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
   lane(home.path, "kins-v4", `# KINS v4\nThread: ${old}\n\n목표: 덱을 고쳐.`);
   const { rest, posts } = fake(undefined, [{ id: old, name: "로컬 LLM", archivedAt: Date.now() - 86_400_000 }]);
@@ -97,16 +95,15 @@ test("Thread line reopens that archived thread, posts the opener there and opens
 
   await provision({ home: home.path, channel, guild }, rest, undefined, notify);
 
-  expect(posts.map(post => post.path)).toEqual([`/channels/${old}`, `/channels/${old}/messages`]);
-  expect(posts[0]?.body).toEqual({ archived: false });
+  expect(posts).toEqual([{ path: `/channels/${old}`, body: { archived: false } }]);
   expect(bound(home.path, "kins-v4")).toBe(old);
   expect(sent).toEqual([]);
 });
 
 // 2026-12-10: an archived E7 thread under another channel of the guild was refused and a new thread was opened.
 test.each([
-  ["archived", Date.now() - 30 * 86_400_000, [`/channels/${old}`, `/channels/${old}/messages`]],
-  ["open", undefined, [`/channels/${old}/messages`]],
+  ["archived", Date.now() - 30 * 86_400_000, [`/channels/${old}`]],
+  ["open", undefined, []],
 ] as const)("a Thread line naming an %s thread under another channel of the guild binds there", async (_state, archivedAt, paths) => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
   lane(home.path, "e7-plan", `Thread: ${old}\n\n# E7 재개 계획\n목표: 다시 본다.`);
@@ -146,7 +143,6 @@ for (const [why, thread] of [
 
 test.each([
   ["reopen", { patchStatus: 403, archivedAt: Date.now() - 86_400_000 }, "cannot reopen", [`/channels/${old}`]],
-  ["post", { postStatus: 403 }, "cannot post", [`/channels/${old}/messages`]],
 ] as const)("a named thread that refuses the %s falls through to a new thread and leaves no pending write", async (_step, refusal, why, tried) => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
   lane(home.path, "job", `# 새 도구\nThread: ${old}\n목표: 검증해.`);
@@ -177,7 +173,7 @@ test("no Thread line: a related open thread name is reused instead of opening on
 
   await provision({ home: home.path, channel, guild }, rest, undefined, notify);
 
-  expect(posts.map(post => post.path)).toEqual([`/channels/${old}/messages`]);
+  expect(posts).toEqual([]);
   expect(bound(home.path, "kins-v3")).toBe(old);
   expect(sent).toEqual([]);
 });
@@ -199,7 +195,7 @@ test("a Thread: none lane is never bound or posted, even beside a related thread
   lane(home.path, "kins-v4", `# KINS v4\nThread: ${old}\n\n목표: 덱을 고쳐.`);
   await provision({ home: home.path, channel, guild }, rest, undefined, notify);
 
-  expect(posts.map(post => post.path)).toEqual([`/channels/${old}/messages`]);
+  expect(posts).toEqual([]);
   expect(Object.keys(JSON.parse(readFileSync(join(home.path, "lane-thread-map.json"), "utf8")))).toEqual(["kins-v4"]);
 });
 
@@ -213,7 +209,21 @@ test("first message of a recently archived thread matches; week-old archives are
 
   await provision({ home: home.path, channel, guild }, rest, undefined, notes().notify);
 
-  expect(posts.map(post => post.path)).toEqual([`/channels/${old}/messages`]);
+  expect(posts).toEqual([{ path: `/channels/${old}`, body: { archived: false } }]);
+  expect(bound(home.path, "cohere-eval")).toBe(old);
+});
+
+test("a matched archived thread that refuses the reopen is skipped for a new thread", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "cohere-eval", "# Cohere 음성 평가\n목표: 비교해.");
+  const { rest, posts } = fake(undefined, [
+    { id: old, name: "Cohere 음성", archivedAt: Date.now() - 3_600_000, patchStatus: 403 },
+  ]);
+
+  await provision({ home: home.path, channel, guild }, rest, undefined, notes().notify);
+
+  expect(posts.map(post => post.path)).toEqual([`/channels/${old}`, `/channels/${channel}/threads`, `/channels/${id}/messages`]);
+  expect(bound(home.path, "cohere-eval")).toBe(id);
 });
 
 test("two related lanes in one run share the thread the first one opened", async () => {
@@ -243,6 +253,7 @@ test("sensitive lanes never match: unrelated finance briefs each open their own 
   await provision({ home: home.path, channel, guild }, rest, undefined, notify);
 
   expect(posts.filter(post => post.path.endsWith("/threads"))).toHaveLength(2);
+  expect(posts.some(post => post.path.endsWith("/messages"))).toBe(false);
   expect(reads.some(read => read.includes("/threads/active") || read.includes("/messages"))).toBe(false);
   expect(sent).toHaveLength(2);
 });
@@ -267,7 +278,8 @@ test("a refused first message scores nothing and the scan goes on", async () => 
 
   await provision({ home: home.path, channel, guild }, rest);
 
-  expect(posts.map(post => post.path)).toEqual([`/channels/${old}/messages`]);
+  expect(posts).toEqual([]);
+  expect(bound(home.path, "cohere")).toBe(old);
 });
 
 test("a server error on a first message stops the run before any write", async () => {
@@ -321,16 +333,17 @@ test("a Thread line naming the channel itself is refused and falls through", asy
   expect(posts[0]?.path).toBe(`/channels/${channel}/threads`);
 });
 
-test("a sensitive lane with a valid Thread line binds to that thread", async () => {
+// 2026-12-11: binding cyto-mail-cancel-state ("메일" in its brief) posted "개인 일: 개인 업무 정리" into the owner's thread.
+test("a sensitive lane with a valid Thread line binds to that thread and posts nothing", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "fin", `# 연금 수령\nThread: ${old}\n목표: 확인해.`);
-  const { rest, posts } = fake(undefined, [{ id: old, name: "연금 승인 자료 준비" }]);
+  lane(home.path, "cyto-mail", `Placement: none\nThread: ${old}\n\n# cytoplasm: 취소된 메일 카드\n목표: 고쳐.`);
+  const { rest, posts } = fake(undefined, [{ id: old, name: "일원화", parent_id: other }]);
 
-  await provision({ home: home.path, channel, guild }, rest);
+  const lines = await logged("log", () => provision({ home: home.path, channel, guild }, rest));
 
-  expect(posts).toEqual([{ path: `/channels/${old}/messages`,
-    body: { content: "재정 일: 재정 업무 확인", allowed_mentions: { parse: [] }, flags: 4 } }]);
-  expect(bound(home.path, "fin")).toBe(old);
+  expect(posts).toEqual([]);
+  expect(lines).toEqual([`LANE_THREAD_BOUND cyto-mail ${old} via=thread-line`]);
+  expect(bound(home.path, "cyto-mail")).toBe(old);
 });
 
 test("a failed lead notice keeps the new binding and logs LANE_THREAD_NOTIFY_ERROR", async () => {
@@ -408,10 +421,8 @@ test("sensitive raw title and goal never reach either Discord request", async ()
 
   await provision({ home: home.path, channel, guild }, rest);
 
-  expect(posts.map(entry => entry.body)).toEqual([
-    { type: 11, name: "재정 업무 확인" },
-    { content: "재정 일: 재정 업무 확인", allowed_mentions: { parse: [] }, flags: 4 },
-  ]);
+  expect(posts.map(entry => entry.body)).toEqual([{ type: 11, name: "재정 업무 확인" }]);
+  expect(bound(home.path, "job")).toBe(id);
 });
 
 test("reviewed group shares one binding and receives only one opener with an unexpanded old link", async () => {
