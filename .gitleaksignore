@@ -2,3 +2,8 @@
 4a9c2b9338c7b220a96ee330153bb83f793c4dc7:tools/test/bridge.test.ts:discord-client-id:292
 4ad8cf9305fabb41b9d93efd14a3b20346a49c7d:tools/test/bridge.test.ts:discord-client-id:325
 c2ad3809d60e91f6f84d6982923376d2e48dcaed:tools/test/bridge.test.ts:discord-client-id:349
+# example and fake values copied from the fork (123… ids, not-a-real-token, a token-shape test)
+512d4ceb329fea6db26b751e6dc0ecb63fe3009a:skills/dori-mode/scripts/test/loop-flag.test.ts:generic-api-key:19
+512d4ceb329fea6db26b751e6dc0ecb63fe3009a:skills/dori-mode/scripts/test/state-git.test.ts:generic-api-key:130
+512d4ceb329fea6db26b751e6dc0ecb63fe3009a:skills/dori-mode/setups/discord-aoe/ios-shortcut-voice.md:discord-client-id:73
+512d4ceb329fea6db26b751e6dc0ecb63fe3009a:skills/dori-mode/setups/discord-aoe/ios-shortcut-voice.md:discord-client-id:78
