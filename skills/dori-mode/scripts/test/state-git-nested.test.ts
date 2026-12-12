@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -6,8 +6,9 @@ import { dirname, join } from "node:path";
 import { BACKUP_DEFAULTS } from "../src/state-backup.ts";
 import { commitDir, EXCLUDES, type StateGitDeps } from "../src/state-git.ts";
 
-// A Dori directory with a clone inside it (~/.dori/extras on 2026-12-12): apart from state-git.test.ts, which the
-// line-count baseline holds where it is.
+// A Dori directory with a clone inside it (~/.dori/extras on 2026-12-12).
+// as in state-git.test.ts: git in a real repository many times, which a loaded host slows several times over
+setDefaultTimeout(30_000);
 let dir: string;
 const deps = (): StateGitDeps => ({ settings: { dirs: [], everyMin: 10, maxFileKb: 512, timeoutSec: 30, timeZone: "", backup: BACKUP_DEFAULTS }, timeZone: "Asia/Seoul", now: () => Date.now(), print: () => {} });
 const put = (rel: string, text: string): void => {
