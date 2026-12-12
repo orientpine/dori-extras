@@ -31,6 +31,8 @@ export type KakaoOptions = {
   readonly discoverMs: number;
   readonly newRoomBacklogS: number;
   readonly authFails: number;
+  // process.platform, or the platform a test runs the watcher as: native Windows takes kakao.lock its own way (windowsLocked)
+  readonly platform: string;
 };
 // cursors: newest log id taken into the inbox; marked: newest log id a mark-read succeeded for. They differ while a
 // mark-read is pending, failed (retried at retryAt, backing off) or re-armed by a sweep. gaveUp: the log id whose mark
@@ -87,14 +89,14 @@ export const BOUNDED = 'timeout -k 5 "$0" "$@" & t=$!; wait "$t"; rc=$?; env kil
 export const underLock = (lock: string, limitS: number, argv: readonly string[]): string[] =>
   ["flock", "-w", String(LOCK_WAIT_S), "-E", String(LOCK_BUSY), lock, "sh", "-c", BOUNDED, String(limitS), ...argv];
 const locked = (runner: Runner, o: KakaoOptions, limitS: number, argv: readonly string[]) =>
-  runner(underLock(o.lock, limitS, argv), { timeoutMs: (LOCK_WAIT_S + limitS + 30) * 1000 });
+  o.platform === "win32" ? windowsLocked(runner, o.lock, limitS, argv) : runner(underLock(o.lock, limitS, argv), { timeoutMs: (LOCK_WAIT_S + limitS + 30) * 1000 });
 
 const positive = (value: string | undefined, fallback: number): number => {
   const n = Number(value ?? fallback);
   if (!Number.isFinite(n) || n <= 0) throw new Error("Kakao intervals must be positive");
   return n;
 };
-export const kakaoOptions = (env: Record<string, string | undefined>): KakaoOptions => {
+export const kakaoOptions = (env: Record<string, string | undefined>, platform: string = process.platform): KakaoOptions => {
   const stateDir = env["DORI_STATE_DIR"] || join(homedir(), ".dori", "state");
   const dir = env["DORI_KAKAO_STATE_DIR"] || stateDir;
   return {
@@ -115,6 +117,7 @@ export const kakaoOptions = (env: Record<string, string | undefined>): KakaoOpti
     discoverMs: positive(env["DORI_KAKAO_DISCOVER_MS"], 20_000),
     newRoomBacklogS: positive(env["DORI_KAKAO_NEW_ROOM_BACKLOG_S"], 600),
     authFails: positive(env["DORI_KAKAO_AUTH_FAILS"], 3),
+    platform,
   };
 };
 
@@ -131,17 +134,40 @@ export const takeKakaoLock = async (lock: string, until: number = Infinity): Pro
   }
 };
 
-// A runner whose every command runs holding the lock. The wait for the lock counts in the call's time limit, as it did
-// when the command ran inside flock; a call that never got it fails with code 124 and ran nothing.
-export const lockedRunner = (lock: string, runner: Runner): Runner => async (argv, opts = {}) => {
-  const until = opts.timeoutMs ? Date.now() + opts.timeoutMs : Infinity;
-  const release = await takeKakaoLock(lock, until);
-  if (!release) return { code: 124, out: "", err: `${lock} still held by another KakaoTalk call (timeout)` };
+// Native Windows has none of flock(1), sh and timeout(1), so there the watcher holds kakao.lock itself and keeps the
+// guarantees of underLock: it waits waitMs (LOCK_WAIT_S) at most and then answers LOCK_BUSY having run nothing, as
+// flock -E does, so lockBusy alerts the same way; the wait is apart from the command's limit; and the command runs
+// through --bounded (runBounded), which ends its whole process tree at the limit before the lock is let go. Unix keeps
+// underLock: kakao-system/kakao.py and every send take the same flock with the same bounds.
+export const boundedArgv = (limitS: number, argv: readonly string[]): string[] => [process.execPath, import.meta.path, "--bounded", String(limitS), ...argv];
+export const windowsLocked = async (runner: Runner, lock: string, limitS: number, argv: readonly string[], waitMs: number = LOCK_WAIT_S * 1000): Promise<Ran> => {
+  const release = await takeKakaoLock(lock, Date.now() + waitMs);
+  if (!release) return { code: LOCK_BUSY, out: "", err: `${lock} still held by another KakaoTalk call after ${Math.round(waitMs / 1000)} s` };
   try {
-    return await runner(argv, until === Infinity ? opts : { ...opts, timeoutMs: Math.max(1, until - Date.now()) });
+    return await runner(boundedArgv(limitS, argv), { timeoutMs: (limitS + 30) * 1000 });
   } finally {
     release();
   }
+};
+
+// taskkill /T ends a process with every process it started: agent-messenger's .cmd shim starts cmd.exe, which starts node.
+const taskkillTree = async (pid: number): Promise<void> => {
+  await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(pid)], { stdout: "ignore", stderr: "ignore" }).exited;
+};
+
+// --bounded <limit s> <command...>: the command with this process's output, its exit code, or 124 once it ran past the
+// limit, after its whole process tree was ended (killTree) while the command was still there to find its children by.
+export const runBounded = async (limitS: number, argv: readonly string[], killTree: (pid: number) => Promise<void> = taskkillTree): Promise<number> => {
+  const p = Bun.spawn([...argv], { stdio: ["inherit", "inherit", "inherit"] });
+  const past: { killed?: Promise<void> } = {};
+  const timer = setTimeout(() => {
+    past.killed = killTree(p.pid);
+  }, limitS * 1000);
+  const code = await p.exited;
+  clearTimeout(timer);
+  if (!past.killed) return code;
+  await past.killed;
+  return 124;
 };
 
 const readJson = <T>(path: string, fallback: T): T => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : fallback);
@@ -590,6 +616,8 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
 }
 
 if (import.meta.main) {
+  const bounded = process.argv.indexOf("--bounded");
+  if (bounded >= 0) process.exit(await runBounded(Number(process.argv[bounded + 1]), process.argv.slice(bounded + 2)));
   await resolveInstance(process.cwd());
   await loadEnvFile(envFilePath());
   const options = kakaoOptions(process.env);

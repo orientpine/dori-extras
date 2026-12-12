@@ -87,7 +87,8 @@ test("the script stays off without a Kakao id and runs one tick under kakao.lock
 test("login reads the account file, formats a phone login, and hands the password over only in a file it removes", async () => {
   expect(readAccount("# KAKAO_PASSWORD=old\nKAKAO_EMAIL=010-1234-5678\nKAKAO_PASSWORD='p w'\n")).toEqual({ login: "010-1234-5678", password: "p w" });
   expect(phoneLogin("010-1234-5678", "82")).toBe("+82 1012345678");
-  expect(loginArgv("am", "a@b", "/p", "tablet")).toEqual(["am", "kakaotalk", "auth", "login", "--email", "a@b", "--password-file", "/p", "--device-type", "tablet", "--pretty"]);
+  const login = ["am", "kakaotalk", "auth", "login", "--email", "a@b", "--password-file", "/p", "--device-type", "tablet", "--pretty"];
+  expect([loginArgv("/l", "am", "a@b", "/p", "tablet", "linux"), loginArgv("/l", "am", "a@b", "/p", "tablet", "win32")]).toEqual([["flock", "/l", ...login], login]);
   const dir = scratch();
   writeFileSync(join(dir, "kakao.env"), "KAKAO_EMAIL=010-1234-5678\nKAKAO_PASSWORD=secret\n");
   const r = await runScript("kakao-login.ts", ["--phone", "82"], { DORI_KAKAO_STATE_DIR: dir, DORI_KAKAO_ACCOUNT_FILE: join(dir, "kakao.env"), DORI_KAKAO_CLI: fakeCli(dir), TMPDIR: dir }, dir);

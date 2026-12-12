@@ -54,6 +54,8 @@ test("on native Windows the host guard, whose sampler needs Unix tools, is not a
 test("the KakaoTalk watcher is a loop only when serve is given it (a Dori with DORI_KAKAO_SELF_ID)", () => {
   expect(serveLoops("bun", "cli.ts", "sw.ts", "win32", "kw.ts").slice(-2)).toEqual([{ tag: "session-watch", argv: ["bun", "sw.ts"] }, { tag: "kakao", argv: ["bun", "kw.ts"] }]);
   expect(serveLoops("bun", "cli.ts", "sw.ts", "win32", undefined).some((l) => l.tag === "kakao")).toBe(false);
+  // Linux runs it as dori-kakao-watch.service: a second watcher on the account would evict that login
+  expect(serveLoops("bun", "cli.ts", "sw.ts", "linux", "kw.ts").some((l) => l.tag === "kakao")).toBe(false);
 });
 
 test("a supervised child gets the environment as it is when it starts, not as serve started", async () => {

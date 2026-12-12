@@ -79,7 +79,7 @@ test("Kakao watcher environment sets ids, mention, paths and intervals; nothing 
     inbox: "/i",
     pollMs: 5,
     sweepMs: 6,
-    discoverMs: 7, newRoomBacklogS: 600, authFails: 3,
+    discoverMs: 7, newRoomBacklogS: 600, authFails: 3, platform: process.platform,
   });
   const off = kakaoOptions({ DORI_STATE_DIR: "/st", DORI_DISCORD_INBOX: "/d/inbox.jsonl" });
   expect([off.self, off.cli, off.rooms, off.inbox, off.pollMs, off.sweepMs, off.discoverMs]).toEqual(["", "agent-messenger", join("/st", "kakao-rooms.json"), "/d/inbox.jsonl", 8000, 300000, 20000]);
