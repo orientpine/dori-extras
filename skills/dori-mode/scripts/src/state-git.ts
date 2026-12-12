@@ -53,7 +53,7 @@ export const EXCLUDES = [
   "# a reviewer's stdout kept when it gave no verdict (dori-superagent #71): private to this host, masked only for known patterns",
   "reviewer-output/",
   "# checkouts, worktrees, models, binaries, archives, media",
-  "src/", "wt/", "node_modules/", "models/", "whisper.cpp/", "research/",
+  "src/", "core/", "extras/", "wt/", "node_modules/", "models/", "whisper.cpp/", "research/",
   "*.zip", "*.tar", "*.tar.*", "*.tgz", "*.gz", "*.7z", "*.bin", "*.gguf", "*.onnx", "*.so", "*.o",
   "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.heic", "*.mp3", "*.mp4", "*.wav", "*.ogg", "*.m4a", "*.opus", "*.webm", "*.pdf",
 ];
@@ -274,10 +274,11 @@ const commitLocked = async (deps: StateGitDeps, dir: string, message?: string): 
   }
   await must(deps, dir, ["add", "-A"]);
   let list = await staged(deps, dir);
-  // a checkout inside (its own .git) would be a gitlink: left out and excluded
+  // a checkout inside (its own .git) would be a gitlink: left out and excluded. reset, not rm --cached: rm refuses a
+  // checkout with its own changes (~/.dori/extras, 2026-12-12: every run failed and nothing was committed)
   const links = list.filter((s) => s.mode === "160000");
   if (links.length) {
-    await must(deps, dir, ["rm", "-q", "--cached", "--", ...links.map((s) => s.path)]);
+    await must(deps, dir, ["reset", "-q", "--", ...links.map((s) => s.path)]);
     writeExclude(dir, links.map((s) => `/${s.path}/`));
     lines.push(`STATE_GIT_BIG ${dir} left out nested repo(s): ${links.map((s) => s.path).join(", ")}`);
   }
