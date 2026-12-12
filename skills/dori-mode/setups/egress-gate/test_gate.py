@@ -26,6 +26,10 @@ import unittest
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from unittest.mock import AsyncMock, patch
 
+# The synthetic owner number 010-2345-6789 in any form it could be written (010-2345-6789, 01023456789,
+# +82 10-2345-6789, +821023456789, 82 10 2345 6789). Records also hold time-based digits (ids, ts, snowflakes), so a
+# check for a bare "2345" fails by chance; this looks for the number itself.
+OWNER_PHONE = re.compile(r"(?:\+?82[\s-]*|0)?10[\s-]*2345[\s-]*6789")
 TODO = "pb-0123456789ab-1"  # a dashboard todo id: its proposal id and the todo's place in it
 
 
@@ -681,7 +685,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(row["owner_call"], {"kat": "c-1", "direction": "inbound" if inbound else "outbound",
                                                       "call_at": self.kat_calls["c-1"]["createdAt"]})
                 self.assertEqual(self.kat_requests, [("/kat/call-history/c-1", ["7"], "kat-secret")])
-        self.assertNotIn("2345", (self.state / "changes.jsonl").read_text())  # no phone number on record
+        self.assertNotRegex((self.state / "changes.jsonl").read_text(), OWNER_PHONE)  # no phone number on record
 
     async def test_owner_phone_call_takes_the_phone_reply_mark_the_bot_adds_during_the_call(self):
         post = self.phone_call()
@@ -847,7 +851,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.changes()[-1]["owner_call"], {"kat": "c-1", "direction": "inbound",
                                                             "call_at": self.kat_calls["c-1"]["createdAt"]})
-        self.assertNotIn("2345", (self.state / "handoff-receipts.jsonl").read_text())  # no phone number on record
+        self.assertNotRegex((self.state / "handoff-receipts.jsonl").read_text(), OWNER_PHONE)  # no phone number on record
 
         status, body = await self.handoff({**self.HANDOFF, "phone_mark": True})
         self.assertEqual(status, 200)
