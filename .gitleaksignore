@@ -1,0 +1,4 @@
+# fake Discord ids in tools/test/bridge.test.ts fixtures (not real accounts)
+4a9c2b9338c7b220a96ee330153bb83f793c4dc7:tools/test/bridge.test.ts:discord-client-id:292
+4ad8cf9305fabb41b9d93efd14a3b20346a49c7d:tools/test/bridge.test.ts:discord-client-id:325
+c2ad3809d60e91f6f84d6982923376d2e48dcaed:tools/test/bridge.test.ts:discord-client-id:349

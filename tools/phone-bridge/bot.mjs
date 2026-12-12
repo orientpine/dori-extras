@@ -393,7 +393,8 @@ function relayLine(r) {
     answered: `${said}${r.picked ? ` - ${r.picked}로 골랐어` : ''}${r.confirmed ? '' : ' (되말해 확인은 못 받았어)'}`,
     later: `나중에 알려 준대: ${said}`, refused: `어렵대: ${said}`, wrong: '다른 사람이 받아서 끊었어(번호 확인 필요)',
     voicemail: '사서함이라 말 안 남기고 끊었어', no_answer: '안 받았어', busy: '통화 중이었어', hung_up: '답 듣기 전에 끊겼어',
-    owner_q: "형에 대해 묻길래 '{{OWNER_GIVEN_NAME}} 님께 여쭤봐 주세요' 하고 끊었어", timeout: '답을 못 받고 끝났어',
+    // the owner's own name stays out of the code: dvc.env VC_OWNER_GIVEN_NAME (this install's value)
+    owner_q: `형에 대해 묻길래 '${E.VC_OWNER_GIVEN_NAME ?? '형'} 님께 여쭤봐 주세요' 하고 끊었어`, timeout: '답을 못 받고 끝났어',
   }[r.outcome] ?? r.outcome;
   return `형, ${who} 통화 결과: ${line}${r.day_ok === false ? ' (요일 확인 안 됨)' : ''}`;
 }
