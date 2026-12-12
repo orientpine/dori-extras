@@ -274,8 +274,7 @@ const commitLocked = async (deps: StateGitDeps, dir: string, message?: string): 
   }
   await must(deps, dir, ["add", "-A"]);
   let list = await staged(deps, dir);
-  // a checkout inside (its own .git) would be a gitlink: left out and excluded. reset, not rm --cached: rm refuses a
-  // checkout with its own changes (~/.dori/extras, 2026-12-12: every run failed and nothing was committed)
+  // a checkout inside (its own .git) is a gitlink: left out with reset (rm --cached refuses one with changes), excluded
   const links = list.filter((s) => s.mode === "160000");
   if (links.length) {
     await must(deps, dir, ["reset", "-q", "--", ...links.map((s) => s.path)]);
