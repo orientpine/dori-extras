@@ -36,21 +36,13 @@ function fixture(dir: string, options: Partial<IntakeConfig> & {
     "14": { id: "14", type: 0, guild_id: "9", parent_id: "10" },
     "15": { id: "15", type: 11, guild_id: "9", parent_id: "14" },
     "16": { id: "16", type: 11, guild_id: "9", parent_id: "14" },
-    "17": { id: "17", type: 11, guild_id: "9", parent_id: "14" },
-    "18": { id: "18", type: 11, guild_id: "9", parent_id: "14", owner_id: "6" },
-    "60": { id: "60", type: 12, guild_id: "9", parent_id: "14" },
     "61": { id: "61", type: 12, guild_id: "9", parent_id: "14" },
-    "62": { id: "62", type: 11, guild_id: "9", parent_id: "14" },
     "50": { id: "50", type: 0, guild_id: "8", name: "general" },
     "51": { id: "51", type: 0, guild_id: "7", name: "lab" },
     "52": { id: "52", type: 0, guild_id: "8", name: "random" },
     "53": { id: "53", type: 11, guild_id: "8", parent_id: "50" },
   };
-  // Thread 15 was started from a card that bot 6 posted in channel 14; our bot posted inside thread 17;
-  // bot 6 opened thread 18 without a starter; the bot may not read thread 60's starter, nor anything of thread 61.
-  const starters: Record<string, string> = { "14/15": "6" };
-  const history: Record<string, unknown[]> = { "15": [], "16": [{ author: { id: "4" } }], "17": [{ author: bot }], "60": [{ author: bot }], ...options.history };
-  const forbidden = new Set(["14/60", "14/61", "61"]);
+  const history: Record<string, unknown[]> = options.history ?? {};
   const fake = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = init?.method ?? "GET";
@@ -65,13 +57,7 @@ function fixture(dir: string, options: Partial<IntakeConfig> & {
     if (url.pathname === "/api/v10/users/@me") return Response.json({ id: bot.id });
     const id = url.pathname.match(/^\/api\/v10\/channels\/(\d+)$/)?.[1];
     if (id && channels[id]) return Response.json(channels[id]);
-    const starter = url.pathname.match(/^\/api\/v10\/channels\/(\d+\/messages\/\d+)$/)?.[1]?.replace("/messages", "");
-    if (starter && forbidden.has(starter)) return new Response(null, { status: 403 });
-    if (starter) return starters[starter]
-      ? Response.json({ id: starter.split("/")[1], author: { id: starters[starter] } }) : new Response(null, { status: 404 });
     const listed = url.pathname.match(/^\/api\/v10\/channels\/(\d+)\/messages$/)?.[1];
-    if (listed && forbidden.has(listed)) return new Response(null, { status: 403 });
-    if (listed === "62") return new Response(null, { status: 401 });
     if (listed && history[listed]) return Response.json(history[listed]);
     throw new Error(`Unexpected fake request ${method} ${url.pathname}`);
   };
