@@ -1,0 +1,13 @@
+# gitleaks for dori-extras: the default rules, and the fake values the test fixtures and examples use (not credentials).
+# By value, so a rebase or a squash merge does not bring the findings back the way commit-bound .gitleaksignore entries do.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "fixture and example values, not credentials"
+regexTarget = "match"
+regexes = [
+  '''123456789012345678''',
+  '''not-a-real-token''',
+  '''abcdefgh12345678''',
+]
