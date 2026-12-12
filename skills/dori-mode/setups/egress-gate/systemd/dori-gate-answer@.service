@@ -1,0 +1,18 @@
+[Unit]
+Description=Deliver one gate-owned owner answer
+PartOf=dori-gate-answer.socket
+[Service]
+User=@INTAKE_USER@
+WorkingDirectory=@TOOLS_DIR@
+Environment=HOME=@INTAKE_HOME@
+Environment=PATH=@BUN_DIR@:@INTAKE_HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=DORI_HOME=@DORI_HOME@
+Environment=DORI_UPSTREAM_CLI=@DORI_UPSTREAM_CLI@
+Environment=DORI_TOOLS_STATE=@DORI_TOOLS_STATE@
+ExecStart=@BUN_DIR@/bun /opt/dori-gate/gate-answer-handoff.mjs
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+NoNewPrivileges=yes
+UMask=0077
+RuntimeMaxSec=20

@@ -1,0 +1,24 @@
+#!/bin/bash
+# dori-agy: one bounded agy call at a time. The lock is here; limits and logging are in dori-agy.ts.
+# Setup, login and terms: README.md beside this file.
+# usage: dori-agy -f <prompt file> --data public|personal|company [--task polish|review|summarize|translate|research|design|debug] [--weight light|normal|heavy] [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]
+#        dori-agy image -f <prompt file> --out <folder> --data public|personal|company [--aspect 16:9|1:1|...] [--transparent] [--ref <image>]... [--model <slug>] [--timeout <s>]
+# a text-only guard line goes before the prompt unless --raw; an image call prints one DORI_AGY_IMAGE line per picture moved into --out
+# exit: 0 answer on stdout, 2 usage, 3 no agy installed (DORI_AGY_NOT_INSTALLED), 4 halted (suspension-style refusal), 5 timeout, 6 agy error, 7 empty answer (DORI_AGY_EMPTY),
+#       8 quota used up (DORI_AGY_QUOTA, do not retry), 9 personal/company material refused (DORI_AGY_PRIVATE),
+#       11 agy would load workspace rules (DORI_AGY_CONTEXT), 75 busy
+set -euo pipefail
+STATE="${DORI_AGY_STATE:-$HOME/.local/state/dori-agy}"
+# the lock is the account's, beside the login file: calls with any state folder on this account go one at a time
+ACCOUNT="$HOME/.gemini/dori-agy"
+mkdir -p "$STATE" "$ACCOUNT"
+chmod 700 "$STATE" "$ACCOUNT"
+HERE="$(dirname "$(readlink -f "$0")")"
+WAIT="${DORI_AGY_LOCK_WAIT:-900}"
+if [ "$WAIT" = "0" ]; then LOCK=(-n); else LOCK=(-w "$WAIT"); fi
+BUN="${DORI_AGY_BUN:-$(command -v bun || echo "$HOME/.bun/bin/bun")}"
+# the lock is held on fd 9, which bun inherits: bun then takes this pid, so stopping the pid dori-agy was started with
+# reaches the supervisor, which takes agy down with it (flock with a command would fork and not pass the signal on)
+exec 9>"$ACCOUNT/lock"
+flock -E 75 "${LOCK[@]}" 9 || exit $?
+exec "$BUN" "$HERE/dori-agy.ts" "$@"

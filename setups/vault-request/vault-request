@@ -1,0 +1,356 @@
+#!/usr/bin/python3 -I
+"""Run one root-authorized operation as the vault account."""
+from __future__ import annotations
+
+import datetime
+import heapq
+import json
+import os
+import pwd
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
+from selectors import DefaultSelector, EVENT_READ
+from types import FrameType
+from typing import BinaryIO, Final, Iterator, Literal
+from urllib.parse import unquote
+
+CONFIG_DIR: Final = Path("/etc/dori-vault")
+AUDIT_DIR: Final = Path("/var/log/dori-vault")
+OPEN_FLAGS: Final = os.O_NOFOLLOW | os.O_NONBLOCK
+MAX_FILE: Final = 64 * 1024
+MAX_OUTPUT: Final = 1024 * 1024
+CHECKER_TIMEOUT: Final = 10
+CAPTURE_TIMEOUT: Final = 30
+MAX_CAPTURE_TIMEOUT: Final = 3600
+NAME: Final = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
+SLOT: Final = re.compile(r"\{([0-9]{1,2})\}")
+ENV_LINE: Final = re.compile(rb"(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*(.*)")
+TOKEN: Final = re.compile(
+    rb"(?i:\bbearer[ \t]+[a-z0-9._~+/=-]+)"
+    rb"|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+    rb"|xox[baprs]-[A-Za-z0-9-]{12,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35}"
+    rb"|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"
+)
+REDACTED: Final = b"[REDACTED]"
+Reason = Literal["config", "unknown", "argument", "secret", "card", "audit", "execution"]
+
+
+class Refusal(Exception):
+    def __init__(self, reason: Reason) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
+@dataclass(frozen=True)
+class Request:
+    argv: list[str]
+    args: list[str]
+    proof: str | None
+    timeout: int
+
+
+def read_small(file: BinaryIO) -> bytes:
+    data = file.read(MAX_FILE + 1)
+    if len(data) > MAX_FILE:
+        raise Refusal("config")
+    return data
+
+
+def load_config(account: str) -> dict[str, dict]:
+    try:
+        directory = os.open(CONFIG_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(directory)
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                raise Refusal("config")
+            fd = os.open(account + ".json", os.O_RDONLY | OPEN_FLAGS, dir_fd=directory)
+            with os.fdopen(fd, "rb") as file:
+                info = os.fstat(file.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                    raise Refusal("config")
+                config = json.loads(read_small(file))
+        finally:
+            os.close(directory)
+        if not isinstance(config, dict) or not isinstance(config.get("requests"), dict):
+            raise Refusal("config")
+        return config
+    except (OSError, ValueError, RecursionError):
+        raise Refusal("config") from None
+
+
+def command(value: list[str]) -> list[str]:
+    if (not isinstance(value, list) or not value
+            or not all(isinstance(word, str) and "\0" not in word for word in value)
+            or not Path(value[0]).is_absolute()):
+        raise Refusal("config")
+    return value
+
+
+def prepare(entry: dict, words: list[str]) -> Request:
+    if not isinstance(entry, dict) or not isinstance(entry.get("args"), list):
+        raise Refusal("config")
+    kind = entry.get("kind")
+    proof = None
+    match kind:
+        case "write-outside":
+            if (len(words) < 2 or words[-2] != "--card"
+                    or not re.fullmatch(r"[!-~]{1,4096}", words[-1])):
+                raise Refusal("card")
+            words, proof = words[:-2], words[-1]
+        case "read":
+            pass
+        case _:
+            raise Refusal("config")
+    rules = entry["args"]
+    if len(words) != len(rules):
+        raise Refusal("argument")
+    for word, rule in zip(words, rules):
+        match rule:
+            case {"pattern": str(pattern), "max_length": int(limit)} if type(limit) is int and 0 < limit <= 4096:
+                try:
+                    if (not word or len(word) > limit or word.startswith("-") or not word.isprintable()
+                            or not re.fullmatch(pattern, word)):
+                        raise Refusal("argument")
+                except re.error:
+                    raise Refusal("config") from None
+            case _:
+                raise Refusal("config")
+    argv = command(entry.get("argv"))
+    rendered, used = [argv[0]], set()
+    for word in argv[1:]:
+        slot = SLOT.fullmatch(word)
+        if slot:
+            index = int(slot[1])
+            if index >= len(words):
+                raise Refusal("config")
+            used.add(index)
+            word = words[index]
+        rendered.append(word)
+    if used != set(range(len(words))):
+        raise Refusal("config")
+    timeout = entry.get("timeout", CAPTURE_TIMEOUT)
+    if type(timeout) is not int or not 0 < timeout <= MAX_CAPTURE_TIMEOUT:
+        raise Refusal("config")
+    return Request(rendered, words, proof, timeout)
+
+
+def block_paths(argv: list[str], paths: list[Path]) -> None:
+    for word in argv:
+        for part in {word, word.partition("=")[2]} - {""}:
+            for text in {part, unquote(part.removeprefix("file://").lstrip("@"))}:
+                candidate = Path("/") / text  # helpers have a fixed cwd
+                for secret in paths:
+                    try:
+                        if candidate.resolve() == secret.resolve() or candidate.samefile(secret):
+                            raise Refusal("secret")
+                    except (OSError, RuntimeError, ValueError):
+                        # An ordinary non-path operand need not be stat-able.
+                        continue
+
+
+def secret_values(paths: list[Path]) -> set[bytes]:
+    values = set()
+    for path in paths:
+        try:
+            fd = os.open(path, os.O_RDONLY | OPEN_FLAGS)
+            with os.fdopen(fd, "rb") as file:
+                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                    raise Refusal("config")
+                data = read_small(file)
+        except OSError:
+            raise Refusal("config") from None
+        for line in data.splitlines():
+            line = line.strip(b" \t")
+            if not line or line.startswith(b"#"):
+                continue
+            assignment = ENV_LINE.fullmatch(line)
+            if not assignment:
+                raise Refusal("config")
+            value = assignment[1]
+            if value.startswith((b"'", b'"')):
+                if len(value) < 2 or value.count(value[:1]) != 2 or not value.endswith(value[:1]):
+                    raise Refusal("config")
+                value = value[1:-1]
+            if value:
+                values.add(value)
+    return values
+
+
+def redact(output: bytes, secrets: set[bytes]) -> bytes:
+    # Match on the original bytes so a literal inside a token cannot hide the token.
+    if not secrets:
+        return TOKEN.sub(REDACTED, output)
+    literals = b"|".join(re.escape(value) for value in sorted(secrets, key=lambda v: (-len(v), v)))
+    matches = heapq.merge((m.span(1) for m in re.finditer(b"(?=(%s))" % literals, output)),
+                          (m.span() for m in TOKEN.finditer(output)))
+    result = bytearray()
+    end = 0
+    for start, stop in matches:
+        if start >= end:
+            result.extend(output[end:start])
+            result.extend(REDACTED)
+        end = max(end, stop)
+    result.extend(output[end:])
+    return bytes(result)
+
+
+class Interrupted(Exception):
+    """The wrapper received a catchable cancellation signal."""
+
+
+class Cancellation:
+    def __init__(self) -> None:
+        self.signum = 0
+        self.active = False
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, self.receive)
+
+    def receive(self, signum: int, _frame: FrameType | None) -> None:
+        self.signum = self.signum or signum
+        if self.active:
+            self.active = False  # Further signals cannot interrupt cleanup.
+            raise Interrupted
+
+    @contextmanager
+    def supervise(self, child: subprocess.Popen[bytes]) -> Iterator[None]:
+        # Arm only once Popen has returned a process we can clean up.
+        try:
+            try:
+                self.active = True
+                if self.signum:
+                    raise Interrupted
+                yield
+            finally:
+                self.active = False
+        except Interrupted:
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGTERM)
+                # Give the whole group time to stop without reaping its leader yet.
+                time.sleep(0.2)
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            raise
+        except (Refusal, OSError, subprocess.TimeoutExpired):
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            raise
+        # The surrounding Popen context reaps its child on every exit.
+
+
+def capture(argv: list[str], env: dict[str, str], cancellation: Cancellation, timeout: int) -> tuple[int, bytes]:
+    """Bound capture in bytes and time; never stream unfiltered helper output."""
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, cwd="/", env=env, start_new_session=True) as child:
+        assert child.stdout is not None
+        data = bytearray()
+        with cancellation.supervise(child):
+            with DefaultSelector() as selector:
+                selector.register(child.stdout, EVENT_READ)
+                while selector.select(max(0, deadline - time.monotonic())):
+                    if time.monotonic() >= deadline:
+                        break
+                    chunk = os.read(child.stdout.fileno(), 65536)
+                    if not chunk:
+                        rc = child.wait(timeout=max(0, deadline - time.monotonic()))
+                        return (rc if rc >= 0 else 128 - rc), bytes(data)
+                    data.extend(chunk)
+                    if len(data) > MAX_OUTPUT:
+                        break
+            raise Refusal("execution")
+
+
+def authorize(checker: list[str], payload: bytes, env: dict[str, str], cancellation: Cancellation) -> None:
+    try:
+        with subprocess.Popen(checker, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, cwd="/", env=env, start_new_session=True) as child:
+            with cancellation.supervise(child):
+                child.communicate(input=payload, timeout=CHECKER_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        raise Refusal("card") from None
+    if child.returncode != 0:
+        raise Refusal("card")
+
+
+def main(words: list[str]) -> int:
+    uid = os.geteuid()
+    if uid == 0:
+        print("config", file=sys.stderr)
+        return 2
+    cancellation = Cancellation()
+    user = pwd.getpwuid(uid)
+    caller = os.environ.get("SUDO_UID", "")
+    caller_uid = int(caller) if re.fullmatch(r"[0-9]{1,10}", caller) else uid
+    env = {"PATH": "/usr/bin:/bin", "HOME": user.pw_dir, "USER": user.pw_name, "LANG": "C.UTF-8"}
+    name = "-"
+    rc, reason, output = 2, None, b""
+    try:
+        fd = os.open(AUDIT_DIR / user.pw_name / "requests.jsonl",
+                     os.O_WRONLY | os.O_APPEND | OPEN_FLAGS)
+        with os.fdopen(fd, "wb", buffering=0) as audit:
+            info = os.fstat(audit.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
+                    or info.st_mode & 0o077 or info.st_nlink != 1):
+                raise Refusal("audit")
+            try:
+                config = load_config(user.pw_name)
+                requests = config["requests"]
+                if not words or not NAME.fullmatch(words[0]) or words[0] not in requests:
+                    raise Refusal("unknown")
+                name = words[0]
+                request = prepare(requests[name], words[1:])
+                paths = config.get("redact_from")
+                if not isinstance(paths, list) or not all(
+                    isinstance(path, str) and Path(path).is_absolute() and "\0" not in path for path in paths
+                ):
+                    raise Refusal("config")
+                secret_paths = [Path(path) for path in paths]
+                block_paths(request.argv, secret_paths)
+                secrets = secret_values(secret_paths)
+                if cancellation.signum:
+                    raise Interrupted
+                if request.proof is not None:
+                    checker = command(config.get("card_checker"))
+                    block_paths(checker, secret_paths)
+                    payload = json.dumps({"caller_uid": caller_uid, "account": user.pw_name,
+                                          "name": name, "args": request.args, "proof": request.proof}).encode()
+                    authorize(checker, payload, env, cancellation)
+                if cancellation.signum:
+                    raise Interrupted
+                child_rc, raw = capture(request.argv, env, cancellation, request.timeout)
+                output = redact(raw, secrets)
+                rc = child_rc
+            except Refusal as error:
+                reason = error.reason
+            except Interrupted:
+                pass  # The recorded signal determines the audit outcome below.
+            except (OSError, UnicodeError, re.error, subprocess.TimeoutExpired):
+                reason = "execution"
+            if cancellation.signum:
+                rc, reason = 128 + cancellation.signum, "interrupted"
+            record = {"time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                      "caller_uid": caller_uid, "name": name, "rc": rc}
+            if reason == "interrupted":
+                record["outcome"] = reason
+            line = json.dumps(record).encode() + b"\n"
+            if audit.write(line) != len(line):
+                raise Refusal("audit")
+    except (OSError, Refusal):
+        reason = "audit"
+    if reason:
+        print(reason, file=sys.stderr)
+        return rc if reason == "interrupted" else 2
+    sys.stdout.buffer.write(output)
+    return rc
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    raise SystemExit(main(sys.argv[1:]))

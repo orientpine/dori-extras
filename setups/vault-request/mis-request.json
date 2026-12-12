@@ -1,0 +1,11 @@
+{
+  "portal.mis.status": {
+    "kind": "read",
+    "args": [
+      {"pattern": "[a-f0-9]{32}", "max_length": 32},
+      {"pattern": "[1-9][0-9]{16,19}/[1-9][0-9]{16,19}", "max_length": 41}
+    ],
+    "argv": ["/opt/dori-vault-keeper/bin/bun", "/opt/dori-vault-keeper/src/skills/dori-mode/setups/moodori-vpn-keep/mis-status.ts", "{0}", "{1}"],
+    "timeout": 210
+  }
+}

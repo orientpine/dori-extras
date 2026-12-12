@@ -1,0 +1,378 @@
+#!/usr/bin/python3 -I
+"""Run one owner-approved script as root, once, after the owner pressed "go" on its egress-gate card.
+
+Reached only through the vault:
+
+    sudo -n -- /usr/local/libexec/dori-vault/root-run-exec <script path> <sha256> <gate card message id>
+
+and one sudoers line grants the vault account exactly this command. The authority to run as root is the owner's press,
+never anything about the caller: this executor reads the egress gate's own press record and the card text the gate
+stored, both under /var/lib/dori-gate, which belongs to the gate account (not the vault account), is readable by it and
+root, and the vault account cannot write. So a call that skips the vault (any process that can sudo to this one command)
+still runs only a script the owner saw, by its sha256, pressed "go" on, within the freshness window, and only once. The
+gate account is trusted as a result: whoever controls it and can make a vault request could reach root. The gate's
+Ed25519 receipt is for off-host verifiers; on this host the gate's own record is the source of truth and is read here as
+root, so no signature is needed.
+
+The sha256 pins only the one script file. A root-run script must be self-contained: anything it reads or sources at run
+time from the (owner-writable) QA tree is not pinned and runs as root, and it runs from a private copy under /root, so
+helpers it finds relative to its own folder are not there.
+
+The module is import-safe: ``execute`` and the checks it calls take their paths and clock, so the tests drive every
+refusal with a fake gate state and no root.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from pathlib import Path
+from selectors import DefaultSelector, EVENT_READ
+from types import FrameType
+
+#: The gate's root-only config; it names the gate's state directory and the owner id.
+GATE_CONFIG = Path("/etc/dori-gate/config.json")
+#: This executor's own root-only state: ``consumed/<card message id>`` is the single-use claim, ``runs.jsonl`` the audit.
+STATE_ROOT = Path("/var/lib/dori-vault-root-run")
+#: A root-run script must live under one of the owner's lane QA areas (defence in depth; the card is the real gate).
+ALLOWED_PREFIXES = ("/home/oriclaw/.dori-up/qa/", "/home/oriclaw/.dori/qa/")
+#: The owner's press authorises a run for this long; an older press is refused (lead: "카드 답 뒤 30분 안 실행").
+MAX_AGE_S = 30 * 60
+#: How much of the script's combined output is kept and returned.
+MAX_OUTPUT = 64 * 1024
+#: The largest approved script this reads into memory before hashing it; a bigger file at the path is refused.
+MAX_SCRIPT = 4 * 1024 * 1024
+RUN_TIMEOUT = 1800
+#: The vault wrapper cancels with these, and sudo relays them to the executor; see Cancellation.
+CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+_SHA = re.compile(r"\A[0-9a-f]{64}\Z")
+_SNOWFLAKE = re.compile(r"\A[1-9][0-9]{16,19}\Z")
+_QID = re.compile(r"\AQG[1-9][0-9]{0,8}\Z")
+#: The card text the gate stored for a root-run ask, matched whole. The gate allows no line breaks, so it is one
+#: paragraph: first, optionally, the plain explanation the owner reads, then the ROOT-RUN part naming the exact path and
+#: the full 64-hex sha, then optionally more text. card_binds also requires exactly one "ROOT-RUN" in the text, so the
+#: parse is exact: a release-ask card has none, and a card cannot name a second script before or after the first.
+_CARD = re.compile(r"\A(?:.{1,240} )?ROOT-RUN path=(/[\x21-\x7e]+) sha256=([0-9a-f]{64})(?: .{1,240})?\Z")
+
+
+class Refused(Exception):
+    """The run is not authorised; nothing is executed."""
+
+
+class Interrupted(Exception):
+    """A cancel signal arrived while the script ran."""
+
+
+class Cancellation:
+    """The vault wrapper's cancellation ends the run rather than the executor.
+
+    The script leads its own session, so a signal to the executor never reaches it; with the default action the executor
+    would die and leave the script running as root with no time limit. Once installed, a signal is only recorded until a
+    running script is armed; then it raises Interrupted once, the run kills the script's group and reaps it, the stage is
+    removed, and later signals cannot interrupt that cleanup. Same arming as the vault wrapper's Cancellation, which
+    cannot signal this root script itself.
+    """
+
+    def __init__(self) -> None:
+        self.signum = 0
+        self.active = False
+
+    def install(self) -> None:
+        for sig in CANCEL_SIGNALS:
+            signal.signal(sig, self.receive)
+
+    def receive(self, signum: int, _frame: FrameType | None) -> None:
+        self.signum = self.signum or signum
+        if self.active:
+            self.active = False  # later signals cannot interrupt the cleanup
+            raise Interrupted
+
+    @contextmanager
+    def armed(self) -> Iterator[None]:
+        self.active = True
+        try:
+            if self.signum:
+                raise Interrupted
+            yield
+        finally:
+            self.active = False
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def gate_state(config_path: Path) -> tuple[Path, str]:
+    """The gate's state directory and owner id, from its root-only config."""
+    try:
+        config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+        state = Path(config["state"])
+        owner = str(config["owner_id"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Refused(f"gate config unreadable ({type(error).__name__})") from None
+    if not state.is_absolute() or not _SNOWFLAKE.match(owner):
+        raise Refused("gate config has no usable state directory or owner id")
+    return state, owner
+
+
+def press_row(state: Path, message_id: str, owner: str, now: dt.datetime) -> dict:
+    """The owner's single fresh "go" press on card ``message_id`` from the gate's own record.
+
+    The record is gate-written and the vault account cannot alter it, so finding this row is proof the gate saw the owner
+    press "go" on that card. Every line is scanned and more than one press for the card is refused, rather than trusting
+    the first, so a later cancel or a stray row cannot be stepped over. Refused when there is no such press, it was not
+    the owner's, it was not "go", or it is older than the window.
+    """
+    try:
+        lines = (state / "card-receipts.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise Refused(f"gate press record unreadable ({type(error).__name__})") from None
+    matched = []
+    for line in lines:
+        try:
+            candidate = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(candidate, dict) and candidate.get("message") == message_id and candidate.get("release_ask") is True:
+            matched.append(candidate)
+    if not matched:
+        raise Refused("no owner press is recorded for this card")
+    if len(matched) > 1:
+        raise Refused("more than one press is recorded for this card")
+    row = matched[0]
+    if str(row.get("user")) != owner:
+        raise Refused("the press on this card was not the owner's")
+    if row.get("meaning") != "go":
+        raise Refused(f"the owner did not pick go (meaning={row.get('meaning')!r})")
+    if not _QID.match(str(row.get("qid", ""))):
+        raise Refused("the press record names no usable card id")
+    try:
+        pressed = dt.datetime.fromisoformat(str(row["ts"]))
+    except (ValueError, KeyError):
+        raise Refused("the press record has no usable time") from None
+    if pressed.tzinfo is None:
+        raise Refused("the press time carries no timezone")
+    age = (now - pressed).total_seconds()
+    if age < 0 or age > MAX_AGE_S:
+        raise Refused(f"the owner's press is not within {MAX_AGE_S // 60} minutes (age {int(age)}s)")
+    return row
+
+
+def card_binds(state: Path, qid: str, message_id: str, path: str, sha: str) -> None:
+    """The card text the gate stored for ``qid`` names exactly this path and this full sha.
+
+    A release-ask card has no ROOT-RUN part, so it is refused here; a card for another script names another path or
+    sha, so it is refused too. The whole text must match and hold exactly one ROOT-RUN part, so neither the plain
+    explanation before it nor a description after it can name a second script.
+    """
+    try:
+        card = json.loads((state / f"ask-{qid}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise Refused(f"gate card record unreadable ({type(error).__name__})") from None
+    if not isinstance(card, dict) or str(card.get("messageId")) != message_id:
+        raise Refused("the card record does not match the press")
+    question = str(card.get("question", ""))
+    match = _CARD.fullmatch(question) if question.count("ROOT-RUN") == 1 else None
+    if not match:
+        raise Refused("the card is not a root-run card (it needs exactly one ROOT-RUN part)")
+    if match.group(1) != path:
+        raise Refused("the card approved a different script path")
+    if match.group(2) != sha:
+        raise Refused("the card approved a different sha256")
+
+
+def claim_once(state_root: Path, message_id: str) -> None:
+    """Spend the owner's approval: one card runs one script one time, even if the run then fails.
+
+    The claim is synced to disk before this returns: the marker, then the directories holding it (the installer creates
+    the ledger root), so a host crash during the run cannot lose it and let the same card run again within its window.
+    A claim that cannot be synced refuses the run, and the card stays spent.
+    """
+    consumed = Path(state_root) / "consumed"
+    try:
+        os.makedirs(consumed, mode=0o700, exist_ok=True)
+        fd = os.open(consumed / message_id, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise Refused("this card's approval was already spent") from None
+    except OSError as error:
+        raise Refused(f"cannot record the single-use claim ({type(error).__name__})") from None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(dt.datetime.now(dt.timezone.utc).isoformat() + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        for directory in (consumed, Path(state_root)):
+            dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+    except OSError as error:
+        raise Refused(f"cannot sync the single-use claim to disk ({type(error).__name__})") from None
+
+
+def staged_copy(path: str, sha: str, *, stage_parent: Path = Path("/root")) -> Path:
+    """A fresh 0700 root-owned copy of the approved file, re-checked against the sha, so the bytes that run are the bytes
+    approved and no swap between the check and the run can change them.
+
+    The path is opened with O_NOFOLLOW and must be a regular file within the size limit, so a symlink, FIFO or device
+    left at the path after approval cannot redirect or hang the root read. Returns the copy; the caller removes its stage.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise Refused("the approved path is not a regular file")
+            os.set_blocking(handle.fileno(), True)
+            data = handle.read(MAX_SCRIPT + 1)
+    except OSError as error:
+        raise Refused(f"the script cannot be read ({type(error).__name__})") from None
+    if len(data) > MAX_SCRIPT:
+        raise Refused("the approved script is larger than the root-run limit")
+    if _digest(data) != sha:
+        raise Refused("the file on disk does not match the approved sha256")
+    stage = Path(tempfile.mkdtemp(prefix="root-run.", dir=str(stage_parent)))
+    os.chmod(stage, 0o700)
+    copy = stage / "script"
+    copy.write_bytes(data)
+    if _digest(copy.read_bytes()) != sha:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise Refused("the staged copy does not match the approved sha256")
+    return copy
+
+
+def run_script(copy: Path, cancellation: Cancellation) -> tuple[int, str]:
+    """Run the staged copy as root in its own session with a clean env and umask; output bounded in bytes and time.
+
+    The script leads a new session, so its pid is its process group id. The run ends when the script exits: what it left
+    in its group (a backgrounded child too, even one still holding the output) is killed then, and on every other way out
+    (the time limit, a cancellation) the whole group is killed as well. The script's exit is watched through a pidfd,
+    which does not reap it, so every kill happens while the group id cannot have been reused. Output is read with a cap
+    so a runaway script cannot fill memory.
+    """
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C.UTF-8"}
+    deadline = time.monotonic() + RUN_TIMEOUT
+    proc = subprocess.Popen(["/bin/bash", str(copy)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, cwd="/", env=env, start_new_session=True, umask=0o077)
+    exited = None
+    data = bytearray()
+    try:
+        with cancellation.armed():
+            exited = os.pidfd_open(proc.pid)
+            with DefaultSelector() as selector:
+                selector.register(proc.stdout, EVENT_READ, "output")
+                selector.register(exited, EVENT_READ, "exit")
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    ready = selector.select(remaining) if remaining > 0 else []
+                    if not ready:
+                        raise TimeoutError
+                    for key, _ in ready:
+                        if key.data == "exit":
+                            selector.unregister(exited)
+                            with suppress(ProcessLookupError):
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            continue
+                        chunk = os.read(proc.stdout.fileno(), 65536)
+                        if not chunk:
+                            selector.unregister(proc.stdout)
+                        elif len(data) <= MAX_OUTPUT:
+                            data.extend(chunk)
+        outcome = None
+    except TimeoutError:
+        outcome = 124, "root-run: the script did not finish within its time limit\n"
+    except Interrupted:
+        name = signal.Signals(cancellation.signum).name
+        outcome = 128 + cancellation.signum, f"root-run: cancelled by {name}; the script's process group was killed\n"
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        rc = proc.wait()
+        if exited is not None:
+            os.close(exited)
+        proc.stdout.close()
+    return outcome or (rc, bytes(data[:MAX_OUTPUT]).decode("utf-8", "replace"))
+
+
+def _audit(state_root: Path, message_id: str, sha: str, rc: int, now: dt.datetime) -> None:
+    try:  # the run already happened; a failed audit append must not change its result
+        with (Path(state_root) / "runs.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": now.isoformat(), "card": message_id, "sha256": sha, "rc": rc}) + "\n")
+    except OSError:
+        pass
+
+
+def _valid_path(path: str, prefixes: tuple[str, ...]) -> bool:
+    parts = path.split("/")
+    return (Path(path).is_absolute() and not path.endswith("/") and "\0" not in path
+            and "." not in parts and ".." not in parts
+            and any(path.startswith(prefix) for prefix in prefixes))
+
+
+def execute(argv: list[str], *, gate_config: Path = GATE_CONFIG, state_root: Path = STATE_ROOT,
+            stage_parent: Path = Path("/root"), allowed_prefixes: tuple[str, ...] = ALLOWED_PREFIXES,
+            now: dt.datetime | None = None, require_root: bool = True,
+            cancellation: Cancellation | None = None) -> tuple[int, str]:
+    """Authorise against the owner's card, then run the approved script once. Returns (script rc, output tail).
+
+    The keyword paths, prefixes, clock and ``require_root`` are production defaults; the tests pass fakes to drive the
+    whole flow against a fake gate state with no root. ``main`` passes an installed Cancellation; without one the cancel
+    signals keep their default action.
+    """
+    cancellation = cancellation or Cancellation()
+    if require_root and os.geteuid() != 0:
+        raise Refused("must run as root")
+    if len(argv) != 3:
+        raise Refused("usage: root-run-exec <path> <sha256> <card message id>")
+    path, sha, message_id = argv
+    if not _valid_path(path, allowed_prefixes):
+        raise Refused("the script path is not an allowed absolute path")
+    if not _SHA.match(sha):
+        raise Refused("the sha256 is not 64 lowercase hex")
+    if not _SNOWFLAKE.match(message_id):
+        raise Refused("the card message id is not a snowflake")
+    now = now or dt.datetime.now(dt.timezone.utc)
+    state, owner = gate_state(gate_config)
+    row = press_row(state, message_id, owner, now)
+    card_binds(state, str(row["qid"]), message_id, path, sha)
+    copy = staged_copy(path, sha, stage_parent=stage_parent)
+    try:
+        if cancellation.signum:
+            raise Refused("the request was cancelled before the script ran")
+        claim_once(state_root, message_id)  # spend the approval before the run; single-use even if the run then fails
+        rc, tail = run_script(copy, cancellation)
+    finally:
+        shutil.rmtree(copy.parent, ignore_errors=True)
+    _audit(state_root, message_id, sha, rc, now)
+    return rc, tail
+
+
+def main(argv: list[str]) -> int:
+    cancellation = Cancellation()
+    cancellation.install()
+    try:
+        rc, tail = execute(argv, cancellation=cancellation)
+    except Refused as error:
+        sys.stderr.write(f"root-run-exec refused: {error}\n")
+        return 3
+    sys.stdout.write(tail)
+    if tail and not tail.endswith("\n"):
+        sys.stdout.write("\n")
+    sys.stdout.write(f"ROOT-RUN-RC {rc}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

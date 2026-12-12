@@ -1,0 +1,61 @@
+#!/usr/bin/python3 -I
+"""Validate a phase-2 portal read against the owner's current Discord message."""
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import runpy
+import signal
+import sys
+from pathlib import Path
+
+LIB = Path("/usr/local/libexec/dori-vault")
+POLICY = Path("/etc/dori-vault/portal-sources.json")
+SOURCES = {"portal.iris.lookup": ("iris",), "portal.company.lookup": ("board", "library", "education")}
+
+
+def main(words):
+    if (len(words) != 4 or words[0] not in SOURCES or not re.fullmatch(r"[a-f0-9]{32}", words[1])
+            or not re.fullmatch(r"[1-9][0-9]{16,19}/[1-9][0-9]{16,19}", words[2])
+            or not re.fullmatch(r"[a-f0-9]{64}", words[3])):
+        return False
+    request, ref, coordinate, digest = words
+    channel, mid = coordinate.split("/")
+    api = runpy.run_path(str(LIB / "check-card-discord"))
+    # Same message rule as the MIS read: owner, human, unedited, exact text, 15 minutes.
+    matches = runpy.run_path(str(LIB / "mis-owner-read"))["matches"]
+    policy = api["Policy"].load("dori-vault")
+    if channel not in policy.channel_ids:
+        return False
+    with os.fdopen(api["open_file"](POLICY, 0, 0o022), "rb") as f:
+        data = api["read_bounded"](f, 65536)
+    if hashlib.sha256(data).hexdigest() != digest:
+        return False
+    site = json.loads(data)
+    query = site["queries"][ref]
+    # Never spend the owner's message on a query the read would refuse anyway.
+    if (query["request"] != request or query["source"] not in SOURCES[request]
+            or not isinstance(site.get("sources", {}).get(query["source"]), dict)):
+        return False
+    if not query["owner_text"] or sum(q["owner_text"] == query["owner_text"] for q in site["queries"].values()) != 1:
+        return False
+    discord = api["Discord"](api["read_token"](policy.token_env))
+    if discord.get(f"/channels/{channel}").get("guild_id") != site["guild"]:
+        return False
+    if not matches(discord.get(f"/channels/{channel}/messages/{mid}"), policy.owner_id, channel, mid,
+                   query["owner_text"], dt.datetime.now(dt.timezone.utc)):
+        return False
+    # The account's one replay ledger (shared with MIS and cards): a message ID
+    # grants one read of one request, recorded and fsynced before the read.
+    api["consume"](policy.replay_ledger, mid, f"{request} {ref} {digest}")
+    return True
+
+
+if __name__ == "__main__":
+    signal.alarm(7)
+    try:
+        ok = os.geteuid() == 994 and main(sys.argv[1:])
+    except Exception:
+        ok = False  # No message text, HTTP error body or secrets on either stream.
+    sys.exit(0 if ok else 2)

@@ -1,0 +1,100 @@
+{
+  "state": "/var/lib/dori-gate",
+  "dori_name": "도리",
+  "listen": {"connect": 3128, "google": 3129, "discord": 3130, "web": 3131},
+  "web": {
+    "public_sites": ["arxiv.org", "docs.python.org", "developer.mozilla.org"],
+    "search": {"provider": "duckduckgo-html", "region": "wt-wt", "rest_seconds": 600},
+    "max_query_chars": 120,
+    "max_opens_per_task": 40,
+    "max_searches_per_task": 20,
+    "max_bytes": 2097152,
+    "max_redirects": 3,
+    "timeout_seconds": 20,
+    "owner_names": []
+  },
+  "clients": [1004],
+  "admins": [1001],
+  "proc_tcp_paths": ["/proc/net/tcp", "/proc/net/tcp6"],
+  "owner_id": "280680578314010625",
+  "owner_guild": "1528936606264856737",
+  "owner_emails": ["owner@example.com"],
+  "owner_proof": {
+    "ask_clients": [],
+    "ask_app_id": "1561048071851213013",
+    "ask_channels": ["1579785562330632303", "1555211347338199112"],
+    "ask_socket": "/run/dori-gate-answer.sock",
+    "receipt_clients": [],
+    "release_receipt_key": "/var/lib/dori-gate/release-receipt-key.pem",
+    "token_file": "/var/lib/dori-gate/owner-bot-token",
+    "max_age_hours": 24,
+    "owner_webhook_id": "",
+    "owner_webhook_channel": "",
+    "card_answer_words": ["button", "버튼"],
+    "card_answers": true,
+    "gateway_url": "wss://gateway.discord.gg/?v=10&encoding=json",
+    "tap_wait_seconds": 2.5,
+    "card_bots": ["REPLACE_WITH_CARD_BOT_USER_ID"],
+    "card_wait_read_seconds": 120,
+    "kakao_relay": {
+      "bot_id": "REPLACE_WITH_RELAY_BOT_ID",
+      "owner_ids": ["REPLACE_WITH_OWNER_KAKAO_ID"],
+      "watcher_user": "dori-kakao",
+      "relay_user": "REPLACE_WITH_RELAY_DORI_USER",
+      "socket": "dori-kakao-proof"
+    },
+    "owner_call": [{
+      "bot_id": "REPLACE_WITH_VOICE_BOT_ID",
+      "channels": ["REPLACE_WITH_HANDOFF_CHANNEL_ID"],
+      "group_id": "REPLACE_WITH_KAT_GROUP_ID_NUMBER",
+      "kat_file": "/var/lib/dori-gate/kat.env"
+    }],
+    "handoff_clients": [],
+    "lead_reachable_uids": [],
+    "phone_handoff": {
+      "on": false,
+      "channel": "REPLACE_WITH_HANDOFF_CHANNEL_ID",
+      "group_id": "REPLACE_WITH_KAT_GROUP_ID_NUMBER",
+      "kat_file": "/var/lib/dori-gate/kat.env",
+      "max_per_call": 10
+    }
+  },
+  "owner_order": {
+    "api_base": "http://127.0.0.1:8810",
+    "token_file": "/etc/dori-gate/dashboard-orders-token",
+    "token_header": "X-PB-Gate-Token",
+    "owner_logins": ["owner@example.com"],
+    "owner_devices": ["nPHONEEXAMPLECNTRL", "nLAPTOPEXAMPLECNTRL"],
+    "max_age_hours": 24,
+    "timeout_seconds": 5
+  },
+  "owner_todo": {
+    "api_base": "http://127.0.0.1:8810",
+    "token_file": "/etc/dori-gate/dashboard-orders-token",
+    "token_header": "X-PB-Gate-Token",
+    "timeout_seconds": 5
+  },
+  "approval": {"channel_id": "REPLACE_WITH_APPROVAL_CHANNEL_ID", "poll_seconds": 20},
+  "google_scopes": [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/documents",
+    "https://www.googleapis.com/auth/tasks",
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/contacts.readonly",
+    "https://www.googleapis.com/auth/contacts.other.readonly"
+  ],
+  "connect_allow": [
+    "api.anthropic.com", "console.anthropic.com", "platform.claude.com",
+    "claude.ai", "statsig.anthropic.com", "chatgpt.com", "auth.openai.com",
+    "api.openai.com", "api.x.ai", "auth.x.ai", "gateway.discord.gg",
+    "*.discord.gg", "cdn.discordapp.com", "media.discordapp.net",
+    "github.com", "codeload.github.com", "objects.githubusercontent.com",
+    "raw.githubusercontent.com", "registry.npmjs.org", "*.npmjs.org"
+  ],
+  "upstreams": {},
+  "discord_api_base": "https://discord.com/api/v10",
+  "tokeninfo_url": "https://oauth2.googleapis.com/tokeninfo"
+}

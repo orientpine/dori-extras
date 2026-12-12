@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the lead Dori and run its fallback revive if due
+
+[Service]
+Type=oneshot
+TimeoutStartSec=5min
+Environment=PATH=%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Adapt the caller checkout, account and target wrapper to your installation.
+ExecStart=%h/.bun/bin/bun %h/.dori/src/skills/dori-mode/scripts/src/cli.ts wake-check --account lead --via "/usr/bin/sudo -n -H -u {account} -- /usr/local/bin/dori-lead-wake"

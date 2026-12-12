@@ -1,0 +1,11 @@
+{
+  "bridgeCommandPrefix": ["node-dori-do", "{account}"],
+  "bridges": [
+    {
+      "name": "vault-mail",
+      "account": "vaultmail",
+      "stateDir": "/home/vaultmail/.dori/state",
+      "files": ["discord/inbox.jsonl", "reports.jsonl", "lanes/example-lane/reports.jsonl"]
+    }
+  ]
+}

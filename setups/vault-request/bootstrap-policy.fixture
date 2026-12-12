@@ -1,0 +1,8 @@
+{
+  "redact_from": [],
+  "card_checker": ["/usr/local/libexec/dori-vault/check-card-discord"],
+  "requests": {
+    "vault.health": {"kind":"read","args":[],"argv":["/usr/bin/printf","ok\n"]},
+    "fixture.write": {"kind":"write-outside","args":[{"pattern":"smoke","max_length":5}],"argv":["/usr/bin/false","{0}"]}
+  }
+}
