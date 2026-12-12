@@ -1,0 +1,40 @@
+NOTICE
+
+[한국어]
+이 포크는 원본 dori-superagent(https://github.com/sisyphuslabs/dori-superagent)에서 들인 부분을 담고 있습니다.
+원본은 2026-11-08 #162(https://github.com/sisyphuslabs/dori-superagent/pull/162, 커밋 ba96abf)로 라이선스를 MIT에서 Sustainable Use License 1.0(SUL-1.0)으로 바꿨고, 커밋마다 적용합니다.
+
+- 원본 ba96abf(#162) 이전 커밋에서 온 부분: MIT (LICENSE)
+- 원본 ba96abf(#162)부터의 커밋에서 들인 부분: SUL-1.0 (원문 전체: LICENSE-SUL). 아래 목록에 있는 커밋입니다.
+- 이 포크 고유의 코드: 지금 라이선스 그대로 (LICENSE)
+
+[English]
+This fork contains parts brought in from upstream dori-superagent (https://github.com/sisyphuslabs/dori-superagent).
+On 2026-11-08 upstream changed its license from MIT to the Sustainable Use License 1.0 (SUL-1.0) with #162 (https://github.com/sisyphuslabs/dori-superagent/pull/162, commit ba96abf), applied per commit.
+
+- Parts from upstream commits before ba96abf (#162): MIT (LICENSE)
+- Parts ported from upstream commits from ba96abf (#162) on: SUL-1.0 (full text: LICENSE-SUL); the commits are listed below
+- This fork's own code: its current license, unchanged (LICENSE)
+
+SUL-1.0 upstream commits ported into this fork / 이 포크에 들인 SUL-1.0 원본 커밋:
+- https://github.com/sisyphuslabs/dori-superagent/commit/fd3c8bb56e240ca2194cb691551033ac6937a405 (#182, bot-token Slack inbound and form-only API encoding, adapted: skills/dori-mode/scripts/src/messenger/slack-inbound.ts, slack.ts, scripts/src/cli-inbound.ts, scripts/test/slack-inbound.test.ts, slack-inbound-bot-token.test.ts, slack-inbound-cli.test.ts, slack-inbound-cli-fake.ts, messenger.test.ts, and skills/dori-mode/references/scripts.md)
+- https://github.com/sisyphuslabs/dori-superagent/commit/2d664bba75327f908bd239ef0e83d35e42dcffba (#150, herdr-core (hc) adapter: skills/dori-mode/scripts/src/runtime/hc)
+- https://github.com/sisyphuslabs/dori-superagent/commit/c81e29a8db9035fd34316a3e1acc7ca43a29162c (#155, runtime choice and registry: skills/dori-mode/scripts/src/runtime/select.ts, registry.ts)
+- https://github.com/sisyphuslabs/dori-superagent/commit/7ac0ed761dfb6aa0b3a81e8740a29cde5cbd0444 (#154, scripts run on the configured session runtime: skills/dori-mode/scripts/src/sessions.ts, run.ts, registry.ts, and the fork's callers)
+- https://github.com/sisyphuslabs/dori-superagent/commit/937c80b68a48b2ebdbcf1238c012d09eae99b1e7 (#158, docs for both runtimes, adapted: skills/dori-mode SKILL.md, references/setup.md, sessions.md, scripts.md, scripts/src/cli.ts usage, now in cli-usage*.ts)
+- https://github.com/sisyphuslabs/dori-superagent/commit/c483b16f13855147241b34d9d8e4a87ac038fb84 (#159, the 250-line rule finished: the split of skills/dori-mode/scripts/src and test files from upstream, the unknown session count in host-guard.ts and routing.ts, listSessions in sessions.ts)
+- https://github.com/sisyphuslabs/dori-superagent/commit/8beff59eb505f9aa9ce72e39faf9ae7af7be1bd3 (#110, telegram inbound follow-ups: skills/dori-mode/scripts/src/messenger/telegram-inbound.ts, telegram-line.ts, cli-inbound.ts, references/scripts.md and their tests)
+- https://github.com/sisyphuslabs/dori-superagent/commit/bd384742bf46628ee6aa95d7f0d68df00967b51b (#185, HC_TERMINAL_ID cleared in the lesson CLI tests: skills/dori-mode/scripts/test/lesson-cli.test.ts)
+- https://github.com/sisyphuslabs/dori-superagent/commit/c275b557287114dbe33f8485c15bebf48c6dc13a (#177, hc is the default runtime when it is installed: skills/dori-mode/scripts/src/runtime/select.ts, run.ts runtimeChoice, test/runtime-select.test.ts and test/runtime-default-wording.test.ts, the runtime lines of SKILL.md, references/setup.md and scripts.md)
+- https://github.com/sisyphuslabs/dori-superagent/commit/0d2ecfe3db327684977ba25b9f914a1d5c19fe2f (#132, telegram send refuses an empty or malformed --thread/--edit id: skills/dori-mode/scripts/src/cli-messenger.ts and telegram-send-cli.test.ts)
+- https://github.com/sisyphuslabs/dori-superagent/commit/97d807b9037cb050a72129659cf6306d8055010d (#187, trailing value flags refused and --help before a command exits without dispatch: skills/dori-mode/scripts/src/cli-context.ts, cli.ts and cli-parser.test.ts)
+- https://github.com/sisyphuslabs/dori-superagent/commit/e8d62d60b958dd12c90c36dcc3f5533c58302859 (#194, boot drift/workspace checks: skills/dori-mode/scripts/src/boot-checks.ts, boot.ts and their tests, SKILL.md and references/scripts.md)
+- https://github.com/sisyphuslabs/dori-superagent/commit/cd93cb4e6c63bae244b019a0ba563b0b13f789c1 (#198, dead-panes and sync count hc lanes of the watched groups: its three tests, adapted, in skills/dori-mode/scripts/test/sweeps-workspaces.test.ts; the fork's listPanes already lists each watched group by name)
+- https://github.com/sisyphuslabs/dori-superagent/commit/a6094b50d44b2629642d6911b7803155ea7843c0 (#205, a launch failure word read across hc's wrapped rows, adapted to the fork's own-error-line check: skills/dori-mode/scripts/src/launch-screen.ts, launch.ts, launch-startup.ts, hc-pane.ts hcCols, test/launch-startup-wrap.test.ts and references/scripts.md; its row join was taken out again in #471, because hc read already joins soft wraps)
+- https://github.com/sisyphuslabs/dori-superagent/commit/0bc6087d23e03d2f684bfbcedad758266d894302 (#206, failure phrases match as whole words, adapted; its Bun tail rule is not taken, as the fork never strips the extension warning: skills/dori-mode/scripts/src/startup-phrases.ts, test/startup-phrases.test.ts)
+- https://github.com/sisyphuslabs/dori-superagent/commit/7b015f9373e67cc20495250cb106cba0a46cc56a (#207, startup failures as a phrase table with per-row boundaries and a fixture corpus, read on the fork's own error line, one printed line each: skills/dori-mode/scripts/src/startup-phrases.ts, launch-screen.ts, test/startup-phrases.test.ts, launch-startup-wrap.test.ts, aoe.test.ts and references/scripts.md, sessions.md)
+- https://github.com/sisyphuslabs/dori-superagent/commit/8b0878231725ad7082f0d4e6dbbd8f44c25c3039 (#210, glued phrases after any row end, error codes only as field values, more real lines: skills/dori-mode/scripts/src/startup-phrases.ts and test/startup-phrases.test.ts)
+- https://github.com/sisyphuslabs/dori-superagent/commit/c7aa18ff9c80e1e95c96728dac8876b690f30e81 (#212, error-field keys in any case and Python reprs, the dead HTTP alternative removed, no glue after `_`, the matcher's trade-offs as DECIDED corpus rows: skills/dori-mode/scripts/src/startup-phrases.ts, test/startup-phrases.test.ts and references/scripts.md)
+- https://github.com/sisyphuslabs/dori-superagent/commit/cbacd3e8f5f95d956e95a3373d03c9bbaa44f798 (#191, send slack and send discord refuse an empty --thread or --edit before any request, a bare one keeps the fork's own `needs a value` refusal: skills/dori-mode/scripts/src/cli-messenger.ts, test/send-cli-empty.test.ts and references/scripts.md)
+- https://github.com/sisyphuslabs/dori-superagent/commit/6d10447512c26dc9a953e1b0152cef02f71bc487 (#223, adopt records a pane id that names no runtime on the runtime new lanes open on, hc:<id> on hc, adapted to the fork's pane addresses and its adopt ownership check; an aoe tmux name stays one, and its launch-adopt.ts split is not taken, as the fork's adoptLane lives in launch-state.ts: skills/dori-mode/scripts/src/launch-state.ts, test/adopt-runtime.test.ts and references/scripts.md)
+- https://github.com/sisyphuslabs/dori-superagent/pull/232 (#232, open, read at 89cf0c91: a review again at the same head takes back that head's earlier review receipt before its reviewer runs, so only a CLEAR or BLOCK from that run is merge-eligible; upstream's receipt lock for overlapping reviews is not taken, see docs/follow-ups.md: skills/dori-mode/scripts/src/merge-gate.ts, test/merge-gate-rereview.test.ts and references/scripts.md)
