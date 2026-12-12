@@ -31,7 +31,7 @@ export type KakaoOptions = {
   readonly discoverMs: number;
   readonly newRoomBacklogS: number;
   readonly authFails: number;
-  // process.platform, or the platform a test runs the watcher as: native Windows takes kakao.lock its own way (windowsLocked)
+  // process.platform, or the platform a test runs the watcher as: native Windows takes kakao.lock its own way (boundedArgv, runBounded)
   readonly platform: string;
 };
 // cursors: newest log id taken into the inbox; marked: newest log id a mark-read succeeded for. They differ while a

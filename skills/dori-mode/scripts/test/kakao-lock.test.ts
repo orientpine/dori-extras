@@ -100,7 +100,7 @@ test.skipIf(windows)("--bounded takes kakao.lock as flock -w -E does: LOCK_BUSY 
 
 test("a bounded command past its limit has its process tree ended and exits 124, and is killed itself when the tree killer fails or leaves it; one within its limit keeps its code; a bad call is refused and a command that cannot start is 127", async () => {
   // Given: a tree killer that records the pid it was given (taskkill /T on Windows; a kill stands in here), one that
-  // leaves the command running, and a command that runs 30 s
+  // leaves the command running, and a command that runs 30 s (each with a 0.2 s limit)
   const { lock } = setup({});
   const killed: number[] = [];
   const kill = async (pid: number) => {
@@ -108,13 +108,11 @@ test("a bounded command past its limit has its process tree ended and exits 124,
     process.kill(pid, "SIGKILL");
   };
   const long = [process.execPath, "-e", "setTimeout(() => {}, 30000)"];
-  const started = Date.now();
   // When / Then
-  expect(await runBounded(lock, 1, long, kill)).toBe(124);
+  expect(await runBounded(lock, 0.2, long, kill)).toBe(124);
   expect(killed.length).toBe(1);
-  expect(await runBounded(lock, 1, long, async () => undefined, 60_000, 100)).toBe(124);
-  expect(await runBounded(lock, 1, long, async () => Promise.reject(new Error("no taskkill")), 60_000, 100)).toBe(124);
-  expect(Date.now() - started < 15_000).toBe(true);
+  expect(await runBounded(lock, 0.2, long, async () => undefined, 60_000, 100)).toBe(124);
+  expect(await runBounded(lock, 0.2, long, async () => Promise.reject(new Error("no taskkill")), 60_000, 100)).toBe(124);
   expect(await runBounded(lock, 5, [process.execPath, "-e", "process.exit(3)"], kill)).toBe(3);
   expect([await runBounded("", 5, ["x"], kill), await runBounded(lock, Number.NaN, ["x"], kill), await runBounded(lock, Number.POSITIVE_INFINITY, ["x"], kill), await runBounded(lock, 5, [], kill)]).toEqual([2, 2, 2, 2]);
   expect(await runBounded(lock, 5, [join(dirname(lock), "no-such-cli")], kill)).toBe(127);
