@@ -67,8 +67,6 @@ export type IntakeConfig = {
   /** Calls handed over per guest server per rolling minute; 0 ignores them. */
   readonly guestPerMinute?: number;
   readonly laneFile?: string;
-  /** Bots (besides this one) whose posts in a configured-guild thread make the owner's posts there addressed to us. */
-  readonly threadBots?: readonly string[];
   /** Optional 0600 JSONL file: one `{id, ts, channel_id, author_id, content}` row per owner message handed off. */
   readonly ownerLog?: string;
   readonly stateDir: string;
@@ -91,7 +89,6 @@ export class DiscordIntake {
   private readonly guilds = new Map<string, string>();
   private readonly guestCalls = new Map<string, number[]>();
   private readonly channels = new Map<string, Channel>();
-  private readonly botThreads = new Set<string>();
   private readonly pending = new Map<string, Promise<void>>();
 
   constructor(private readonly deps: IntakeDeps) {}
@@ -105,29 +102,6 @@ export class DiscordIntake {
 
   remember(channel: Channel): void {
     if (isId(channel.id)) this.channels.set(channel.id, channel);
-  }
-
-  /**
-   * True if this bot or a listed thread bot opened the thread, wrote the message it hangs off (e.g. a card), or posted
-   * among its latest 100 messages. Only matches are cached, so a bot that posts later is still found.
-   * A lookup the bot may not make (400 on a forum parent, 403, 404) counts as no match; other failures (rate limit,
-   * auth, 5xx, network) reject for the caller to log, leaving the post unseen.
-   */
-  private async botThread(thread: Channel, self: string): Promise<boolean> {
-    if (this.botThreads.has(thread.id)) return true;
-    const bots = new Set([self, ...this.deps.config.threadBots ?? []]);
-    const unseen = (error: unknown) => {
-      if (error instanceof DiscordHttpError && [400, 403, 404].includes(error.status)) return undefined;
-      throw error;
-    };
-    const { rest } = this.deps;
-    const found = Boolean((thread.owner_id && bots.has(thread.owner_id)) ||
-      (thread.parent_id && bots.has((await rest.get<DiscordMessage>(
-        `/channels/${thread.parent_id}/messages/${thread.id}`).catch(unseen))?.author.id ?? "")) ||
-      (await rest.get<DiscordMessage[]>(`/channels/${thread.id}/messages?limit=100`).catch(unseen))
-        ?.some(post => bots.has(post.author.id)));
-    if (found) this.botThreads.add(thread.id);
-    return found;
   }
 
   async channel(id: string): Promise<Channel> {
@@ -216,6 +190,8 @@ export class DiscordIntake {
     let thread: string | undefined;
     const scope = channelId === config.channel ? "channel" : "dm";
     let routed: Parameters<typeof scopedLine>[1] | undefined = unknownRecording ? "unknown-webhook" : undefined;
+    // Set when this post may be the first we hear from its channel: the retry scan starts just before it.
+    let rescanFrom: string | undefined;
     if (channelId !== config.channel && (source === "rest" || (!webhook && message.guild_id))) {
       // REST messages omit guild_id, including messages from guild channels.
       const info = source === "rest" || (channelId !== config.pairChannel && !fromWatch)
@@ -229,23 +205,15 @@ export class DiscordIntake {
             thread = channelId;
             channel = info.parent_id ?? channelId;
           }
-          if (!(thread && channel === config.channel)) {
-            const openedAt = thread ? readLaneThreads(config.laneFile).get(thread) : undefined;
-            if (openedAt !== undefined) {
-              if (!(Date.parse(message.timestamp) >= openedAt)) {
-                this.deps.warn(`owner message ${message.id} in lane thread ${channelId} not handed over (older than the lane)`);
-                return;
-              }
-            } else {
-              const bot = await this.identity();
-              const roles = message.mention_roles?.length ? await this.memberRoles(bot).catch(() => []) : [];
-              if (this.addressed(message, roles)) routed = "mention";
-              // A reply to the bot or a post in a bot's thread (cards included) is a plain owner message.
-              else if (message.referenced_message?.author?.id !== bot && !(info && thread && await this.botThread(info, bot))) {
-                this.deps.warn(`owner message ${message.id} in channel ${channelId} not handed over (no lane or bot thread, mention or reply to the bot)`);
-                return;
-              }
-            }
+          // Anywhere else in the owner's server the owner's own post is a plain owner message; one that mentions us
+          // outside the owner channel and its lane threads keeps its link as a mention row. A lane thread needs no
+          // rescan cursor and no open-time check: its recovery scan already starts at the lane's opening time.
+          if (!(thread && channel === config.channel) && !(thread && readLaneThreads(config.laneFile).has(thread))) {
+            rescanFrom = (BigInt(message.id) - 1n).toString();
+            // Replays may lack READY: resolve our identity before matching a mention of it.
+            const bot = await this.identity();
+            const roles = message.mention_roles?.length ? await this.memberRoles(bot).catch(() => []) : [];
+            if (this.addressed(message, roles)) routed = "mention";
           }
         }
       }
@@ -253,7 +221,7 @@ export class DiscordIntake {
     if (!routed && !owner && !webhook) routed = thread ? "thread" : scope;
 
     // Discover this channel before attempting delivery so reconnect can recover a failed handoff.
-    state.watch(channelId);
+    state.watch(channelId, rescanFrom);
     // The eyes say "received" at once, as the fork listener did: before media, transcription and the handoff, which
     // can wait (a slow transcript, a lead that is restarting). A failed handoff keeps them; the retry scan delivers it.
     if (routed !== "pair-bot" && routed !== "watch") await this.react(channelId, message.id, "PUT");

@@ -123,7 +123,6 @@ and add reactions in the channels it watches. Use one receiver per state directo
 | `DORI_TOOLS_STATE` | Tool-owned directory for seen IDs, history cursors, eyes and `files/<message-id>/`; not Dori home |
 | `DORI_TOOLS_LANE_THREADS` | Optional JSON file mapping thread IDs to opening times (Unix milliseconds) |
 | `DORI_TOOLS_KEEP_THREADS` | Optional comma-separated thread IDs the lane-thread close never archives (standing threads) |
-| `DORI_DISCORD_THREAD_BOTS` | Comma- or whitespace-separated bot IDs (e.g. a gate bot that posts cards); in the configured guild, the owner's posts in a thread this bot or a listed bot started or posted in reach the lead without a mention |
 | `DORI_TOOLS_OWNER_LOG` | Optional JSONL file (kept 0600) that gets one `{id, ts, channel_id, author_id, content}` row per owner message after its handoff, for readers such as the recall watcher; a failed append is only warned (message id and error code); ignored in shadow |
 | `DORI_DISCORD_AUTO_UNEYE` | Set to `0` to keep 👀 after the bot later posts in that channel (default: remove) |
 | `DORI_DISCORD_GUEST_GUILDS` | Comma- or whitespace-separated IDs of other servers whose calls reach the lead; empty (default) ignores every other server |
@@ -138,7 +137,10 @@ including the original channel, author, reply ID, and attachment metadata. Peer 
 rows are not owner requests. An unrelated user or bot cannot route a post by mentioning
 this bot or its roles.
 
-In the configured guild only the owner is heard. Other servers are ignored unless listed in
+In the configured guild only the owner is heard, and the owner's own posts (not webhooks or bots) reach the
+lead from any channel or thread there, whoever started it, without a mention; outside the owner channel and
+lane threads, a post that mentions the bot or one of its roles arrives as a `mention` row with its link. The
+pair channel keeps its pair rows. Other servers are ignored unless listed in
 `DORI_DISCORD_GUEST_GUILDS` (a public bot can be added anywhere, so each server is opted in).
 In a listed server, a person (not a bot or webhook) who mentions the bot or one of its roles
 there, replies to it, or starts a word with one of `discord.callNames` is handed to the lead
@@ -152,13 +154,11 @@ Recovery scans the owner channel, its active threads, listed lane threads, pair 
 channels, and previously discovered channels. The first scan of a pair or watch channel
 without a cursor records its latest message as a baseline without delivering old history.
 Subsequent scans recover only IDs newer than the saved cursor. Live mode can open or look up the owner DM; shadow only scans a DM once
-known. An unlisted channel outside the owner channel is discovered when the owner mentions the
-bot or one of its roles, replies to the bot, or posts in a thread this bot or a `DORI_DISCORD_THREAD_BOTS`
-bot opened, started from its own message, or posted in among the latest 100 messages (a match is remembered;
-a thread without one is checked again on the owner's next post there, and a lookup the bot may not make counts as no match). Any other
-owner post in the configured guild that is not handed over gets one warning line with its message and channel IDs. Unknown archived threads and unknown external
-mention channels are not enumerated on reconnect. Own-channel threads have normal history;
-other lane threads start at their opening time. Seen IDs are saved after successful handoff:
+known. An unlisted channel or thread outside the owner channel is discovered by the owner's first post
+there, and its scans start just before that post, so its older history is never delivered. Owner posts
+made in such a channel before that first live post (for example while the gateway was down) are not
+recovered, and unknown archived threads are not enumerated on reconnect. Own-channel threads have normal
+history; other lane threads start at their opening time. Seen IDs are saved after successful handoff:
 a crash between the handoff and saving the ID can redeliver that message. A message that will be handed
 over gets its 👀 at once, before media, transcription and the handoff. If the handoff fails (the lead pane
 is gone or restarting) the message keeps its 👀 but is not seen; the same recovery scan runs 30 seconds
