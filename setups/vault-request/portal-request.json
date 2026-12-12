@@ -1,0 +1,20 @@
+{
+  "portal.iris.lookup": {
+    "kind": "read",
+    "args": [
+      {"pattern": "[a-f0-9]{32}", "max_length": 32},
+      {"pattern": "[1-9][0-9]{16,19}/[1-9][0-9]{16,19}", "max_length": 41}
+    ],
+    "argv": ["/opt/dori-vault-keeper/bin/bun", "/opt/dori-vault-keeper/src/skills/dori-mode/setups/moodori-vpn-keep/portal-read.ts", "iris", "{0}", "{1}"],
+    "timeout": 160
+  },
+  "portal.company.lookup": {
+    "kind": "read",
+    "args": [
+      {"pattern": "[a-f0-9]{32}", "max_length": 32},
+      {"pattern": "[1-9][0-9]{16,19}/[1-9][0-9]{16,19}", "max_length": 41}
+    ],
+    "argv": ["/opt/dori-vault-keeper/bin/bun", "/opt/dori-vault-keeper/src/skills/dori-mode/setups/moodori-vpn-keep/portal-read.ts", "company", "{0}", "{1}"],
+    "timeout": 160
+  }
+}

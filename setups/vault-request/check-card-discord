@@ -1,0 +1,240 @@
+#!/usr/bin/python3 -I
+"""Verify and consume one Discord approval as the vault account."""
+from __future__ import annotations
+
+import datetime as dt
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import signal
+import stat
+import sys
+from dataclasses import dataclass
+from typing import BinaryIO
+from urllib.parse import quote
+
+CONFIG_DIR = Path("/etc/dori-vault")
+DEADLINE_SECONDS = 7
+MAX_FILE = 64 * 1024
+MAX_RESPONSE = 1024 * 1024
+ACCOUNT = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}\$?")
+NAME = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
+SNOWFLAKE = r"[1-9][0-9]{0,19}"
+LINK = re.compile(rf"https://discord\.com/channels/({SNOWFLAKE})/({SNOWFLAKE})/({SNOWFLAKE})")
+LEDGER_ROW = re.compile(rb"(" + SNOWFLAKE.encode() + rb") [0-9a-f]{64}\n")
+TOKEN_LINE = re.compile(
+    rb"""(?:export[ \t]+)?DISCORD_BOT_TOKEN[ \t]*=[ \t]*(["']?)([A-Za-z0-9_.-]+)\1"""
+)
+
+
+class Refused(Exception):
+    """Approval is missing or cannot safely be established."""
+
+
+def read_bounded(stream: BinaryIO | http.client.HTTPResponse, limit: int) -> bytes:
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise Refused
+    return data
+
+
+def open_file(path: Path, owner: int, forbidden_mode: int, flags: int = os.O_RDONLY) -> int:
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner
+            or info.st_mode & forbidden_mode or info.st_nlink != 1):
+        os.close(fd)
+        raise Refused
+    return fd
+
+
+@dataclass(frozen=True, slots=True)
+class Policy:
+    owner_id: str
+    card_bot_id: str
+    channel_ids: frozenset[str]
+    token_env: Path
+    replay_ledger: Path
+
+    @classmethod
+    def load(cls, account: str) -> Policy:
+        directory = CONFIG_DIR.lstat()
+        if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != 0 or directory.st_mode & 0o022:
+            raise Refused
+        with os.fdopen(open_file(CONFIG_DIR / (account + ".json"), 0, 0o022), "rb") as file:
+            section = json.loads(read_bounded(file, MAX_FILE))["discord_card"]
+        match section:
+            case {"owner_id": str(owner), "card_bot_id": str(bot), "allowed_channel_ids": list(channels),
+                  "token_env": str(token), "replay_ledger": str(ledger)}:
+                if (not channels or not all(isinstance(i, str) and re.fullmatch(SNOWFLAKE, i)
+                                            for i in [owner, bot, *channels])
+                        or not all(Path(p).is_absolute() for p in (token, ledger))):
+                    raise Refused
+                return cls(owner, bot, frozenset(channels), Path(token), Path(ledger))
+            case _:
+                raise Refused
+
+
+@dataclass(frozen=True, slots=True)
+class Operation:
+    account: str
+    name: str
+    args: list[str]
+
+    def card_line(self) -> str:
+        if not ACCOUNT.fullmatch(self.account) or not NAME.fullmatch(self.name):
+            raise Refused
+        canonical = json.dumps(self.args, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        digest = hashlib.sha256(canonical).hexdigest()
+        return f"vault: {self.account} {self.name} {digest}"
+
+
+def read_token(path: Path) -> str:
+    with os.fdopen(open_file(path, os.geteuid(), 0o077), "rb") as file:
+        lines = read_bounded(file, MAX_FILE).splitlines()
+    entries = [line.strip() for line in lines if line.strip() and not line.lstrip().startswith(b"#")]
+    match = TOKEN_LINE.fullmatch(entries[0]) if len(entries) == 1 else None
+    if not match:
+        raise Refused
+    return match[2].decode("ascii")
+
+
+class Discord:
+    def __init__(self, token: str) -> None:
+        self.headers = {"Authorization": "Bot " + token,
+                        "User-Agent": "DiscordBot (https://github.com/orientpine/omo-dori-mode-experimental, 1.0)",
+                        "Accept": "application/json"}
+
+    def get(self, path: str) -> object:
+        # The proof supplies only IDs; no proxies, redirects or caller-supplied API host.
+        connection = http.client.HTTPSConnection("discord.com", timeout=DEADLINE_SECONDS)
+        try:
+            connection.request("GET", "/api/v10" + path, headers=self.headers)
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    raise Refused
+                data = read_bounded(response, MAX_RESPONSE)
+                if response.length not in (None, 0):
+                    raise Refused
+                return json.loads(data)
+        finally:
+            connection.close()
+
+    def owner_reacted(self, path: str, emoji: str, owner: str, reaction_type: int) -> bool:
+        after = ""
+        while True:
+            users = self.get(f"{path}/reactions/{quote(emoji)}?limit=100&type={reaction_type}{after}")
+            if not isinstance(users, list) or len(users) > 100:
+                raise Refused
+            previous = int(after.partition("=")[2] or "0")
+            for user in users:
+                match user:
+                    case {"id": str(user_id)} if re.fullmatch(SNOWFLAKE, user_id):
+                        bot = user.get("bot", False)
+                        if int(user_id) <= previous or type(bot) is not bool:
+                            raise Refused
+                        previous = int(user_id)
+                        if user_id == owner and not bot:
+                            return True
+                    case _:
+                        raise Refused
+            if len(users) < 100:
+                return False
+            after = f"&after={previous}"
+
+
+def card_content(card: object, bot_id: str, location: tuple[str, str]) -> str:
+    match card:
+        case {"channel_id": channel, "id": message, "author": {"id": author, "bot": True},
+              "timestamp": str(stamp), "edited_timestamp": None, "content": str(content)} if (
+                  author == bot_id and (channel, message) == location):
+            timestamp = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            age = dt.datetime.now(dt.timezone.utc) - timestamp
+            if card.get("webhook_id") is None and dt.timedelta() <= age <= dt.timedelta(hours=24):
+                return content
+    raise Refused
+
+
+def consume(path: Path, message_id: str, card_line: str) -> None:
+    key = message_id.encode("ascii")
+    op_hash = hashlib.sha256(card_line.encode("ascii")).hexdigest().encode("ascii")
+    fd = open_file(path, os.geteuid(), 0o077, os.O_RDWR | os.O_APPEND)
+    with os.fdopen(fd, "rb") as ledger:
+        # All checker processes share this lock; consume before the wrapper can run its helper.
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        while row := ledger.readline(87):
+            match = LEDGER_ROW.fullmatch(row)
+            if not match or match[1] == key:
+                raise Refused
+        record = key + b" " + op_hash + b"\n"
+        if os.write(fd, record) != len(record):
+            raise Refused
+        os.fsync(fd)
+
+
+def authorize(operation: Operation, proof: str) -> None:
+    expected = operation.card_line()
+    if operation.account != pwd.getpwuid(os.geteuid()).pw_name:
+        raise Refused
+    link = LINK.fullmatch(proof)
+    if not link:
+        raise Refused
+    guild, channel, message = link.groups()
+    policy = Policy.load(operation.account)
+    if channel not in policy.channel_ids:
+        raise Refused
+    discord = Discord(read_token(policy.token_env))
+    match discord.get(f"/channels/{channel}"):
+        case {"id": channel_id, "guild_id": guild_id} if (channel_id, guild_id) == (channel, guild):
+            pass
+        case _:
+            raise Refused
+    path = f"/channels/{channel}/messages/{message}"
+    location = (channel, message)
+    content = card_content(discord.get(path), policy.card_bot_id, location)
+    if [line for line in content.splitlines() if line.startswith("vault:")] != [expected]:
+        raise Refused
+    owner = policy.owner_id
+    approved = (discord.owner_reacted(path, "✅", owner, 0)
+                or discord.owner_reacted(path, "✅", owner, 1))
+    if (not approved or discord.owner_reacted(path, "⛔", owner, 0)
+            or discord.owner_reacted(path, "⛔", owner, 1)):
+        raise Refused
+    # The owner may have reacted after an edit made during the reaction lookups.
+    if card_content(discord.get(path), policy.card_bot_id, location) != content:
+        raise Refused
+    consume(policy.replay_ledger, message, expected)
+
+
+def main(words: list[str]) -> int:
+    # A kernel timer with the default action also terminates blocking DNS and trickled I/O.
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(DEADLINE_SECONDS)
+    try:
+        match words:
+            case ["--line", account, name, *args]:
+                print(Operation(account, name, args).card_line())
+            case []:
+                request = json.loads(read_bounded(sys.stdin.buffer, 8 * MAX_RESPONSE))
+                match request:
+                    case {"account": str(account), "name": str(name), "args": list(args),
+                          "caller_uid": int(uid), "proof": str(proof)} if (
+                              type(uid) is int and uid >= 0 and all(isinstance(arg, str) for arg in args)):
+                        authorize(Operation(account, name, args), proof)
+                    case _:
+                        raise Refused
+            case _:
+                raise Refused
+        return 0
+    except (Refused, OSError, ValueError, KeyError, TypeError, RecursionError, http.client.HTTPException):
+        # Never emit an exception, response body, token, arguments, or proof.
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,0 +1,113 @@
+#!/usr/bin/python3 -I
+"""Private credentials, fixed HTTPS GETs. No commands, links or URLs from callers."""
+import datetime
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import time
+
+HOME = Path("/var/lib/dori-vault")
+ECOS = {
+    "901Y014/M/1110000": "200401", "901Y014/M/1100000": "200401",
+    "901Y014/M/1040000": "200501", "901Y014/M/2040000": "200401",
+    "901Y014/M/1010000": "200501", "901Y014/M/2010000": "200401",
+    "901Y056/M/S23E": "199806", "901Y056/M/S23A": "199806",
+    "901Y014/A/1040000": "1984", "200Y105/A/1400": "1953",
+    "721Y001/M/5050000": "200010",
+}
+INDEX = ("BAS_DD", "IDX_NM", "CLSPRC_IDX", "MKTCAP")
+KRX = {
+    "idx/kospi_dd_trd": INDEX, "idx/krx_dd_trd": INDEX,
+    "etp/etf_bydd_trd": ("ISU_CD", "NAV"),
+    "sto/stk_bydd_trd": ("BAS_DD", "ISU_CD", "ISU_NM", "MKT_NM", "MKTCAP"),
+}
+LIMIT = 2 << 20
+
+
+def route(service, spec):
+    stem, _, end = spec.rpartition("/")
+    if service == "krx" and stem in KRX and re.fullmatch("[0-9]{8}", end):
+        datetime.datetime.strptime(end, "%Y%m%d")
+        return "data-dbg.krx.co.kr", f"/svc/apis/{stem}?basDd={end}", KRX[stem]
+    if service == "ecos" and stem in ECOS:
+        table, cycle, item = stem.split("/")
+        start = ECOS[stem]
+        if re.fullmatch("[0-9]{4}" if cycle == "A" else "[0-9]{4}(0[1-9]|1[0-2])", end) and start <= end:
+            return ("ecos.bok.or.kr", "/api/StatisticSearch/{key}/json/kr/1/10000/"
+                    f"{table}/{cycle}/{start}/{end}/{item}", ("TIME", "DATA_VALUE"))
+    raise ValueError
+
+
+def throttle(service):
+    # One shared slot per service per second across lanes, including failed calls.
+    path = HOME / "state" / ("market-rate-" + service)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "r+b", buffering=0) as stream:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        previous = float(stream.read(32) or 0)
+        delay = previous + 1 - time.monotonic()
+        if delay > 0:
+            # Persisted monotonic timestamps may belong to a previous boot.
+            time.sleep(min(delay, 1))
+        stream.seek(0)
+        stream.write(f"{time.monotonic():.6f}".encode())
+        stream.truncate()
+
+
+def result(service, body, fields, key):
+    data = json.loads(body)
+    rows = data["StatisticSearch"]["row"] if service == "ecos" else data["OutBlock_1"]
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise ValueError
+    projected = [{k: r[k] for k in fields if k in r} for r in rows]
+    for row in projected:
+        for value in row.values():
+            if type(value) not in (int, float, str, type(None)) or key in str(value):
+                raise ValueError
+    obj = {"StatisticSearch": {"row": projected}} if service == "ecos" else {"OutBlock_1": projected}
+    out = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if len(out) >= 1 << 20 or key.encode() in out:
+        raise ValueError
+    return out
+
+
+def main(service, spec):
+    host, path, fields = route(service, spec)
+    fd = os.open(HOME / "keys/geumdori" / service, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600
+                or st.st_uid != os.geteuid() or st.st_nlink != 1 or st.st_size > 512):
+            raise ValueError
+        assignment = re.fullmatch(rb"VALUE=([A-Za-z0-9._~-]{8,256})\n", source.read(513))
+    if not assignment:
+        raise ValueError
+    key = assignment[1].decode("ascii")
+    throttle(service)
+    conn = http.client.HTTPSConnection(host, timeout=10)
+    try:
+        conn.request("GET", path.format(key=key), headers={"AUTH_KEY": key} if service == "krx" else {})
+        reply = conn.getresponse()
+        if reply.status != 200:
+            # Never forward reason, Location, response headers or error bodies.
+            print("http", int(reply.status))
+            return 1
+        body = reply.read(LIMIT + 1)
+        if len(body) > LIMIT:
+            raise ValueError
+        sys.stdout.buffer.write(result(service, body, fields, key))
+        return 0
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(*sys.argv[1:]))
+    except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, RecursionError):
+        sys.exit("market unavailable")

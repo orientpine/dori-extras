@@ -1,0 +1,8 @@
+{
+  "keeper.open": {"kind": "read", "timeout": 30,
+    "args": [{"pattern": "[1-9][0-9]?", "max_length": 2},
+      {"pattern": "https://discord\\.com/channels/[1-9][0-9]{16,19}/[1-9][0-9]{16,19}/[1-9][0-9]{16,19}( https://discord\\.com/channels/[1-9][0-9]{16,19}/[1-9][0-9]{16,19}/[1-9][0-9]{16,19}){0,2}", "max_length": 280}],
+    "argv": ["/opt/dori-vault-keeper/bin/bun", "/opt/dori-vault-keeper/src/skills/dori-mode/setups/moodori-vpn-keep/keeper-open.ts", "open", "{0}", "{1}"]},
+  "keeper.close": {"kind": "read", "timeout": 30, "args": [],
+    "argv": ["/opt/dori-vault-keeper/bin/bun", "/opt/dori-vault-keeper/src/skills/dori-mode/setups/moodori-vpn-keep/keeper-open.ts", "close"]}
+}

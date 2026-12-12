@@ -1,0 +1,55 @@
+#!/usr/bin/python3 -I
+"""Non-root fixture for the installer's runuser boundary; never invokes sudo or HTTPS."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+from unittest.mock import patch
+
+assert os.getuid() != 0
+p = Path(__file__).resolve().parent
+assert sys.argv[1:8] == ["-u","oriclaw","--","/usr/bin/env","-i","PATH=/usr/bin:/bin","HOME=/home/oriclaw"]
+tail = sys.argv[8:]
+if tail[:3] == ["/usr/bin/python3","-I","-c"]:
+    path = p/tail[4].lstrip("/")
+    assert path.is_file()
+    # Same-UID fixture: force an access denial in a private scratch directory.
+    parent = path.parent
+    parent.chmod(0)
+    try:
+        sys.exit(subprocess.run([*tail[:4],str(path)]).returncode)
+    finally:
+        parent.chmod(0o700)
+assert tail[:5] == ["/usr/bin/sudo","-n","-u","dori-vault","/usr/local/bin/vault-request"]
+wrapper = runpy.run_path(str(p/"usr/local/bin/vault-request"),run_name="wrapper")
+policy = json.loads((p/"etc/dori-vault/dori-vault.json").read_bytes())
+sources = [p/name.lstrip("/") for name in policy["redact_from"]]
+values = wrapper["secret_values"](sources)
+assert len(values) == 2 and all(wrapper["redact"](v, values) == b"[REDACTED]" for v in values)
+request = wrapper["prepare"](policy["requests"][tail[5]],tail[6:])
+exe = p/request.argv[0].lstrip("/")
+assert exe.is_file()
+if tail[5] == "vpn.moodori.reconnect":
+    assert request.argv[1:] == ["status"]
+    if (p/"fail-readiness").exists():
+        sys.exit(1)
+    real = os.stat
+    def inspect(path, **kw):
+        return real(p/path.lstrip("/") if path == "/var/lib/dori-vault/keys/moodori/vpn-motp.json" else path, **kw)
+    with patch("os.stat",inspect), patch.object(sys,"argv",[str(exe),"status"]):
+        exec(compile(exe.read_bytes(),str(exe),"exec"),{"__name__":"__main__"})
+else:
+    handler = runpy.run_path(str(exe))
+    handler["main"].__globals__["HOME"] = p/"var/lib/dori-vault"
+    svc = tail[6]
+    sample = ({"StatisticSearch":{"row":[{"TIME":"202601","DATA_VALUE":"10"}]}} if svc == "ecos"
+              else {"OutBlock_1":[{"BAS_DD":"20261120","IDX_NM":"fixture","MKTCAP":"10"}]})
+    with patch("http.client.HTTPSConnection") as client:
+        reply = client.return_value.getresponse.return_value
+        reply.status = 200
+        reply.read.return_value = json.dumps(sample).encode()
+        sys.exit(handler["main"](*request.argv[1:]))

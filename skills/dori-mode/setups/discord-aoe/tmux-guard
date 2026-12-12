@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# tmux with one refusal: kill-server aimed at the live server. Link it as ~/.local/bin/tmux (ahead of the real tmux on PATH).
+#
+# Every aoe pane runs with $TMUX set to the default socket, and tmux takes the socket from $TMUX before TMUX_TMPDIR, so
+# `TMUX_TMPDIR=<tmp> tmux kill-server` inside a pane kills the server every Dori session runs on (2026-10-22 09:23Z: a lane's
+# QA cleanup took down the lead and four other sessions this way). The guard works out the socket the way tmux 3.4 does
+# (-S wins over -L whatever their order, the last of each counts, options may be clustered as in -uL name; without -L/-S
+# a non-empty $TMUX not starting with a comma names it; otherwise $TMUX_TMPDIR, when that directory exists, else /tmp, then
+# tmux-<uid>/<label or default>) and refuses a kill-server command (the first command word, or one after an argument
+# ending in an unescaped ;) only when that socket is the default one (/tmp/tmux-<uid>/default) or the one $TMUX names:
+# TMUX_GUARD_REFUSED, exit 1. Every other call, a kill-server on any other socket included, goes to the first other tmux
+# on PATH unchanged, in a shell with or without $TMUX. To end the live server on purpose, call the real binary by its path.
+set -u
+self=$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")
+real=""
+IFS=: read -ra dirs <<<"${PATH:-/usr/bin:/bin}"
+for d in "${dirs[@]}"; do
+  c="$d/tmux"
+  [ -x "$c" ] && [ ! -d "$c" ] || continue
+  [ "$(readlink -f "$c" 2>/dev/null || printf '%s' "$c")" = "$self" ] && continue
+  real=$c
+  break
+done
+[ -n "$real" ] || { echo "tmux-guard: no other tmux on PATH" >&2; exit 127; }
+
+canon() { readlink -f "$1" 2>/dev/null || printf '%s' "$1"; }
+
+args=("$@")
+n=$#
+i=0
+spath="" sset="" label="" lset=""
+# tmux 3.4 getopt "2c:CDdf:lL:NqS:T:uUvV": c f L S T take a value, glued (-Lname) or as the next word
+while [ "$i" -lt "$n" ]; do
+  a=${args[$i]}
+  case $a in
+    --) i=$((i + 1)); break ;;
+    -?*) ;;
+    *) break ;;
+  esac
+  i=$((i + 1))
+  k=1
+  while [ "$k" -lt "${#a}" ]; do
+    o=${a:$k:1}
+    k=$((k + 1))
+    case $o in
+      c | f | L | S | T)
+        if [ "$k" -lt "${#a}" ]; then v=${a:$k}; else v=${args[$i]:-}; i=$((i + 1)); fi
+        case $o in
+          L) label=$v; lset=1 ;;
+          S) spath=$v; sset=1 ;;
+        esac
+        break
+        ;;
+    esac
+  done
+done
+
+kill=""
+start=1
+for ((j = i; j < n; j++)); do
+  a=${args[$j]}
+  w=$a
+  next=""
+  case $a in
+    *\\\;) ;;
+    *\;) w=${a%;}; next=1 ;;
+  esac
+  # tmux takes any unique prefix of a command name: kill-ser, kill-serv, ... kill-server
+  if [ -n "$start" ] && [ "${#w}" -ge 8 ] && [[ "kill-server" == "$w"* ]]; then
+    kill=1
+    break
+  fi
+  start=$next
+done
+[ -n "$kill" ] || exec "$real" "$@"
+
+tmuxenv=""
+case ${TMUX:-} in
+  "" | ,*) ;;
+  *) tmuxenv=${TMUX%%,*} ;;
+esac
+if [ -n "$sset" ]; then
+  target=$spath
+elif [ -z "$lset" ] && [ -n "$tmuxenv" ]; then
+  target=$tmuxenv
+else
+  dir=/tmp
+  [ -n "${TMUX_TMPDIR:-}" ] && [ -d "$TMUX_TMPDIR" ] && dir=$TMUX_TMPDIR
+  [ -n "$lset" ] || label=default
+  target="$(canon "$dir")/tmux-$(id -u)/$label"
+fi
+
+rt=$(canon "$target")
+live=""
+if [ "$rt" = "$(canon "/tmp/tmux-$(id -u)/default")" ]; then
+  live="the default socket"
+elif [ -n "$tmuxenv" ] && [ "$rt" = "$(canon "$tmuxenv")" ]; then
+  live="the socket \$TMUX names"
+fi
+[ -n "$live" ] || exec "$real" "$@"
+echo "TMUX_GUARD_REFUSED kill-server: this call targets $target, $live: the live server, which every Dori session (the lead included) runs on. A test server needs -L <name> or -S <socket> on every call (TMUX_TMPDIR does not count inside a pane: \$TMUX wins). Ending the live server on purpose: call $real directly." >&2
+exit 1
