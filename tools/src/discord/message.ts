@@ -206,10 +206,13 @@ export class DiscordIntake {
             channel = info.parent_id ?? channelId;
           }
           // Anywhere else in the owner's server the owner's own post is a plain owner message; one that mentions us
-          // outside the owner channel and its lane threads keeps its link as a mention row.
+          // outside the owner channel and its lane threads keeps its link as a mention row. A lane thread needs no
+          // rescan cursor and no open-time check: its recovery scan already starts at the lane's opening time.
           if (!(thread && channel === config.channel) && !(thread && readLaneThreads(config.laneFile).has(thread))) {
             rescanFrom = (BigInt(message.id) - 1n).toString();
-            const roles = message.mention_roles?.length ? await this.memberRoles(await this.identity()).catch(() => []) : [];
+            // Replays may lack READY: resolve our identity before matching a mention of it.
+            const bot = await this.identity();
+            const roles = message.mention_roles?.length ? await this.memberRoles(bot).catch(() => []) : [];
             if (this.addressed(message, roles)) routed = "mention";
           }
         }

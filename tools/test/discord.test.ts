@@ -3,6 +3,7 @@ import { existsSync, mkdtempDisposableSync, readFileSync, statSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { shadowHandoff } from "../src/inbox/contract.ts";
+import { backfill } from "../src/discord/history.ts";
 import { DiscordIntake } from "../src/discord/message.ts";
 import type { DiscordMessage, IntakeConfig } from "../src/discord/message.ts";
 import { DiscordRest } from "../src/discord/rest.ts";
@@ -18,6 +19,7 @@ const message = (id: string, extra: Partial<DiscordMessage> = {}): DiscordMessag
 
 function fixture(dir: string, options: Partial<IntakeConfig> & {
   shadow?: boolean; warn?: (event: string) => void; failHandoff?: (text: string) => boolean;
+  history?: Record<string, unknown[]>;
 } = {}) {
   const laneFile = join(dir, "lanes.json");
   writeFileSync(laneFile, JSON.stringify({ "12": openedAt, "11": openedAt + 1000 }));
@@ -47,7 +49,7 @@ function fixture(dir: string, options: Partial<IntakeConfig> & {
   // Thread 15 was started from a card that bot 6 posted in channel 14; our bot posted inside thread 17;
   // bot 6 opened thread 18 without a starter; the bot may not read thread 60's starter, nor anything of thread 61.
   const starters: Record<string, string> = { "14/15": "6" };
-  const history: Record<string, unknown[]> = { "15": [], "16": [{ author: { id: "4" } }], "17": [{ author: bot }], "60": [{ author: bot }] };
+  const history: Record<string, unknown[]> = { "15": [], "16": [{ author: { id: "4" } }], "17": [{ author: bot }], "60": [{ author: bot }], ...options.history };
   const forbidden = new Set(["14/60", "14/61", "61"]);
   const fake = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -59,6 +61,8 @@ function fixture(dir: string, options: Partial<IntakeConfig> & {
     if (url.pathname === "/api/v10/guilds/8/members/2") return Response.json({ roles: ["88"] });
     if (url.pathname === "/api/v10/guilds/8") return Response.json({ id: "8", name: "Friends" });
     if (url.pathname === "/api/v10/guilds/7") return Response.json({ id: "7", name: "Lab" });
+    if (url.pathname === "/api/v10/guilds/9/threads/active") return Response.json({ threads: [] });
+    if (url.pathname === "/api/v10/users/@me") return Response.json({ id: bot.id });
     const id = url.pathname.match(/^\/api\/v10\/channels\/(\d+)$/)?.[1];
     if (id && channels[id]) return Response.json(channels[id]);
     const starter = url.pathname.match(/^\/api\/v10\/channels\/(\d+\/messages\/\d+)$/)?.[1]?.replace("/messages", "");
@@ -83,7 +87,7 @@ function fixture(dir: string, options: Partial<IntakeConfig> & {
   const intake = new DiscordIntake({ state, config, rest, handoff, warn });
   intake.ready(bot.id);
   return {
-    intake, state, requests,
+    intake, state, requests, config, rest, handoff, warn,
     texts: (): string[] => readFileSync(output, "utf8").trim().split("\n").map(line => JSON.parse(line).text),
   };
 }
@@ -126,19 +130,56 @@ test("the owner's own posts anywhere in the owner guild reach the lead, whoever 
   await f.intake.receive(message("24", { channel_id: "12", timestamp: new Date(openedAt - 1).toISOString() }), "gateway");
   await f.intake.receive(message("25", { channel_id: "15", author: { id: "4" } }), "gateway");
   await f.intake.receive(message("26", { guild_id: "8", channel_id: "53" }), "gateway");
+  await f.intake.receive(message("27", { channel_id: "14", webhook_id: "5" }), "gateway");
+  await f.intake.receive(message("28", { channel_id: "15", author: { id: owner.id, bot: true } }), "gateway");
+  await f.intake.receive(message("29", { channel_id: "14" }), "gateway");
   expect(f.texts()).toEqual([
     "[OWNER discord ch=14 thread=15 msg=20 reply=19] hello",
     "[OWNER discord ch=14 thread=16 msg=21] hello",
     "[OWNER discord ch=14 msg=22] hello",
     "[OWNER discord ch=14 thread=61 msg=23] hello",
     "[OWNER discord ch=14 thread=12 msg=24] hello",
+    "[OWNER discord ch=14 msg=29] hello",
   ]);
   expect(warnings).toEqual([]);
   // No thread history or starter lookups decide whether the owner is heard.
   expect(f.requests.some(req => req.url.pathname.includes("/messages") && req.method === "GET")).toBe(false);
   // A channel first heard from now is rescanned from that post, not from its whole history.
   const cursors = Object.fromEntries(f.state.channels().map(row => [row.channel, row.cursor]));
-  expect(cursors).toMatchObject({ "15": "19", "16": "20", "14": "21", "61": "22" });
+  // A later post keeps the first cursor; a lane thread keeps no cursor (its scan starts at the lane's opening).
+  expect(cursors).toMatchObject({ "15": "19", "16": "20", "14": "21", "61": "22", "12": null });
+});
+
+test("a mention outside the owner channel stays a mention row when a replay starts without READY", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-owner-anywhere-mention-"));
+  const f = fixture(dir.path);
+  using state = f.state;
+  const replay = new DiscordIntake({ state: f.state, config: f.config, rest: f.rest, handoff: f.handoff, warn: f.warn });
+  await replay.receive(message("20", { channel_id: "15", mentions: [bot] }), "rest");
+  expect(f.texts().map(line => JSON.parse(line))).toMatchObject([
+    { id: "20", scope: "mention", channel_id: "15", link: "https://discord.com/channels/9/15/20" },
+  ]);
+});
+
+test("an owner post whose handoff failed in a newly heard channel is recovered by the scan, without older history", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-owner-anywhere-retry-"));
+  const warnings: string[] = [];
+  let failing = true;
+  const post = message("22", { channel_id: "14" });
+  const f = fixture(dir.path, {
+    warn: event => warnings.push(event), failHandoff: () => failing,
+    history: { "10": [], "11": [], "12": [], "14": [post] },
+  });
+  using state = f.state;
+  await expect(f.intake.receive(post, "gateway")).rejects.toThrow("fake handoff failure");
+  expect(f.state.hasSeen("22")).toBe(false);
+  failing = false;
+  expect(await backfill({ config: f.config, rest: f.rest, state: f.state, intake: f.intake, warn: event => warnings.push(event) }))
+    .toBe(true);
+  expect(f.texts()).toEqual(["[OWNER discord ch=14 msg=22] hello"]);
+  expect(f.requests.filter(req => req.url.pathname === "/api/v10/channels/14/messages").map(req => req.url.search))
+    .toEqual(["?after=21&limit=100"]);
+  expect(warnings).toEqual([]);
 });
 
 test("owner log gets one 0600 row per handed-off owner message, none for webhooks or other users", async () => {
