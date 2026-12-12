@@ -1,0 +1,10 @@
+# GitGuardian: one false positive, ignored by its value only, so every file stays scanned (checked 2026-12-12, dori-extras#5).
+# "Generic Password" on vault = pwd.getpwnam("dori-vault") in setups/vault-request/root-vault-keeper-open.py:90 and the
+# same call in root-vault-keeper-sso.py, -mis-status-v2-1.py, -portal-reads-v3.py, -root-run.py: Python's standard pwd
+# module (the Unix account database) looking up the account name dori-vault. No password and no secret; the same text
+# is in the already public orientpine/omo-dori-mode-experimental. Found by bisecting over throwaway draft PRs.
+version: 2
+secret:
+  ignored-matches:
+    - name: the dori-vault account name passed to pwd.getpwnam
+      match: dori-vault
