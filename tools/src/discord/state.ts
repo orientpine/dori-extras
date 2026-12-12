@@ -53,8 +53,9 @@ export class DiscordState {
     this.db.run("INSERT OR IGNORE INTO seen VALUES (?)", [id]);
   }
 
-  watch(channel: string): void {
-    this.db.run("INSERT OR IGNORE INTO history VALUES (?, NULL)", [channel]);
+  /** Starts scanning a channel; with no cursor a new channel is scanned from its first message. */
+  watch(channel: string, cursor?: string): void {
+    this.db.run("INSERT OR IGNORE INTO history VALUES (?, ?)", [channel, cursor ?? null]);
   }
 
   channels(): { channel: string; cursor: string | null }[] {
