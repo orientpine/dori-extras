@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { boundedArgv, cliScript, kakaoTick, loadKakaoState, LOCK_BUSY, runBounded, startKakaoProofSocket, underLock, windowsLocked } from "../../setups/discord-aoe/kakao-watch.ts";
+import { boundedArgv, cliScript, kakaoTick, loadKakaoState, LOCK_BUSY, runBounded, startKakaoProofSocket, underLock } from "../../setups/discord-aoe/kakao-watch.ts";
 import { holdAdmission } from "../src/checkpoint-lock.ts";
 import { run, type Runner } from "../src/run.ts";
 import { cleanScratch, inbox, plain, setup, ticker } from "./fixtures/kakao-watch.ts";
@@ -15,7 +15,7 @@ const held = (lock: string): boolean => {
   return free === undefined;
 };
 
-test("a command past its limit ends with the children it started, even one ignoring SIGTERM, so none keeps the lock", async () => {
+test.skipIf(process.platform === "win32")("a command past its limit ends with the children it started, even one ignoring SIGTERM, so none keeps the lock", async () => {
   // Given: a command whose child outlives it and ignores SIGTERM, as agent-messenger's cli.js child held kakao.lock
   const o = setup({});
   // When: it runs under the lock with a 1 s limit
@@ -75,69 +75,83 @@ test("a refresh that finds the lock busy stops the tick and is tried again, neve
   expect(inbox(o)).toEqual([]);
 });
 
-test("on native Windows a KakaoTalk call waits for kakao.lock apart from its limit, runs bounded holding it, and is LOCK_BUSY having run nothing once the wait is up", async () => {
-  // Given: the lock held by another caller, and a runner that records each command and whether the lock was held
-  const lock = setup({}).lock;
-  const ran: string[] = [];
-  const runner: Runner = async (argv, opts) => {
-    ran.push(`${argv.slice(2).join(" ")} limit=${opts?.timeoutMs} held=${held(lock)}`);
-    return { code: 0, out: "ok", err: "" };
-  };
-  const other = holdAdmission(lock, "exclusive");
+const windows = process.platform === "win32";
+
+test.skipIf(windows)("--bounded takes kakao.lock as flock -w -E does: LOCK_BUSY having run nothing once the wait is up, else it waits for the holder and runs the command holding the lock", async () => {
+  // Given: the lock held by another caller, and a marker the first command would create
+  const o = setup({});
+  const marker = join(dirname(o.lock), "ran");
+  const kill = async (pid: number) => void process.kill(pid, "SIGKILL");
+  const other = holdAdmission(o.lock, "exclusive");
   if (!other) throw new Error("the lock was not free");
-  // When: one call gives up waiting, and another waits until the holder lets go
-  const busy = await windowsLocked(runner, lock, 60, ["am", "a"], 150);
-  const waiting = windowsLocked(runner, lock, 60, ["am", "b"], 60_000);
-  const before = [...ran];
+  // When: one call gives up after 150 ms; another waits, and a third 150 ms wait passes while it does
+  expect(await runBounded(o.lock, 5, ["touch", marker], kill, 150)).toBe(LOCK_BUSY);
+  let settled = false;
+  const waiting = runBounded(o.lock, 5, ["flock", "-n", o.lock, "true"], kill, 60_000).finally(() => {
+    settled = true;
+  });
+  expect(await runBounded(o.lock, 5, ["true"], kill, 150)).toBe(LOCK_BUSY);
+  const settledWhileHeld = settled;
   other();
-  // Then: LOCK_BUSY with nothing run, then the command through --bounded with its own whole limit, holding the lock
-  expect(busy).toEqual({ code: LOCK_BUSY, out: "", err: `${lock} still held by another KakaoTalk call after 0 s` });
-  expect(await waiting).toEqual({ code: 0, out: "ok", err: "" });
-  expect([before, ran, held(lock)]).toEqual([[], ["--bounded 60 am b limit=90000 held=true"], false]);
-  expect(boundedArgv(60, ["am", "b"])).toEqual([process.execPath, join(import.meta.dir, "..", "..", "setups", "discord-aoe", "kakao-watch.ts"), "--bounded", "60", "am", "b"]);
+  // Then: nothing ran while busy; the waiting call ran only after the holder let go, and its command found the lock held
+  // (flock -n exits 1), which is free again afterwards
+  expect([existsSync(marker), settledWhileHeld, await waiting, held(o.lock)]).toEqual([false, false, 1, false]);
 });
 
-test("on native Windows every call of a tick (chat list, message list, the one-session mark) runs bounded holding kakao.lock; on Linux the same tick runs under flock", async () => {
-  // Given: the same rooms, once as native Windows and once as Linux
-  const ticks = async (platform: string) => {
-    const base = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" }, marked: { "100": "5" } });
-    const o = { ...base, platform };
-    const calls: { how: string; what: string; held: boolean }[] = [];
-    const runner: Runner = async (raw) => {
-      // the command inside the lock prefix: --bounded <limit> on Windows, flock ... on Linux
-      const cmd = platform === "win32" ? raw.slice(4) : plain(raw).slice(2);
-      const what = cmd[0] === o.cli ? cmd.slice(2, 4).join(" ") : (cmd[2] ?? "");
-      calls.push({ how: raw[0] === "flock" ? "flock" : (raw[2] ?? ""), what, held: held(o.lock) });
-      if (what === "--mark-read") return { code: 0, out: JSON.stringify({ status: 0, watermark: cmd[4] }), err: "" };
-      if (what === "chat list") return { code: 0, out: "[]", err: "" };
-      return { code: 0, out: JSON.stringify([{ log_id: "6", author_id: 2, message: "new", sent_at: 0 }]), err: "" };
-    };
-    await kakaoTick(o, loadKakaoState(o), runner, () => 0, () => undefined);
-    return { calls, after: held(o.lock) };
-  };
-  // Then: on Windows the watcher itself holds the lock around each bounded call and lets it go; on Linux flock does
-  const win = await ticks("win32");
-  const linux = await ticks("linux");
-  expect(win.calls.map((c) => c.what)).toEqual(linux.calls.map((c) => c.what));
-  expect([...new Set(win.calls.map((c) => c.what))]).toEqual(["chat list", "message list", "--mark-read"]);
-  expect([win.calls.every((c) => c.how === "--bounded" && c.held), win.after]).toEqual([true, false]);
-  // (the fake runner never takes flock, so on Linux nothing holds the file while it runs)
-  expect([linux.calls.every((c) => c.how === "flock" && !c.held), linux.after]).toEqual([true, false]);
-});
-
-test("a bounded command past its limit has its process tree ended while it is still there and exits 124; one within it keeps its code", async () => {
-  // Given: a tree killer that records the pid it was given (taskkill /T on Windows; a plain kill stands in here)
+test("a bounded command past its limit has its process tree ended and exits 124, and is killed itself when the tree killer leaves it; one within its limit keeps its code; a bad call is refused", async () => {
+  // Given: a tree killer that records the pid it was given (taskkill /T on Windows; a kill stands in here), one that
+  // leaves the command running, and a command that runs 30 s
+  const { lock } = setup({});
   const killed: number[] = [];
   const kill = async (pid: number) => {
     killed.push(pid);
     process.kill(pid, "SIGKILL");
   };
-  // When / Then: a command that runs 30 s with a 1 s limit, and one that exits 3 at once
+  const long = [process.execPath, "-e", "setTimeout(() => {}, 30000)"];
   const started = Date.now();
-  expect(await runBounded(1, ["sleep", "30"], kill)).toBe(124);
-  expect([killed.length, Date.now() - started < 10_000]).toEqual([1, true]);
-  expect(await runBounded(5, ["sh", "-c", "exit 3"], kill)).toBe(3);
+  // When / Then
+  expect(await runBounded(lock, 1, long, kill)).toBe(124);
   expect(killed.length).toBe(1);
+  expect(await runBounded(lock, 1, long, async () => undefined, 60_000, 100)).toBe(124);
+  expect(Date.now() - started < 15_000).toBe(true);
+  expect(await runBounded(lock, 5, [process.execPath, "-e", "process.exit(3)"], kill)).toBe(3);
+  expect([await runBounded("", 5, ["x"], kill), await runBounded(lock, Number.NaN, ["x"], kill), await runBounded(lock, 5, [], kill)]).toEqual([2, 2, 2]);
+  expect([killed.length, held(lock)]).toEqual([1, false]);
+});
+
+test("on native Windows every call of a tick runs through --bounded with the call's lock, limit and timeout; on Linux the same calls run under flock", async () => {
+  // Given: the same rooms, once as native Windows and once as Linux
+  const ticks = async (platform: string) => {
+    const o = { ...setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" }, marked: { "100": "5" } }), platform };
+    const calls: { how: string; lock: string; what: string; timeoutMs: number | undefined }[] = [];
+    const runner: Runner = async (raw, opts) => {
+      // the command inside the lock prefix: --bounded <lock> <limit> on Windows, flock ... on Linux
+      const bounded = raw[2] === "--bounded";
+      const cmd = bounded ? raw.slice(5) : plain(raw).slice(2);
+      const what = cmd[0] === o.cli ? cmd.slice(2, 4).join(" ") : (cmd[2] ?? "");
+      calls.push({ how: bounded ? `--bounded ${raw[4]}` : (raw[0] ?? ""), lock: bounded ? (raw[3] ?? "") : (raw[5] ?? ""), what, timeoutMs: opts?.timeoutMs });
+      if (what === "--mark-read") return { code: 0, out: JSON.stringify({ status: 0, watermark: cmd[4] }), err: "" };
+      if (what === "chat list") return { code: 0, out: "[]", err: "" };
+      return { code: 0, out: JSON.stringify([{ log_id: "6", author_id: 2, message: "new", sent_at: 0 }]), err: "" };
+    };
+    await kakaoTick(o, loadKakaoState(o), runner, () => 0, () => undefined);
+    return { o, calls };
+  };
+  const win = await ticks("win32");
+  const linux = await ticks("linux");
+  // Then: the same calls with the same timeouts; Windows names the lock and each call's limit to --bounded
+  expect(win.calls.map((c) => [c.what, c.timeoutMs])).toEqual(linux.calls.map((c) => [c.what, c.timeoutMs]));
+  expect([...new Set(win.calls.map((c) => c.what))]).toEqual(["chat list", "message list", "--mark-read"]);
+  expect(win.calls.map((c) => c.how)).toEqual(win.calls.map((c) => `--bounded ${c.what === "chat list" ? 90 : 60}`));
+  expect(win.calls.every((c) => c.lock === win.o.lock) && linux.calls.every((c) => c.how === "flock" && c.lock === linux.o.lock)).toBe(true);
+  expect(boundedArgv("L", 60, ["am", "b"])).toEqual([process.execPath, join(import.meta.dir, "..", "..", "setups", "discord-aoe", "kakao-watch.ts"), "--bounded", "L", "60", "am", "b"]);
+});
+
+test("on native Windows a call --bounded answers LOCK_BUSY for stops the tick with the same KAKAO_LOCK_BUSY line as on Linux", async () => {
+  const o = { ...setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" }, marked: { "100": "5" } }), platform: "win32" };
+  const w = ticker(o, async () => ({ code: LOCK_BUSY, out: "", err: "" }));
+  await w.at(0);
+  expect(w.lines).toEqual([`KAKAO_LOCK_BUSY waited 120s for ${o.lock}: this tick stops`]);
 });
 
 test("the SDK is found beside the script an npm .cmd shim on native Windows starts; any other path is the script", () => {
