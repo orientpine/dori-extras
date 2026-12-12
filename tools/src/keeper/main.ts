@@ -1,4 +1,6 @@
-import { mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isShadow } from "../inbox/contract.ts";
 import { parseRef, record, refText, runtime } from "./runtime.ts";
@@ -87,6 +89,35 @@ function leadRef(home: string): Ref | undefined {
   return data["lead"] === undefined ? undefined : parseRef(data["lead"]);
 }
 
+/**
+ * The fork config's `leadPane` (its session watch and doriterm read it) follows the registered lead, so a lead the
+ * keeper or anyone else replaced is not left pointing at the old pane. Only that key changes; the real file (a symlink
+ * is followed, not replaced) is rewritten atomically, its temp copy never more permissive than the file's own mode.
+ */
+function followLead(env: Env, lead: Ref, print: (line: string) => void): void {
+  const setting = env["KEEPER_FORK_CONFIG"];
+  if (!setting) return;
+  const path = realpathSync(setting);
+  const text = readFileSync(path, "utf8");
+  const config = record(JSON.parse(text));
+  if (!config) throw new Error("invalid KEEPER_FORK_CONFIG");
+  const ref = refText(lead);
+  if (config["leadPane"] === ref) return;
+  const mode = statSync(path).mode & 0o7777;
+  const tmp = `${path}.keeper-${process.pid}-${Date.now()}.tmp`;
+  try {
+    // Created with the file's mode (the umask can only narrow it), then set to exactly that mode before the rename.
+    writeFileSync(tmp, JSON.stringify({ ...config, leadPane: ref }, null, 2) + (text.endsWith("\n") ? "\n" : ""),
+      { mode, flag: "wx" });
+    chmodSync(tmp, mode);
+    renameSync(tmp, path);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  print(`KEEPER_LEADPANE ${typeof config["leadPane"] === "string" ? config["leadPane"] : "-"} -> ${ref}`);
+}
+
 function leadLaunch(env: Env, home: string, cli: string) {
   const upstream = dirname(dirname(cli));
   const dori = env["DORI_CMD"] ?? `DORI_HOME=${shq(home)} bun ${shq(cli)}`;
@@ -119,8 +150,11 @@ export async function check({ env, run, now, print, dryRun, liveAgentsIn = procA
   const rt = runtime(run, env, home);
   const old = leadRef(home);
   const seen = old ? await rt.probe(old) : { alive: false };
-  if (seen.alive) {
-    if (!shadow) rmSync(mark, { force: true });
+  if (seen.alive && old) {
+    if (!shadow) {
+      rmSync(mark, { force: true });
+      followLead(env, old, print);
+    }
     print("KEEPER_OK");
     return;
   }
@@ -177,6 +211,7 @@ export async function check({ env, run, now, print, dryRun, liveAgentsIn = procA
   if (result.code !== 0) throw new Error(`upstream role lead ${ref} exited ${result.code}`);
   save(attempt);
   print(`KEEPER_STARTED ${ref}`);
+  followLead(env, started, print);
 }
 
 if (import.meta.main) {

@@ -1,5 +1,5 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { check } from "../src/keeper/main.ts";
@@ -141,6 +141,33 @@ test.each([
   );
   expect(JSON.parse(readFileSync(f.roles, "utf8"))).toEqual({ lead: ref, duty: "hc:t9" });
   expect(f.lines.at(-1)).toBe(`KEEPER_STARTED ${ref}`);
+});
+
+test("the fork config's leadPane follows the lead the keeper starts and a lead registered by hand", async () => {
+  const f = fixture("hc");
+  // The configured path is a symlink to a private file: the link stays, the file keeps its 0600 mode.
+  const forkDir = join(f.home, "fork");
+  mkdirSync(forkDir);
+  const fork = join(forkDir, "config.json");
+  const link = join(f.home, "config-link.json");
+  const forkText = (leadPane: string) => JSON.stringify({ stateDir: "~/.dori/state", leadPane, agentCommand: ["omo"] }, null, 2) + "\n";
+  writeFileSync(fork, forkText("hc:t1"));
+  chmodSync(fork, 0o600);
+  symlinkSync(fork, link);
+  f.env.KEEPER_FORK_CONFIG = link;
+  await f.check(0);
+  await f.check(2);
+  expect(f.lines.slice(-2)).toEqual(["KEEPER_STARTED hc:t2", "KEEPER_LEADPANE hc:t1 -> hc:t2"]);
+  expect(readFileSync(fork, "utf8")).toBe(forkText("hc:t2"));
+  expect(statSync(fork).mode & 0o777).toBe(0o600);
+  expect(lstatSync(link).isSymbolicLink()).toBe(true);
+  expect(readdirSync(forkDir)).toEqual(["config.json"]);
+  writeFileSync(f.roles, JSON.stringify({ lead: "hc:t7", duty: "hc:t9" }));
+  f.condition("agent");
+  await f.check(20);
+  await f.check(30);
+  expect(f.lines.slice(-3)).toEqual(["KEEPER_LEADPANE hc:t2 -> hc:t7", "KEEPER_OK", "KEEPER_OK"]);
+  expect(readFileSync(fork, "utf8")).toBe(forkText("hc:t7"));
 });
 
 test("an outage's starts are spaced by the persisted retry interval", async () => {

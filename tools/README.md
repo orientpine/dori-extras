@@ -273,6 +273,8 @@ The grace period starts at the first observed down check (`KEEPER_GRACE_MIN`, de
 The keeper persists this budget in `keeper.json` across checks. It prints `KEEPER_STARTED <ref>` after upstream
 `role lead <ref>` succeeds, and `KEEPER_GAVE_UP` once if the lead is still down when the budget runs out.
 An observed live lead clears the outage. The keeper opens only the lead, not the duty or loop sessions.
+With `KEEPER_FORK_CONFIG` set to the fork's `config.json`, every live check and every start sets its `leadPane`
+to the registered lead (only that key; atomic, mode kept) and prints `KEEPER_LEADPANE <old> -> <new>` when it moved.
 
 Use the same `DORI_AGENT_CMD`, `DORI_CMD`, and `DORI_PROMPTS_DIR` overrides as the original `dori up`, if any.
 Set `DORI_HERDR_SESSION` or `HC_SESSION` to select the same runtime instance when applicable. Set `KEEPER_CWD`
