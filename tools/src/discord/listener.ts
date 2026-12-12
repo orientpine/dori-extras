@@ -8,16 +8,50 @@ type ListenerOptions = Omit<Parameters<typeof runGateway>[0], "dispatch"> &
     readonly handoff: Handoff;
     readonly shadow: boolean;
     readonly cards?: typeof handleInteraction;
+    /** First wait before a history scan retries a failed handoff; doubles per incomplete scan up to 5 minutes. */
+    readonly retryMs?: number;
   };
 
+const RETRY_MAX_MS = 300_000;
+
 export async function listen(options: ListenerOptions): Promise<void> {
-  const { intake, config, handoff, shadow, warn, cards = handleInteraction } = options;
+  const { intake, config, handoff, shadow, warn, cards = handleInteraction, retryMs = 30_000 } = options;
   let scan = Promise.resolve();
   const outstanding = new Set<Promise<void>>();
   const track = (work: Promise<unknown>, onError: string): Promise<void> => {
     const task = work.then(() => {}, () => warn(onError)).finally(() => outstanding.delete(task));
     outstanding.add(task);
     return task;
+  };
+  // A failed handoff leaves the message unseen and its cursor behind, so a history scan delivers it (and puts the
+  // eyes on it) once the lead is reachable again; without this only the next gateway reconnect would.
+  let stopped = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let delay = retryMs;
+  const rescan = (): void => {
+    if (stopped || options.signal.aborted || retry !== undefined) return;
+    retry = setTimeout(() => {
+      retry = undefined;
+      runScan("Discord retry scan failed");
+    }, delay);
+  };
+  const backoff = (): void => {
+    delay = Math.min(delay * 2, Math.max(retryMs, RETRY_MAX_MS));
+    rescan();
+  };
+  const runScan = (onError: string): void => {
+    scan = track(scan.then(() => {
+      // This scan covers what a pending retry would; a handoff failing from here on schedules a fresh one.
+      clearTimeout(retry);
+      retry = undefined;
+      return backfill(options);
+    }).then(complete => {
+      if (complete) delay = retryMs;
+      else backoff();
+    }, (error: unknown) => {
+      backoff();
+      throw error;
+    }), onError);
   };
   try {
     await runGateway({
@@ -26,7 +60,7 @@ export async function listen(options: ListenerOptions): Promise<void> {
         switch (event.t) {
           case "READY":
             intake.ready(event.d.user.id);
-            scan = track(scan.then(() => backfill(options)), "Discord backfill failed");
+            runScan("Discord backfill failed");
             if (!shadow) track(intake.reconcilePairEyes(), "Discord pair eyes cleanup failed");
             break;
           case "GUILD_CREATE":
@@ -39,7 +73,10 @@ export async function listen(options: ListenerOptions): Promise<void> {
             intake.remember(event.d);
             break;
           case "MESSAGE_CREATE":
-            track(intake.receive(event.d, "gateway"), "Discord message intake failed; history cursor not advanced");
+            track(intake.receive(event.d, "gateway").catch((error: unknown) => {
+              rescan();
+              throw error;
+            }), "Discord message intake failed; history cursor not advanced, a history scan retries it");
             break;
           case "INTERACTION_CREATE":
             track(Promise.resolve().then(() => cards(event.d, {
@@ -52,6 +89,8 @@ export async function listen(options: ListenerOptions): Promise<void> {
       },
     });
   } finally {
+    stopped = true;
+    clearTimeout(retry);
     await Promise.all(outstanding);
   }
 }

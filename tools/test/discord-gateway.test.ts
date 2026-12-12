@@ -232,9 +232,141 @@ test("Gateway delivers voice only from the owner webhook in an allowed channel a
     `[OWNER discord ch=40 msg=100 via=voice reply=99] recording transcript\n(files: ${join(dir.path, "files", "100", "0-voice.m4a")})`,
   ]);
   expect(requests.filter(request => request === "GET /voice.m4a" || request.startsWith("PUT "))).toEqual([
-    "GET /voice.m4a", `PUT /channels/40/messages/100/reactions/${encodeURIComponent("👀")}/@me`,
+    `PUT /channels/40/messages/100/reactions/${encodeURIComponent("👀")}/@me`, "GET /voice.m4a",
   ]);
   expect(warnings).toEqual([]);
+});
+
+test("Gateway puts the eyes on an owner message at once and retries its failed handoff through a history scan", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-gateway-retry-"));
+  using state = new DiscordState(dir.path, false);
+  const config: IntakeConfig = { guild: "9", channel: "10", owner: "1", downloads: false, autoUnEye: true, stateDir: dir.path };
+  const stop = new AbortController();
+  const owner = { id: "50", channel_id: "10", author: { id: "1" }, content: "owner message", timestamp: "2026-01-01T00:00:00.000Z" };
+  const eyes = `PUT /channels/10/messages/50/reactions/${encodeURIComponent("👀")}/@me`;
+  const delivered = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  const warnings: string[] = [];
+  const handed: string[] = [];
+  const order: string[] = [];
+  let failed = false;
+  let scans = 0;
+  const fake = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const request = `${init?.method} ${url.pathname.replace("/api/v10", "")}`;
+    requests.push(request);
+    if (request === eyes) {
+      order.push("eyes");
+      return new Response(null, { status: 204 });
+    }
+    switch (request) {
+      case "GET /guilds/9/threads/active": return Response.json({ threads: [] });
+      case "POST /users/@me/channels": return Response.json({ id: "12", type: 1 });
+      case "GET /channels/12/messages": return Response.json([]);
+      // The READY scan sees nothing new; only a later scan can recover the message whose handoff failed.
+      case "GET /channels/10/messages": return Response.json(scans++ > 0 ? [owner] : []);
+      default: throw new Error(`unexpected HTTP request ${request}`);
+    }
+  };
+  const deps = {
+    config, state, rest: new DiscordRest({ token: "fake-only", shadow: false }, Object.assign(fake, { preconnect: fetch.preconnect })),
+    handoff: async (text: string) => {
+      if (!failed) {
+        failed = true;
+        order.push("handoff failed");
+        throw new Error("send lead exited 1: pane hc:t1 is gone");
+      }
+      order.push("handoff");
+      handed.push(text);
+      delivered.resolve();
+      return "QUEUED";
+    },
+    warn: (event: string) => { warnings.push(event); },
+  };
+  let gateway: FakeGateway | undefined;
+  const listener = listen({
+    ...deps, intake: new DiscordIntake(deps), token: "fake-only", shadow: false, signal: stop.signal, retryMs: 0,
+    open: () => gateway = new FakeGateway(() => {
+      gateway?.packet({ op: 0, t: "READY", s: 1, d: { user: { id: "2" } } });
+      gateway?.packet({ op: 0, t: "MESSAGE_CREATE", s: 2, d: { ...owner, guild_id: "9" } });
+    }),
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([delivered.promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("not delivered by the retry scan")), 2_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+    stop.abort();
+    await listener;
+  }
+  expect(handed).toEqual(["[OWNER discord ch=10 msg=50] owner message"]);
+  // The eyes came before the failed handoff and were put again (idempotently) by the retry.
+  expect(order).toEqual(["eyes", "handoff failed", "eyes", "handoff"]);
+  expect(state.hasSeen("50")).toBe(true);
+  expect(warnings).toEqual(["Discord message intake failed; history cursor not advanced, a history scan retries it"]);
+});
+
+test("A history scan that throws is retried too, so the owner's message still gets through", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-gateway-rescan-"));
+  using state = new DiscordState(dir.path, false);
+  const laneFile = join(dir.path, "lanes.json");
+  writeFileSync(laneFile, "not json");
+  const config: IntakeConfig = { guild: "9", channel: "10", owner: "1", downloads: false, autoUnEye: true, stateDir: dir.path, laneFile };
+  const stop = new AbortController();
+  const owner = { id: "50", channel_id: "10", author: { id: "1" }, content: "owner message", timestamp: "2026-01-01T00:00:00.000Z" };
+  const eyes = `PUT /channels/10/messages/50/reactions/${encodeURIComponent("👀")}/@me`;
+  const delivered = Promise.withResolvers<void>();
+  const warnings: string[] = [];
+  const handed: string[] = [];
+  const order: string[] = [];
+  const fake = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = `${init?.method} ${new URL(String(input)).pathname.replace("/api/v10", "")}`;
+    if (request === eyes) {
+      order.push("eyes");
+      return new Response(null, { status: 204 });
+    }
+    switch (request) {
+      case "GET /guilds/9/threads/active": return Response.json({ threads: [] });
+      case "POST /users/@me/channels": return Response.json({ id: "12", type: 1 });
+      case "GET /channels/12/messages": return Response.json([]);
+      case "GET /channels/10/messages": return Response.json([owner]);
+      default: throw new Error(`unexpected HTTP request ${request}`);
+    }
+  };
+  const deps = {
+    config, state, rest: new DiscordRest({ token: "fake-only", shadow: false }, Object.assign(fake, { preconnect: fetch.preconnect })),
+    handoff: async (text: string) => {
+      order.push("handoff");
+      handed.push(text);
+      delivered.resolve();
+      return "QUEUED";
+    },
+    warn: (event: string) => {
+      warnings.push(event);
+      // The operator repairs the lane map after the first failed scan.
+      if (event === "Discord backfill failed") writeFileSync(laneFile, "{}");
+    },
+  };
+  let gateway: FakeGateway | undefined;
+  const listener = listen({
+    ...deps, intake: new DiscordIntake(deps), token: "fake-only", shadow: false, signal: stop.signal, retryMs: 0,
+    open: () => gateway = new FakeGateway(() => gateway?.packet({ op: 0, t: "READY", s: 1, d: { user: { id: "2" } } })),
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([delivered.promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("not delivered by the retry scan")), 2_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+    stop.abort();
+    await listener;
+  }
+  expect(handed).toEqual(["[OWNER discord ch=10 msg=50] owner message"]);
+  expect(order).toEqual(["eyes", "handoff"]);
+  expect(warnings).toEqual(["Discord backfill failed"]);
 });
 
 test("Gateway READY baselines new pair/watch/webhook channels and recovers only newer rows across restart, without writes", async () => {

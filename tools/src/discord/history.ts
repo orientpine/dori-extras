@@ -13,8 +13,10 @@ type HistoryDeps = {
   readonly warn: (event: string) => void;
 };
 
-export async function backfill(deps: HistoryDeps): Promise<void> {
+/** Scans every known channel from its cursor; false when a channel's scan failed (cursor kept) or the scan stopped. */
+export async function backfill(deps: HistoryDeps): Promise<boolean> {
   const { config, rest, state, intake, warn } = deps;
+  let complete = true;
   const lanes = readLaneThreads(config.laneFile);
   const cursors = new Map(state.channels().map(row => [row.channel, row.cursor]));
   cursors.set(config.channel, cursors.get(config.channel) ?? null);
@@ -44,7 +46,7 @@ export async function backfill(deps: HistoryDeps): Promise<void> {
   for (const id of additionalChannels) if (!cursors.has(id)) cursors.set(id, null);
 
   for (const [id, saved] of cursors) {
-    if (rest.aborted) return;
+    if (rest.aborted) return false;
     try {
       const info = id === config.channel ? undefined : await intake.channel(id);
       if (info && info.type !== 1 && info.guild_id !== config.guild) continue;
@@ -64,11 +66,13 @@ export async function backfill(deps: HistoryDeps): Promise<void> {
       }
       state.checkpoint(id, messages.at(-1)?.id ?? after);
     } catch (error) {
-      if (rest.aborted) return;
+      if (rest.aborted) return false;
       if (error instanceof DiscordHttpError && [403, 404].includes(error.status)) continue;
       warn(`history scan failed for channel ${id}; cursor retained`);
+      complete = false;
     }
   }
+  return complete;
 }
 
 async function historySince(rest: DiscordRest, channel: string, after: string): Promise<DiscordMessage[]> {

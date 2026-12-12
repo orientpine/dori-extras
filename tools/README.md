@@ -159,7 +159,11 @@ a thread without one is checked again on the owner's next post there, and a look
 owner post in the configured guild that is not handed over gets one warning line with its message and channel IDs. Unknown archived threads and unknown external
 mention channels are not enumerated on reconnect. Own-channel threads have normal history;
 other lane threads start at their opening time. Seen IDs are saved after successful handoff:
-a crash between the handoff and saving the ID can redeliver that message.
+a crash between the handoff and saving the ID can redeliver that message. A message that will be handed
+over gets its 👀 at once, before media, transcription and the handoff. If the handoff fails (the lead pane
+is gone or restarting) the message keeps its 👀 but is not seen; the same recovery scan runs 30 seconds
+later, and again with a doubling wait (up to 5 minutes) while a scan is incomplete or fails, so the
+message reaches the lead without waiting for a gateway reconnect.
 
 Run `DORI_TOOLS_SHADOW=/path/to/output.jsonl bun src/discord/main.ts replay fixture.jsonl` to
 feed one REST message object per line through the same intake without opening a Gateway.

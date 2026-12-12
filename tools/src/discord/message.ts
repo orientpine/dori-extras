@@ -254,6 +254,9 @@ export class DiscordIntake {
 
     // Discover this channel before attempting delivery so reconnect can recover a failed handoff.
     state.watch(channelId);
+    // The eyes say "received" at once, as the fork listener did: before media, transcription and the handoff, which
+    // can wait (a slow transcript, a lead that is restarting). A failed handoff keeps them; the retry scan delivers it.
+    if (routed !== "pair-bot" && routed !== "watch") await this.react(channelId, message.id, "PUT");
     // Fork rows already carry attachment URLs; only fetch scoped media if we can transcribe it.
     const media = !routed || (config.transcribe && message.attachments?.some(isAudio))
       ? await readMedia(message, this.deps) : { paths: [] };
@@ -277,7 +280,6 @@ export class DiscordIntake {
       ]);
     }
     state.markSeen(message.id);
-    if (routed !== "pair-bot" && routed !== "watch") await this.react(channelId, message.id, "PUT");
     if (routed === "pair-bot" || called === false) await this.reconcilePairEyes();
   }
 
