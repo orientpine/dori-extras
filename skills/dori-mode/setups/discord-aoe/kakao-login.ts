@@ -50,10 +50,11 @@ if (import.meta.main) {
   // Native Windows: the watcher's lock, held until the login is done; a holder that keeps it LOCK_WAIT_S ends the login
   // with LOCK_BUSY having run nothing, rather than a wait nobody sees the end of.
   // (taken inside the try, so the password file goes even when taking the lock throws)
+  const windows = process.platform === "win32";
   let release: (() => void) | undefined;
   try {
-    if (process.platform === "win32") release = await takeKakaoLock(options.lock, Date.now() + LOCK_WAIT_S * 1000);
-    if (process.platform === "win32" && !release) {
+    if (windows) release = await takeKakaoLock(options.lock, Date.now() + LOCK_WAIT_S * 1000);
+    if (windows && !release) {
       console.error(`KAKAO_LOGIN_LOCK_BUSY ${options.lock} still held by another KakaoTalk call after ${LOCK_WAIT_S} s`);
       process.exitCode = LOCK_BUSY;
     } else {

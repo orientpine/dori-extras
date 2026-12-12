@@ -149,9 +149,11 @@ const taskkillTree = async (pid: number): Promise<void> => {
 // so the command's whole tree holds it too and a watcher that dies (a restart of dori serve) does not free it under a
 // running call. Then the command with this process's output: its exit code, or 124 once it ran past the limit, after
 // its process tree was ended (killTree) while the command was still there to find its children by; a tree killer that
-// leaves the command running past graceMs is followed by a kill of the command itself.
+// fails, hangs or leaves the command running past graceMs is followed by a kill of the command itself (best effort: a
+// grandchild it leaves keeps the inherited lock, and the watcher's KAKAO_LOCK_STUCK names it). A command that cannot
+// start is 127, as sh answers. The limit holds while this wrapper lives: a wrapper killed alone leaves its tree unbounded.
 export const runBounded = async (lock: string, limitS: number, argv: readonly string[], killTree: (pid: number) => Promise<void> = taskkillTree, waitMs = LOCK_WAIT_S * 1000, graceMs = 5000): Promise<number> => {
-  if (!lock || !(limitS > 0) || argv.length === 0) {
+  if (!lock || !Number.isFinite(limitS) || limitS <= 0 || limitS > 86_400 || argv.length === 0) {
     console.error("KAKAO_BOUNDED_USAGE kakao-watch.ts --bounded <lock> <limit s> <command...>");
     return 2;
   }
@@ -161,7 +163,13 @@ export const runBounded = async (lock: string, limitS: number, argv: readonly st
     return LOCK_BUSY;
   }
   try {
-    const p = Bun.spawn([...argv], { stdio: ["inherit", "inherit", "inherit"] });
+    let p: Bun.Subprocess;
+    try {
+      p = Bun.spawn([...argv], { stdio: ["inherit", "inherit", "inherit"] });
+    } catch (e) {
+      console.error(`KAKAO_BOUNDED_START_FAIL ${e instanceof Error ? e.message : String(e)}`);
+      return 127;
+    }
     let timer: Timer | undefined;
     const pastLimit = new Promise<"past">((done) => {
       timer = setTimeout(() => done("past"), limitS * 1000);
@@ -169,8 +177,8 @@ export const runBounded = async (lock: string, limitS: number, argv: readonly st
     const first = await Promise.race([p.exited, pastLimit]);
     clearTimeout(timer);
     if (first !== "past") return first;
-    await killTree(p.pid);
-    const gone = await Promise.race([p.exited.then(() => true), Bun.sleep(graceMs).then(() => false)]);
+    const ended = killTree(p.pid).catch((e: unknown) => console.error(`KAKAO_BOUNDED_KILL_FAIL ${e instanceof Error ? e.message : String(e)}`));
+    const gone = await Promise.race([ended.then(() => p.exited).then(() => true), Bun.sleep(graceMs).then(() => false)]);
     if (!gone) p.kill("SIGKILL");
     return 124;
   } finally {
