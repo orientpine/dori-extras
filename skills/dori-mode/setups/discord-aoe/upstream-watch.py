@@ -10,16 +10,16 @@ Each new item gets one rule-based class:
   1 already here    our code cites it (a dori-superagent pull/issue/commit link), the PR closes an issue
                     we cite, or the commit is already in our history
   2 not ours        an open issue or proposed PR about upstream's herdr harness; in main, neither skills/ nor the
-                    root harness changed (docs, README), whatever the title says (the fork runs on herdr too); a change
-                    to telemetry files only (the owner's Q19: telemetry is not brought in); an issue closed without code; a PR closed
-                    without a merge
+                    root harness changed (docs, README), whatever the title says (the extras run on herdr too); a change
+                    only to the root harness (the core, src/ prompts/ test/ package.json) with nothing to check: update.follow
+                    runs it as it is; an issue closed without code; a PR closed without a merge
   3 integration ask an open issue, an open PR or a PR merged into another branch: not in upstream main; the lead
                     reviews it and, when it looks needed, asks the owner (dori ask); nothing is ported before he picks
   4 port            a PR merged into main or a main commit that changes skills/; notes for the lane name what to read
                     with care (data sent outside, autonomy, a new dependency, owner-felt behavior, content not read).
-                    One that changes only the root harness (src/ prompts/ test/ package.json) is a same-defect review
-                    (owner Q19): the lane fixes the same defect in our skills/dori-mode code and never brings root
-                    files in. A main item the old watcher put aside (class 2 by a herdr title or without a skills/
+                    One that changes only the root harness comes when there is something to check: one of those notes, a
+                    command added to the core CLI the extras do not hand over yet (CORE_COMMANDS), or telemetry (still
+                    off with DORI_TELEMETRY=0 and DO_NOT_TRACK=1, owner Q19); nothing is ported, the core follows it. A main item the old watcher put aside (class 2 by a herdr title or without a skills/
                     change, or class 3) is classified once more and comes once if it is class 4 now.
 Classes 3 and 4 append one kind "upstream-change" line each to the lead inbox. Classes 1 and 2 are kept
 and sent as one kind "upstream-weekly" line at most once a week. An item is recorded as seen only after
@@ -84,19 +84,24 @@ CLASS_NAME = {"1": "① 이미 있음", "2": "② 상관없음", "3": "③ 통�
 ACTION = {
     "3": "할 일: 원본 main에 없음. 리드가 검토해서 적용이 필요해 보이면 형에게 통합 요청 카드(dori ask), 형이 고르기 전엔 이식 안 함, 필요 없어 보이면 넘김",
     "4": "할 일: 이식 레인(원본 main 커밋을 git show로 읽고 들임, 출처 링크 주석), 형 승인 없이",
-    "root": "할 일: 원본 루트 하네스 변경. 우리 skills/dori-mode의 같은 자리(대조표 ~/.soodori/qa/upstream-root-harness/review.md 2절)에 "
-            "같은 결함이 있으면 우리 코드로 고친다(형 카드 없음). 같은 결함이 없으면 근거를 남기고 넘긴다. 루트 하네스 파일은 들이지 않는다. "
-            "원격 측정은 들이지 않는다(형 Q19)",
+    "root": "할 일: 원본 루트 하네스(core) 변경. core는 update.follow가 그대로 따라오니 이식은 없고, 살필 것만 확인한다: "
+            "바깥 전송·자율 범위·새 의존성은 우리 쓰임에 맞는지, 새 core 명령은 extras CORE_COMMANDS에 넣을지(안 넣으면 extras dori가 "
+            "모른다), 원격 측정은 DORI_TELEMETRY=0·DO_NOT_TRACK=1로 여전히 꺼지는지(형 Q19)",
     # the files were not all read, so a root-only change cannot be told from a port: the lead looks, with both limits
-    "unread": "할 일: 리드가 파일을 손으로 본다. skills/ 변경은 이식 레인(형 승인 없이), 루트 하네스만 바뀌었으면 우리 같은 자리 결함만 "
-              "검토한다. 루트 하네스 파일은 들이지 않는다. 원격 측정은 들이지 않는다(형 Q19)",
+    "unread": "할 일: 리드가 파일을 손으로 본다. skills/ 변경은 이식 레인(형 승인 없이), 루트 하네스(core)만 바뀌었으면 core가 그대로 "
+              "따라오니 살필 것(바깥 전송·자율·의존성·새 core 명령·원격 측정이 꺼지는지, 형 Q19)만 본다",
 }
 UNREAD_WHY = "다 못 읽음"
-# upstream's root harness (its own package beside skills/dori-mode): reviewed for the same defect in our code, never brought in
+# upstream's root harness (its own package beside skills/dori-mode): the core, which update.follow runs as it is (since
+# 2026-12-13, E4 of the fork's retirement); a change to it is told only when there is something to check
 ROOT_HARNESS = re.compile(r"^(?:src|prompts|test)/|^package\.json$")
 TELEMETRY = re.compile(r"^(?:src/telemetry\.ts|test/telemetry[^/]*)$")
 ROOT_WHY = "루트 하네스"
 OLD_ROOT_WHY = ("skills/ 밖만 바뀜(루트 하네스·문서)", "herdr 하네스")
+FOLLOWED_WHY = "core가 그대로 따라옴"
+CORE_CLI = "src/cli.ts"
+COMMAND_LINE = re.compile(r'^\s*"([a-z][a-z-]*)",?\s*$')
+CORE_COMMANDS_TS = Path("skills/dori-mode/scripts/src/core-cli.ts")
 
 
 class GhError(Exception):
@@ -308,6 +313,14 @@ def new_deps(diff: str) -> str | None:
     return None
 
 
+def core_commands_added(added: dict[str, list[str]]) -> list[str]:
+    # names added to the core CLI's command list that the extras do not hand to it yet (their own dori would not know them)
+    path = SRC / CORE_COMMANDS_TS
+    known = set(re.findall(r'"([a-z][a-z-]*)"', path.read_text(encoding="utf-8"))) if path.is_file() else set()
+    names = [m.group(1) for line in added.get(CORE_CLI, []) if (m := COMMAND_LINE.match(line))]
+    return sorted(set(names) - known)
+
+
 def classify_change(title: str, paths: list[str], diff: str, blind: list[str] | None = None) -> tuple[str, str]:
     # in main the files decide, not a herdr title: the fork runs on herdr as upstream does (the herdr move is done)
     added = added_by_file(diff)
@@ -327,17 +340,17 @@ def classify_change(title: str, paths: list[str], diff: str, blind: list[str] | 
     root = [p for p in paths if ROOT_HARNESS.search(p)]
     if not ours and not root:
         return "2", "skills/ 밖만 바뀜(문서)"
-    # telemetry by its files only: a title cannot tell its wiring from a harness fix beside it, so a change with any other
-    # root file is reviewed, with the telemetry part named as not brought in
-    telemetry = any(TELEMETRY.match(p) for p in root)
-    if not ours and telemetry and all(TELEMETRY.match(p) for p in root):
-        return "2", "원격 측정은 안 들임(형 Q19)"
-    if telemetry:
-        why.insert(0, "원격 측정(src/telemetry.ts)도 바뀜, 그 부분은 안 들임(형 Q19)")
+    # the core runs upstream's telemetry code as it is: what keeps it off (DORI_TELEMETRY=0, DO_NOT_TRACK=1) is checked
+    if any(TELEMETRY.match(p) for p in root):
+        why.insert(0, "원격 측정(src/telemetry.ts)이 바뀜, DORI_TELEMETRY=0·DO_NOT_TRACK=1로 여전히 꺼지는지 봄(형 Q19)")
+    if added_commands := core_commands_added(added):
+        why.insert(0, f"새 core 명령({', '.join(added_commands)}), extras CORE_COMMANDS에 넣을지 봄")
+    if not ours and not why:
+        return "2", f"{FOLLOWED_WHY}({ROOT_WHY} {len(root)}파일)"
     if not ours:
-        return "4", "; ".join([f"{ROOT_WHY} {len(root)}파일만 바뀜(skills/ 없음)"] + [f"살필 것: {w}" for w in why])
+        return "4", "; ".join([f"{ROOT_WHY} {len(root)}파일만 바뀜({FOLLOWED_WHY})"] + [f"살필 것: {w}" for w in why])
     # in upstream main: ported without the owner's approval; what needs care goes to the lane as a note
-    also = [f"{ROOT_WHY} {len(root)}파일도 바뀜(그 파일은 안 들이고 같은 자리 결함만 봄)"] if root else []
+    also = [f"{ROOT_WHY} {len(root)}파일도 바뀜({FOLLOWED_WHY})"] if root else []
     return "4", "; ".join([f"skills/ {len(ours)}파일 바뀜"] + also + [f"살필 것: {w}" for w in why])
 
 
