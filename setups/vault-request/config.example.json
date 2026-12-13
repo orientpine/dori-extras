@@ -1,0 +1,23 @@
+{
+  "redact_from": ["/var/lib/dori-vault/vault-portal/discord.env"],
+  "card_checker": ["/usr/local/libexec/dori-vault/check-card-discord"],
+  "discord_card": {
+    "owner_id": "111111111111111111",
+    "card_bot_id": "222222222222222222",
+    "allowed_channel_ids": ["333333333333333333"],
+    "token_env": "/var/lib/dori-vault/vault-portal/discord.env",
+    "replay_ledger": "/var/lib/dori-vault/vault-portal/discord-replay.log"
+  },
+  "requests": {
+    "portal.fetch": {
+      "kind": "read",
+      "argv": ["/usr/local/libexec/dori-vault/portal-fetch", "{0}"],
+      "args": [{"pattern": "https://portal\\.example\\.invalid/[a-zA-Z0-9/_-]*", "max_length": 256}]
+    },
+    "portal.publish": {
+      "kind": "write-outside",
+      "argv": ["/usr/local/libexec/dori-vault/portal-publish", "{0}"],
+      "args": [{"pattern": "[a-z0-9_-]+", "max_length": 64}]
+    }
+  }
+}

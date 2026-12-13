@@ -1,0 +1,12 @@
+{
+  "root.run": {
+    "kind": "read",
+    "timeout": 1900,
+    "args": [
+      {"pattern": "/home/oriclaw/\\.dori(-up)?/qa/[A-Za-z0-9._/-]{1,190}", "max_length": 210},
+      {"pattern": "[0-9a-f]{64}", "max_length": 64},
+      {"pattern": "[1-9][0-9]{16,19}", "max_length": 20}
+    ],
+    "argv": ["/usr/bin/sudo", "-n", "--", "/usr/local/libexec/dori-vault/root-run-exec", "{0}", "{1}", "{2}"]
+  }
+}
