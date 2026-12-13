@@ -1,0 +1,15 @@
+{
+  "market.fetch": {
+    "kind": "read",
+    "args": [
+      {"pattern": "ecos|krx", "max_length": 4},
+      {"pattern": "[A-Za-z0-9_/]{1,64}", "max_length": 64}
+    ],
+    "argv": ["/usr/local/libexec/dori-vault/market-fetch", "{0}", "{1}"]
+  },
+  "vpn.moodori.reconnect": {
+    "kind": "read",
+    "args": [{"pattern": "status", "max_length": 6}],
+    "argv": ["/usr/local/libexec/dori-vault/vpn-readiness", "{0}"]
+  }
+}

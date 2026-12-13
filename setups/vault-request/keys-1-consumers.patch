@@ -1,0 +1,104 @@
+Index: b/.claude/plugins/investments-portfolio/skills/dc-pension-rules/scripts/drift_watch.py
+============================================================
+580,581c
+                        data = market_vault.fetch("krx", f"{endpoint}/{when:%Y%m%d}")
+                    except market_vault.Unavailable as exc:
+.
+564,566d
+550d
+535,545d
+27a
+import market_vault
+.
+20,21d
+18d
+16d
+Index: b/.claude/plugins/investments-portfolio/skills/dc-pension-rules/scripts/valuation.py
+============================================================
+887c
+            result, code = fetch(args.store, as_of)
+.
+865,866d
+506c
+                url = f"{endpoint}/{day:%Y%m%d}"
+.
+482,485d
+480c
+    krx_get = krx_caller()
+.
+471,472c
+            payload = market_vault.fetch("ecos", spec)
+            merge(store, s.id, parse_ecos(payload, cycle), f"vault://market.fetch/ecos/{spec}", now)
+        except (market_vault.Unavailable, Missing) as exc:
+.
+469c
+        spec = f"{table}/{cycle}/{item}/{end}"
+.
+464,467c
+        table, cycle, item, _ = s.spec
+.
+447,454c
+    secrets = ()
+.
+444c
+def fetch(store_path: Path, as_of: date) -> tuple[dict, int]:
+.
+394,397c
+                return krx_block(market_vault.fetch("krx", url))
+            except market_vault.Unavailable as exc:
+                transient = exc.status == 429 or (exc.status is not None and exc.status >= 500)
+                if not transient or attempt >= KRX_RETRIES:
+                    raise Missing(str(exc), status=exc.status, transient=transient) from None
+.
+381c
+def krx_caller() -> Callable[[str], list[dict]]:
+.
+42d
+37a
+import market_vault
+.
+21d
+Index: b/bin/sema-alert.sh
+============================================================
+29,30c
+REPO=/home/oriclaw/Documents/geumdori-pension
+.
+Index: b/bin/sema-valuation.sh
+============================================================
+25,26c
+REPO=/home/oriclaw/Documents/geumdori-pension
+.
+--- a/briefs/weekly-econ-template.md
++++ b/briefs/weekly-econ-template.md
+@@ -37 +37 @@
+-- KRX Open API는 /home/oriclaw/Documents/geumdori-pension/.runtime-secrets/krx가 있을 때만 쓰고, 키 값은 출력·기록하지 않는다. 없으면 독립 출처 2곳으로 간다.
++- KRX 지수는 `sudo -n -u dori-vault /usr/local/bin/vault-request market.fetch krx idx/kospi_dd_trd/YYYYMMDD`로만 받는다(해당 거래일 8자리). 요청할 수 없는 자료는 독립 출처 2곳으로 확인한다. 키 파일을 찾지 않는다.
+--- /dev/null
++++ b/.claude/plugins/investments-portfolio/skills/dc-pension-rules/scripts/market_vault.py
+@@ -0,0 +1,26 @@
++"""고정된 금고 요청만 실행한다. 오류 원문이나 인증 정보를 전달하지 않는다."""
++import json
++import re
++import subprocess
++
++
++class Unavailable(Exception):
++    def __init__(self, status=None):
++        super().__init__(f"market.fetch HTTP {status}" if status else "market.fetch unavailable")
++        self.status = status
++
++
++def fetch(service, request):
++    try:
++        proc = subprocess.run(
++            ["/usr/bin/sudo", "-n", "-u", "dori-vault", "/usr/local/bin/vault-request",
++             "market.fetch", service, request],
++            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
++            timeout=35, check=False,
++        )
++        if proc.returncode:
++            status = re.fullmatch(rb"http ([1-5][0-9]{2})\n", proc.stdout)
++            raise Unavailable(int(status[1]) if status else None)
++        return json.loads(proc.stdout)
++    except (OSError, ValueError, subprocess.TimeoutExpired):
++        raise Unavailable() from None

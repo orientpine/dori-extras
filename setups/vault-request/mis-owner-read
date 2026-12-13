@@ -1,0 +1,62 @@
+#!/usr/bin/python3 -I
+"""Validate a private, named read against the owner's current Discord message."""
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import runpy
+import signal
+import sys
+from pathlib import Path
+
+
+def matches(message, owner, channel, mid, expected, now):
+    if not isinstance(message, dict):
+        return False
+    author = message.get("author", {})
+    if (message.get("channel_id") != channel or message.get("id") != mid
+            or author.get("id") != owner or author.get("bot", False) is not False
+            or message.get("webhook_id") is not None or message.get("edited_timestamp", True) is not None
+            or message.get("content") != expected):
+        return False
+    age = now - dt.datetime.fromisoformat(message["timestamp"])
+    return dt.timedelta() <= age <= dt.timedelta(minutes=15)
+
+
+def main(words):
+    if len(words) != 3 or not re.fullmatch(r"[a-f0-9]{64}", words[2]) or not re.fullmatch(r"[a-f0-9]{32}", words[0]) or not re.fullmatch(
+            r"[1-9][0-9]{16,19}/[1-9][0-9]{16,19}", words[1]):
+        return False
+    channel, mid = words[1].split("/")
+    api = runpy.run_path("/usr/local/libexec/dori-vault/check-card-discord")
+    policy = api["Policy"].load("dori-vault")
+    if channel not in policy.channel_ids:
+        return False
+    with os.fdopen(api["open_file"](Path("/etc/dori-vault/mis-status.json"), 0, 0o022), "rb") as f:
+        data = api["read_bounded"](f, 65536)
+    if hashlib.sha256(data).hexdigest() != words[2]:
+        return False
+    site = json.loads(data)
+    query = site["queries"][words[0]]
+    if not query["owner_text"] or sum(q["owner_text"] == query["owner_text"] for q in site["queries"].values()) != 1:
+        return False
+    discord = api["Discord"](api["read_token"](policy.token_env))
+    if discord.get(f"/channels/{channel}").get("guild_id") != site["guild"]:
+        return False
+    if not matches(discord.get(f"/channels/{channel}/messages/{mid}"), policy.owner_id, channel, mid,
+                   query["owner_text"], dt.datetime.now(dt.timezone.utc)):
+        return False
+    # Shared account ledger: validate, lock, reject duplicate ID, append and
+    # fsync before granting. Never store the message text or document ID.
+    api["consume"](policy.replay_ledger, mid, f"portal.mis.status {words[0]} {words[2]}")
+    return True
+
+
+if __name__ == "__main__":
+    signal.alarm(7)
+    try:
+        ok = os.geteuid() == 994 and main(sys.argv[1:])
+    except Exception:
+        ok = False  # No message text, HTTP error body or secrets on either stream.
+    sys.exit(0 if ok else 2)

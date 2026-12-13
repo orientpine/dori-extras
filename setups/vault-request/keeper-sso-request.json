@@ -1,0 +1,4 @@
+{
+  "keeper.sso": {"kind": "read", "args": [], "timeout": 130,
+    "argv": ["/opt/dori-vault-keeper/bin/bun", "/opt/dori-vault-keeper/src/skills/dori-mode/setups/moodori-vpn-keep/keeper-sso.ts"]}
+}
