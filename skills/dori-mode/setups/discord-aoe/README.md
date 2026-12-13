@@ -28,19 +28,19 @@ What you get:
 ## Install
 
 1. **Bot.** Create a Discord application and bot, invite it to a private server with permission to read and send messages, create and manage threads, add reactions and read history. In the Developer Portal, turn on the **Message Content** intent; without it the listener stops with close code 4014. Give it its avatar (see `../../references/setup.md`).
-2. **Tools.** Install bun, tmux, aoe and your agent CLI. Clone this repository to `~/.dori/src`, then:
+2. **Tools.** Install bun, tmux, aoe and your agent CLI. Clone this repository to `~/.dori/extras`, then:
    ```sh
-   cd ~/.dori/src/skills/dori-mode/scripts && bun install && bun link   # puts dori on PATH
+   cd ~/.dori/extras/skills/dori-mode/scripts && bun install && bun link   # puts dori on PATH
    ```
 3. **Settings.**
    ```sh
-   S=~/.dori/src/skills/dori-mode/setups/discord-aoe
+   S=~/.dori/extras/skills/dori-mode/setups/discord-aoe
    cp $S/dori.env.example ~/.dori/dori.env && chmod 600 ~/.dori/dori.env   # fill in token and ids
    cp $S/config.json ~/.dori/config.json                                   # set leadPane, defaultCwd, the transcribe path
    ```
    Every `dori` command reads `~/.dori/dori.env` (or `DORI_ENV_FILE`); this Dori's settings (tokens, ids, inbox, channel, every `DORI_DISCORD_*`, `DORI_SLACK_*` and the like) come only from that file, never from the environment, apart from the token file `dori launch` hands a lane; selectors such as `DORI_CONFIG` and run knobs still win (`scripts.md` has the rule). Set `discord.botId` in `config.json` to your bot's user id so a post with another bot's token fails (`DISCORD_BOT_MISMATCH`). What every variable and key does, and what stays out of git: [Settings per Dori](#settings-per-dori).
 4. **Voice (optional).** `bash $S/setup-asr.sh`, then check `$S/transcribe.sh some-note.ogg` prints the text. Set `DORI_ASR_LANG` to the owner's language for better accuracy. Audio of `DORI_ASR_DIARIZE_MIN_SEC` (300) seconds or more counts as a meeting: it is cut at its quietest moment near every `DORI_ASR_CHUNK_SEC` (60) seconds and all pieces go through one whisper.cpp run, so text whisper.cpp carries over (what let one line repeat for the rest of a 50 minute recording) never outlives a piece; a span where one line still repeats 3 times or more is transcribed again (`REPEAT_FIXED` on stderr), and with `bash $S/setup-diarize.sh` (Python venv with torch and pyannote.audio, about 6 GB, plus the gated `pyannote/speaker-diarization-community-1` model: accept it on huggingface.co, run once with `HF_TOKEN=...`, or point `DORI_DIAR_FROM` at a hub cache that holds it) each speaker turn becomes one `[hh:mm:ss] 화자N: ...` line (`Speaker N` for other languages, `DORI_ASR_SPEAKER_LABEL` overrides). Shorter audio, i.e. voice notes, keeps the single-line output and speed. To send voice requests from an iPhone with one button (Action Button, Back Tap, Siri), see [ios-shortcut-voice.md](ios-shortcut-voice.md).
-   **One transcriber for every Dori on a host.** When several Dori accounts share a host, recordings can all go to one of them (its ASR and `setup-diarize.sh` installed), so speaker turns and the owner's corrections come out the same everywhere. The Dori that runs the heavy queue and may `sudo -n -u` the others sets `DORI_TRANSCRIBE_WORKER` (the transcriber account), `DORI_TRANSCRIBE_FROM` (the accounts that may ask, itself included) and optionally `DORI_TRANSCRIBE_LEDGER` (a command the transcriber runs that prints the owner's correction ledger, `wrong,right` rows) in its `dori.env`, and enables `systemd/dori-transcribe-relay.service`. Each Dori links `$S/dori-transcribe` into `~/.local/bin` and runs `dori-transcribe <recording> [-o out.txt]`: the file goes to its `~/outbox/transcribe/`, the relay reads it as that account (regular file, one link, at most 1 GiB, a known audio or video type), copies it into the transcriber's `~/transcribe/in/`, runs `transcribe-job.sh` as the transcriber inside `dori heavy` (always speaker turns, the ledger's pairs of three syllables or more applied with the particle after them fitted, `LEDGER_UNAVAILABLE` when the ledger command fails), keeps the text in the transcriber's `~/transcribe/done/<account>-<id>.txt` so it can look back when the owner points out a mistake, deletes the audio copy, and answers `~/inbox/transcribe/<id>.txt` (or `.err`), which `dori-transcribe` prints and removes. No new sudo rule, gate or firewall change. The relay log (`~/.local/state/dori-transcribe-relay/relay.log`) holds names, bytes, sha256, seconds and the speaker count, never words. `dori-transcribe` gives up after `DORI_TRANSCRIBE_TIMEOUT` (14400) seconds (exit 5); exit 2 is bad input, 4 a failed transcription.
+   **One transcriber for every Dori on a host.** When several Dori accounts share a host, recordings can all go to one of them (its ASR and `setup-diarize.sh` installed), so speaker turns and the owner's corrections come out the same everywhere. The Dori that runs the heavy queue and may `sudo -n -u` the others sets `DORI_TRANSCRIBE_WORKER` (the transcriber account), `DORI_TRANSCRIBE_FROM` (the accounts that may ask, itself included) and optionally `DORI_TRANSCRIBE_LEDGER` (a command the transcriber runs that prints the owner's correction ledger, `wrong,right` rows) in its `dori.env`, and enables `systemd/dori-transcribe-relay.service`. Each Dori links `$S/dori-transcribe` into `~/.local/bin` and runs `dori-transcribe <recording> [-o out.txt]`: the file goes to its `~/outbox/transcribe/`, the relay reads it as that account (regular file, one link, at most 1 GiB, a known audio or video type), copies it into the transcriber's `~/transcribe/in/`, runs `transcribe-job.sh` as the transcriber inside `dori heavy` (always speaker turns, the ledger's pairs of three syllables or more applied with the particle after them fitted, `LEDGER_UNAVAILABLE` when the ledger command fails), keeps the text in the transcriber's `~/transcribe/done/<account>-<id>.txt` so it can look back when the owner points out a mistake, deletes the audio copy, and answers `~/inbox/transcribe/<id>.txt` (or `.err`), which `dori-transcribe` prints and removes. No new sudo rule, gate or firewall change. The relay log (`~/.local/state/dori-transcribe-relay/relay.log`) holds names, bytes, sha256, seconds and the speaker count, never words. `dori-transcribe` gives up after `DORI_TRANSCRIBE_TIMEOUT` (14400) seconds (exit 5); exit 2 is bad input, 4 a failed transcription. The relay runs the transcriber account's own checkout, `~<worker>/.dori/extras` (until 2026-12-13 `~<worker>/.dori/src`): give every worker account that checkout before the relay restarts on this version, or set the relay's source folder by hand.
    **Files between Dori accounts on a host.** The Dori that may `sudo -n -u` the others (its own account is read and written without sudo, so the host need not let it sudo to itself) sets `DORI_FILE_RELAY_DORIS` in its `dori.env` (space-separated `<dori>=<account>:<lead inbox>`, the inbox may start with `~/`, the account's home), links `$S/dori-file-relay` into `~/.local/bin` and enables `systemd/dori-file-relay.service`. Each Dori then gets `~/outbox/to-<other dori>/`: a file put there (subfolders too, up to `DORI_FILE_RELAY_MAX_DEPTH` folders deep, default 12; a deeper folder is set aside whole in `.failed/` with `path-too-deep` and the limit in its `.why`) reaches that Dori's `~/inbox/from-<sender>/<same path>` (0600, folders 0700, the receiver re-reads the sha256) within about half a minute, and its lead inbox gets one `kind: "file-delivered"` line (names, bytes, sha256, never the content) that wakes the lead (a file in a top folder `polish-<name>/` is a Korean polish request or its polished answer, ledger `korean-polish-route`: the line says so, names `~/outbox/to-<sender>/polish-<name>/` for the answer and carries `"polish": "polish-<name>"`); the sender's copy moves to `~/outbox/sent/<KST date>/to-<dori>/`. The subfolders it came from stay in `to-<dori>/`, even when empty, so the next file can be copied into the same folder. A file still being written waits (`.part`/hidden names, changed in the last `DORI_FILE_RELAY_SETTLE_SEC` seconds or between two scans, open for writing by its account); a symlink, a hard link, a non-regular file or one over `DORI_FILE_RELAY_MAX_BYTES` (100 MiB) goes to `~/outbox/to-<dori>/.failed/` with a `.why` file. The same name sent again replaces the receiver's copy. `~/.local/state/dori-file-relay/relay.log` has one JSON line per delivery. No new sudo or root rule is needed.
 5. **The Dori's own session.** `aoe add <dir> -t Dori --tool omo`, start it, and put its id and tmux name into `DORI_LEAD_AOE_ID` / `DORI_LEAD_TMUX`, and the tmux name into `leadPane`.
 6. **Services.**
@@ -63,13 +63,13 @@ What you get:
 
 ## Settings per Dori
 
-Every Dori on a host runs the same fork code (`~/.dori/src`). What makes one Dori differ from another is two local files: `config.json` (how it works: backend, its lead session, its directories, wording) and `dori.env` (who it is: bot token, channel, owner, its aoe session, and the optional watchers). The first Dori uses the default paths `~/.dori/config.json` and `~/.dori/dori.env`; another one gets its own directory, for example `~/.second/`, and is pointed at it with `DORI_CONFIG`, `DORI_ENV_FILE` and `DORI_STATE_DIR` (see [Adding another Dori](#adding-another-dori)).
+Every Dori on a host runs the same code, this repository's checkout (`~/.dori/extras`). What makes one Dori differ from another is two local files: `config.json` (how it works: backend, its lead session, its directories, wording) and `dori.env` (who it is: bot token, channel, owner, its aoe session, and the optional watchers). The first Dori uses the default paths `~/.dori/config.json` and `~/.dori/dori.env`; another one gets its own directory, for example `~/.second/`, and is pointed at it with `DORI_CONFIG`, `DORI_ENV_FILE` and `DORI_STATE_DIR` (see [Adding another Dori](#adding-another-dori)).
 
 ### What is in the repo and what stays local
 
 | What | Where | In git |
 |---|---|---|
-| All code (`scripts/`, the scripts in this folder), the systemd units, the templates `config.json` and `dori.env.example`, the docs | the fork, `~/.dori/src` | yes, shared by every Dori; changes go through a PR to the fork |
+| All code (`scripts/`, the scripts in this folder), the systemd units, the templates `config.json` and `dori.env.example`, the docs | this repository (orientpine/dori-extras), `~/.dori/extras` | yes, shared by every Dori; changes go through a PR to orientpine/dori-extras |
 | This Dori's settings, copied from `config.json` | `~/.dori/config.json`, `~/.second/config.json` | no, local. Ids and paths (lead session name, bot id, directories), no secrets |
 | This Dori's tokens and ids, copied from `dori.env.example` | `~/.dori/dori.env`, `~/.second/dori.env`, mode 600 | never: it holds the bot token. Not in the repo, not in issues, PRs or messages |
 | Login files of optional watchers (`DORI_KAKAO_ACCOUNT_FILE`, zele's own login) | anywhere outside the repo, mode 600 | never |
@@ -161,7 +161,7 @@ The example uses `~/.second`, the name `second` and its own Discord bot; replace
 1. **Bot and channel.** Create a separate Discord bot (one bot per Dori: the token decides who a post comes from, and `discord.botId` guards it) and the channel it talks in, as in Install step 1. Note the bot's user id.
 2. **Files.**
    ```sh
-   S=~/.dori/src/skills/dori-mode/setups/discord-aoe
+   S=~/.dori/extras/skills/dori-mode/setups/discord-aoe
    mkdir -p ~/.second/bin ~/.second/state && chmod 700 ~/.second
    cp $S/dori.env.example ~/.second/dori.env && chmod 600 ~/.second/dori.env
    cp $S/config.json ~/.second/config.json
@@ -192,7 +192,7 @@ The example uses `~/.second`, the name `second` and its own Discord bot; replace
    ```
    To start its lead at boot, copy `dori-lead.service` as `second-lead.service` and add only the three `Environment=DORI_*` lines: no `EnvironmentFile=` there (see the comment in the unit); `self-restart.sh --start` reads `DORI_ENV_FILE` itself and finds the lead with `dori lead`. If this Dori launches lanes, copy `dori-lanes.service` and `dori-session-watch.service` the same way as the inbound unit (all four lines, and its own log paths).
 
-   A copied `.path` unit keeps `Unit=dori-update.service`, which would run the first Dori's update: in `second-update.path` set `Unit=second-update.service` (its `PathChanged=` lines stay on the shared `~/.dori/src`), and in `second-update.service` use the same `Environment=` lines and `ExecStart=%h/.second/bin/dori update`. Then `systemctl --user daemon-reload && systemctl --user enable --now second-inbound`, and list the units in its `update.services`.
+   A copied `.path` unit keeps `Unit=dori-update.service`, which would run the first Dori's update: in `second-update.path` set `Unit=second-update.service` (its `PathChanged=` lines stay on the shared `~/.dori/extras`), and in `second-update.service` use the same `Environment=` lines and `ExecStart=%h/.second/bin/dori update`. Then `systemctl --user daemon-reload && systemctl --user enable --now second-inbound`, and list the units in its `update.services`.
 7. **Check.** `~/.second/bin/dori lead` prints the second lead; `~/.second/inbound.log` shows `DISCORD_LISTENER_READY`; `~/.second/bin/dori send discord --to <its channel id> --text "hello"` posts as the second bot (a `DISCORD_BOT_MISMATCH` means a wrong token or `botId`); an owner message in its channel lands in `~/.second/state/discord/inbox.jsonl` and nowhere else; and a plain `dori lead` run from `~` still prints the first Dori's lead.
 
 The gate-owned answer handoff service (not the bot) uses `DORI_HOME`, `DORI_UPSTREAM_CLI` and
@@ -209,7 +209,7 @@ Paths in that file must be absolute; neither systemd nor these helpers expands `
 Inside an aoe pane `$TMUX` names the live server and tmux prefers it to `TMUX_TMPDIR`, so a lane's `TMUX_TMPDIR=<tmp> tmux kill-server` ends every session on the host (2026-10-22). `tmux-guard` passes every tmux call through to the real tmux and refuses only a `kill-server` whose socket is the default one (`/tmp/tmux-<uid>/default`) or the one `$TMUX` names (`TMUX_GUARD_REFUSED`, exit 1). It works the socket out as tmux 3.4 does: `-S` wins over `-L` in either order, options may be clustered (`-uL name`), `$TMUX` counts only without `-L`/`-S`, and `TMUX_TMPDIR` only when that directory exists. So a shell without `$TMUX` can end its own `-S`, `-L` or `TMUX_TMPDIR` test server, while `kill-server` with no options, `-L default` or `-S <default socket> -L x` is still refused. Only `kill-server` in a command position counts (first, or after a `;`), so `send-keys ... kill-server` passes. Link it ahead of the real tmux on each Dori account (panes, `dori-lanes` and aoe all put `~/.local/bin` first):
 
 ```bash
-ln -sfn ~/.dori/src/skills/dori-mode/setups/discord-aoe/tmux-guard ~/.local/bin/tmux
+ln -sfn ~/.dori/extras/skills/dori-mode/setups/discord-aoe/tmux-guard ~/.local/bin/tmux
 ```
 
 ### Own tmux server unit
@@ -222,7 +222,7 @@ Type=simple
 Delegate=yes
 # this Dori's files (paths only, never a token); here a Dori whose config is not in ~/.dori
 Environment=DORI_CONFIG=%h/.mydori/config.json DORI_ENV_FILE=%h/.mydori/dori.env DORI_STATE_DIR=%h/.mydori/state
-ExecStart=%h/.dori/src/skills/dori-mode/setups/discord-aoe/tmux-server
+ExecStart=%h/.dori/extras/skills/dori-mode/setups/discord-aoe/tmux-server
 Restart=always
 RestartSec=5
 RestartPreventExitStatus=75
@@ -239,7 +239,7 @@ The unit's `DORI_CONFIG`, `DORI_ENV_FILE` and `DORI_STATE_DIR` go into the serve
 
 The same listener, sweeps and question cards run with herdr panes (upstream's terminal) in place of aoe sessions; herdr also ships a native Windows build. On a Dori that moves:
 
-1. Install herdr (`curl -fsSL https://herdr.dev/install.sh | sh`, 0.9.5 or later; it puts the binary at `~/.local/bin/herdr`), move the binary aside and link the guard in its place: `mkdir -p ~/.local/lib/herdr && mv ~/.local/bin/herdr ~/.local/lib/herdr/herdr && ln -sf ~/.dori/src/skills/dori-mode/setups/discord-aoe/herdr-guard ~/.local/bin/herdr` (the guard runs `~/.local/lib/herdr/herdr`, or `HERDR_REAL`; it refuses `herdr server stop` inside a pane, which would end every agent on the server, the lead's included).
+1. Install herdr (`curl -fsSL https://herdr.dev/install.sh | sh`, 0.9.5 or later; it puts the binary at `~/.local/bin/herdr`), move the binary aside and link the guard in its place: `mkdir -p ~/.local/lib/herdr && mv ~/.local/bin/herdr ~/.local/lib/herdr/herdr && ln -sf ~/.dori/extras/skills/dori-mode/setups/discord-aoe/herdr-guard ~/.local/bin/herdr` (the guard runs `~/.local/lib/herdr/herdr`, or `HERDR_REAL`; it refuses `herdr server stop` inside a pane, which would end every agent on the server, the lead's included).
 2. Install `systemd/dori-herdr.service` (a drop-in with `Environment=DORI_CONFIG=... DORI_ENV_FILE=... DORI_STATE_DIR=...` for a Dori whose files are not in `~/.dori`) and `systemctl --user enable --now dori-herdr.service`; a host with several Dori accounts names it `<account>-herdr.service` per account (`okdori-herdr.service`). `self-restart.sh` starts that unit before it revives a herdr lead: `DORI_HERDR_UNIT` (environment or `dori.env`) when set, else `dori-herdr.service`, else the one installed `*-herdr.service`; with several of those it starts none and logs `HERDR_UNIT_AMBIGUOUS` to `~/.dori/self-restart.log`, so set `DORI_HERDR_UNIT` there. The server lives there, apart from the dori units, so a dori update or a restart of dori-lanes leaves the lead and lanes running; a stopped herdr server ends every agent in its panes and gives back the same pane ids with empty shells.
 3. Open the lead in a herdr tab with its own session id (`herdr tab create --label <title> --cwd <dir>`, then `herdr pane run <pane> "omo --session-id <uuid> --model <model>"`; or start the old conversation there with `--session-id <its id>`), and set `"backend": "herdr"` and `"leadPane": "<pane id>"` in config.json. Back up `dori.env` and remove `DORI_LEAD_AOE_ID`, `DORI_LEAD_TMUX` and `DORI_LEAD_PANE` from it (and from any unit drop-in): `dori lead` and `leadPane` read them before config.json, so left in place they keep pointing at the old aoe lead, which `dori watch` and `self-restart.sh` would then revive. `dori lead` then prints `<omo session id> <pane>` and records the session, so `dori watch`'s lead revive and `self-restart.sh` (through `dori revive`) start that same conversation again after the server or the agent ended.
 4. Open aoe lanes keep working (each pane name says its backend). After they finish, stop and disable the aoe units (`aoe-serve`, `<account>-tmux`) but keep them installed: setting `"backend": "aoe"`, the old `leadPane` and the backed-up `dori.env` back is the way back.
@@ -276,7 +276,7 @@ Link the unit to the fork copy rather than copying the script:
 ln -s "$S/systemd/dori-google-watch.service" ~/.config/systemd/user/dori-google-watch.service
 ```
 
-The shipped `ExecStart` uses `~/.dori/src`. For a different checkout, add a
+The shipped `ExecStart` uses `~/.dori/extras`. For a different checkout, add a
 `~/.config/systemd/user/dori-google-watch.service.d/host.conf` with:
 
 ```ini
@@ -512,7 +512,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now dori-update.path
 ```
 
-The shipped unit watches `.git/HEAD`, `refs/heads`, `packed-refs`, and specifically `PathChanged=%h/.dori/src/.git/refs/heads/main`: fast-forward pulls update the branch ref, not HEAD. Replace `main` with the checked-out branch in the installed unit, and set the same name in `update.branch`: a run on any other branch, a detached HEAD, or a HEAD behind the applied commit logs `UPDATE_SKIPPED` and restarts nothing. These paths are for an ordinary clone, not a linked worktree with a `.git` file. Use `dori update --pull` to pull and apply explicitly; its pull also starts the path unit, and the second run waits on `state/update.lock` and prints `UPDATE_SKIP` instead of restarting and announcing again. Restart results and new config-key notices land in `watchLog`; update command output also lands in `~/.dori/update.log`. The lead gets one change summary and the `update.announce` instruction after each applied HEAD; first-run sends nothing.
+The shipped unit watches `.git/HEAD`, `refs/heads`, `packed-refs`, and specifically `PathChanged=%h/.dori/extras/.git/refs/heads/main`: fast-forward pulls update the branch ref, not HEAD. Replace `main` with the checked-out branch in the installed unit, and set the same name in `update.branch`: a run on any other branch, a detached HEAD, or a HEAD behind the applied commit logs `UPDATE_SKIPPED` and restarts nothing. These paths are for an ordinary clone, not a linked worktree with a `.git` file. Use `dori update --pull` to pull and apply explicitly; its pull also starts the path unit, and the second run waits on `state/update.lock` and prints `UPDATE_SKIP` instead of restarting and announcing again. Restart results and new config-key notices land in `watchLog`; update command output also lands in `~/.dori/update.log`. The lead gets one change summary and the `update.announce` instruction after each applied HEAD; first-run sends nothing.
 
 To take merges without anyone running `dori update --pull`, also install the pull timer. Every 10 minutes it runs `dori update --pull`: off `update.branch` it logs `UPDATE_SKIPPED off-main` before any pull, and `git pull --ff-only` refuses rather than overwrite uncommitted changes, logging and alerting `UPDATE_FAIL`. Its output is in `journalctl --user -u dori-update-pull`.
 
@@ -567,7 +567,7 @@ Then `systemctl --user stop dori-inbound-shadow` and remove `~/.dori/shadow`.
 **5. Switch in one line.** Never run both listeners live: that gives every message two eyes and two inbox rows.
 
 ```sh
-cp ~/.dori/src/skills/dori-mode/setups/discord-aoe/systemd/dori-inbound.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+cp ~/.dori/extras/skills/dori-mode/setups/discord-aoe/systemd/dori-inbound.service ~/.config/systemd/user/ && systemctl --user daemon-reload
 systemctl --user disable --now <old-listener> && systemctl --user enable --now dori-inbound
 ```
 

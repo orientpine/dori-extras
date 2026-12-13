@@ -4,7 +4,7 @@
 # What stays Linux-only (systemd units, the nft egress gate, dori heavy's scopes, per-account relays, voice setup) is not
 # installed; `dori serve --install-task` keeps the Dori's loops running from the Task Scheduler instead of systemd.
 param(
-  [string]$Repo = $(if ($env:DORI_REPO) { $env:DORI_REPO } else { "https://github.com/orientpine/omo-dori-mode-experimental.git" }),
+  [string]$Repo = $(if ($env:DORI_REPO) { $env:DORI_REPO } else { "https://github.com/orientpine/dori-extras.git" }),
   [string]$Branch = $(if ($env:DORI_BRANCH) { $env:DORI_BRANCH } else { "main" }),
   [string]$DoriHome = $(Join-Path $env:USERPROFILE ".dori")
 )
@@ -43,7 +43,7 @@ Native "omo" @("--version")
 
 Step "git and the Dori repository ($Branch)"
 if (-not (Have git)) { throw "git is needed: install Git for Windows (winget install Git.Git) and run this again" }
-$src = Join-Path $DoriHome "src"
+$src = Join-Path $DoriHome "extras"
 if (Test-Path (Join-Path $src ".git")) {
   Native "git" @("-C", $src, "fetch", "-q", "origin")
   Native "git" @("-C", $src, "checkout", "-q", $Branch)
@@ -84,7 +84,7 @@ foreach ($pair in @(@('DORI_CONFIG', 'config.json'), @('DORI_ENV_FILE', 'dori.en
   }
 }
 try {
-  & bun (Join-Path $doriHome 'src\skills\dori-mode\scripts\src\cli.ts') @args
+  & bun (Join-Path $doriHome 'extras\skills\dori-mode\scripts\src\cli.ts') @args
   $code = $LASTEXITCODE
 } finally {
   foreach ($name in $filled) { [Environment]::SetEnvironmentVariable($name, $null) }

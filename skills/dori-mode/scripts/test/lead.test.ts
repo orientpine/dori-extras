@@ -78,7 +78,7 @@ test("the boot service executes the existing self-restart script in start mode",
   const bin = join(state.dir, "bin");
   mkdirSync(bin);
   const log = join(state.dir, "commands");
-  const script = join(state.dir, ".dori/src/skills/dori-mode/setups/discord-aoe/self-restart.sh");
+  const script = join(state.dir, ".dori/extras/skills/dori-mode/setups/discord-aoe/self-restart.sh");
   mkdirSync(join(script, ".."), { recursive: true });
   executable(script, `printf '%s\\n' "self-restart.sh $*" >> "${log}"`);
   const service = readFileSync(join(import.meta.dir, "../../setups/discord-aoe/systemd/dori-lead.service"), "utf8");

@@ -5,7 +5,7 @@ After=default.target
 [Service]
 EnvironmentFile=%h/.dori/dori.env
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/python3 -I %h/.dori/src/skills/dori-mode/setups/discord-aoe/dori-file-relay --serve
+ExecStart=/usr/bin/python3 -I %h/.dori/extras/skills/dori-mode/setups/discord-aoe/dori-file-relay --serve
 Restart=always
 RestartSec=5
 

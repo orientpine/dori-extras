@@ -23,7 +23,7 @@ sha256sum --check --ignore-missing SHA256SUMS.txt
 install -m 0755 doriface-host-linux-arm64 ~/.local/bin/doriface-host
 # herdr-core: ~/.local/bin/herdr-core plus an hc link; ~/.local/bin/herdr and the herdr server are not touched
 ~/.local/bin/doriface-host --install-hc
-ln -s ~/.dori/src/skills/dori-mode/setups/doriterm/doriface-host.service ~/.config/systemd/user/
+ln -s ~/.dori/extras/skills/dori-mode/setups/doriterm/doriface-host.service ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user enable --now doriface-host.service
 ```
 
@@ -132,7 +132,7 @@ requires, in the order the rows are first made):
 ```sh
 mkdir -p ~/.config/doriterm
 echo 'DORITERM_BRIDGES="zzangdori okdori:okdori moodori:moodori yoodori:yoodori gongdori:gongdori soodori:soodori"' > ~/.config/doriterm/bridges.env
-for f in doriterm-bridges.service doriterm-bridges.timer; do ln -sf ~/.dori/src/skills/dori-mode/setups/doriterm/$f ~/.config/systemd/user/; done
+for f in doriterm-bridges.service doriterm-bridges.timer; do ln -sf ~/.dori/extras/skills/dori-mode/setups/doriterm/$f ~/.config/systemd/user/; done
 systemctl --user daemon-reload && systemctl --user enable --now doriterm-bridges.timer
 systemctl --user restart doriface-host.service   # makes the new rows at once; the paired devices stay paired
 ```
@@ -142,7 +142,7 @@ when it starts; `doriterm-bridges.timer` runs `bridge.ts` every minute while the
 host off it starts no hc core), so a row closed in the app or lost to an hc core restart comes back. `attach.sh`
 re-attaches after a Dori's herdr server restarts. A running row keeps the `attach.sh` it started with, and the timer leaves a live row
 alone, so a change to `attach.sh` or to the files it runs reaches the rows only on a restart: once every listed
-account's `~/.dori/src` has the change (each pulls it on its own `dori-update-pull` timer), run
+account's `~/.dori/extras` has the change (each pulls it on its own `dori-update-pull` timer), run
 `systemctl --user restart doriface-host.service` on the host account; the paired devices stay paired. Until then an old
 row whose focus file was removed says "the lead tab was not focused" and still attaches. A Dori restarting its service or its lead does not touch its herdr
 server, so the row stays. With `loginctl enable-linger` on the host account the units come back after a reboot.
@@ -154,7 +154,7 @@ is running), remove the row from `bridges.env`, stop just that row with its own 
 ```sh
 systemctl --user stop doriterm-bridges.timer doriterm-bridges.service
 # edit ~/.config/doriterm/bridges.env: remove okdori:okdori
-DORITERM_BRIDGES="okdori:okdori" ~/.bun/bin/bun ~/.dori/src/skills/dori-mode/setups/doriterm/bridge.ts stop
+DORITERM_BRIDGES="okdori:okdori" ~/.bun/bin/bun ~/.dori/extras/skills/dori-mode/setups/doriterm/bridge.ts stop
 systemctl --user start doriterm-bridges.timer
 ```
 

@@ -555,7 +555,7 @@ and `PI_OPENAI_WEB_SEARCH=0`: otherwise omo hands searches to the model company'
 runs outside the gate. Enable it for one account with one file, `~/.omo/agent/extensions/dori-web-window.js`:
 
 ```js
-export { default } from "file:///home/<account>/.dori/src/skills/dori-mode/setups/egress-gate/omo-web-window.js";
+export { default } from "file:///home/<account>/.dori/extras/skills/dori-mode/setups/egress-gate/omo-web-window.js";
 ```
 
 Test: `bun test omo-web-window.test.js` (a loopback fake window; `DORI_WEB_WINDOW` points the extension at it).

@@ -63,13 +63,13 @@ settings; that is why `dori-agy` refuses personal and company material until a p
    or machine (terms 6a).
 
 3. Put `dori-agy` on the PATH and give the Dori's sessions the skill that says when and how to call it, in the skill
-   folder `install.sh` uses (`~/.agents/skills`, or your `SKILLS_DIR`; `~/.dori/src` is the Dori checkout; the links follow
+   folder `install.sh` uses (`~/.agents/skills`, or your `SKILLS_DIR`; `~/.dori/extras` is the Dori checkout; the links follow
    `dori update`):
 
    ```sh
    s="${SKILLS_DIR:-$HOME/.agents/skills}"; mkdir -p "$s" ~/.local/bin
-   ln -sf ~/.dori/src/skills/dori-mode/setups/agy/dori-agy ~/.local/bin/dori-agy
-   ln -sfn ~/.dori/src/skills/dori-mode/setups/agy/agy-subagent "$s/agy-subagent"
+   ln -sf ~/.dori/extras/skills/dori-mode/setups/agy/dori-agy ~/.local/bin/dori-agy
+   ln -sfn ~/.dori/extras/skills/dori-mode/setups/agy/agy-subagent "$s/agy-subagent"
    ```
 
 4. Check it with a public ping (one model call):

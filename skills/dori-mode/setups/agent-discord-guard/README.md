@@ -3,7 +3,7 @@
 The owner's decision `no-agent-discord`: a Dori never sends through `agent-discord`, the CLI logged in as the owner's own Discord user account; every message goes out with the Dori's bot token (`dori send discord`). On a host that has `agent-discord` installed (for reading), this guard sits ahead of it on `PATH`:
 
 ```bash
-ln -sf ~/.dori/src/skills/dori-mode/setups/agent-discord-guard/agent-discord ~/.local/bin/agent-discord
+ln -sf ~/.dori/extras/skills/dori-mode/setups/agent-discord-guard/agent-discord ~/.local/bin/agent-discord
 hash -r; command -v agent-discord   # ~/.local/bin/agent-discord, before the real one
 ```
 

@@ -25,13 +25,13 @@ attach='c=$HOME/.$(id -un)/config.json; [ -f "$c" ] || c=$HOME/.dori/config.json
 e=$HOME/.$(id -un)/dori.env
 [ -f "$e" ] || e=$HOME/.dori/dori.env
 unset DORI_LEAD_PANE DORI_LEAD_TMUX DORI_LEAD_AOE_ID
-resolve() { DORI_CONFIG=$c DORI_ENV_FILE=$e "$HOME/.bun/bin/bun" "$HOME/.dori/src/skills/dori-mode/scripts/src/hc-lead-core.ts"; }
+resolve() { DORI_CONFIG=$c DORI_ENV_FILE=$e "$HOME/.bun/bin/bun" "$HOME/.dori/extras/skills/dori-mode/scripts/src/hc-lead-core.ts"; }
 if [ "${1:-}" = "--lanes" ]; then
   unset DORI_STATE_DIR
-  exec env DORI_CONFIG="$c" DORI_ENV_FILE="$e" "$HOME/.bun/bin/bun" "$HOME/.dori/src/skills/dori-mode/scripts/src/hc-lead-core.ts" lanes
+  exec env DORI_CONFIG="$c" DORI_ENV_FILE="$e" "$HOME/.bun/bin/bun" "$HOME/.dori/extras/skills/dori-mode/scripts/src/hc-lead-core.ts" lanes
 fi
 if [ -n "${1:-}" ]; then
-  resolved=$(DORI_CONFIG=$c DORI_ENV_FILE=$e "$HOME/.bun/bin/bun" "$HOME/.dori/src/skills/dori-mode/scripts/src/hc-lead-core.ts" terminal "$1") || exit 1
+  resolved=$(DORI_CONFIG=$c DORI_ENV_FILE=$e "$HOME/.bun/bin/bun" "$HOME/.dori/extras/skills/dori-mode/scripts/src/hc-lead-core.ts" terminal "$1") || exit 1
 else
   resolved=$(resolve) || exit 1
   client=$$
@@ -61,7 +61,7 @@ case $selected in
   exec hc attach "$lead"
   ;;
 esac
-DORI_CONFIG=$c "$HOME/.bun/bin/bun" "$HOME/.dori/src/skills/dori-mode/setups/doriterm/focus-lead.ts" || echo "doriterm: the lead tab was not focused; attaching anyway" >&2
+DORI_CONFIG=$c "$HOME/.bun/bin/bun" "$HOME/.dori/extras/skills/dori-mode/setups/doriterm/focus-lead.ts" || echo "doriterm: the lead tab was not focused; attaching anyway" >&2
 exec herdr client'
 # Discovery and lane attaches run once. A dead lane must not reconnect to a later terminal or linger in a retry loop.
 if [ -n "$target" ]; then

@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 EnvironmentFile=%h/.dori/dori.env
 Environment=PATH=%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/bin/bash %h/.dori/src/skills/dori-mode/setups/discord-aoe/dori-lanes.sh
+ExecStart=/bin/bash %h/.dori/extras/skills/dori-mode/setups/discord-aoe/dori-lanes.sh
 Restart=always
 RestartSec=30
 StandardOutput=append:%h/.dori/dori-lanes.log

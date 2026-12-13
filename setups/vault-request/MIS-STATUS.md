@@ -180,7 +180,7 @@ are kept. Run it on a weekday inside the keep window while the VPN is up; otherw
 it stops after installing and prints the `--probe` line to run later.
 
 ```sh
-sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/oriclaw/.dori/src"; d=$(mktemp -d /root/mis-v2-1.XXXXXX); cd "$d"; for f in setups/vault-request/{root-vault-mis-status-v2-1.py,mis-request.json,mis-owner-read} skills/dori-mode/setups/moodori-vpn-keep/{keep.ts,vault-edge.ts,mis-status.ts}; do $g show "$c:$f" > "${f##*/}"; done; $g show "$c:setups/vault-request/mis-status-v2-1.sha256" | sha256sum -c; echo "<installer sha256>  root-vault-mis-status-v2-1.py" | sha256sum -c; /usr/bin/python3 -I ./root-vault-mis-status-v2-1.py --install --url "<exact MIS app or list URL>"'
+sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/oriclaw/.dori/extras"; d=$(mktemp -d /root/mis-v2-1.XXXXXX); cd "$d"; for f in setups/vault-request/{root-vault-mis-status-v2-1.py,mis-request.json,mis-owner-read} skills/dori-mode/setups/moodori-vpn-keep/{keep.ts,vault-edge.ts,mis-status.ts}; do $g show "$c:$f" > "${f##*/}"; done; $g show "$c:setups/vault-request/mis-status-v2-1.sha256" | sha256sum -c; echo "<installer sha256>  root-vault-mis-status-v2-1.py" | sha256sum -c; /usr/bin/python3 -I ./root-vault-mis-status-v2-1.py --install --url "<exact MIS app or list URL>"'
 ```
 
 What it checks and does, in order:

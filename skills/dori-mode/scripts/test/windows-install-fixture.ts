@@ -54,7 +54,7 @@ export const prepareInstanceProbe = (fixture: InstallFixture): string => {
   writeFileSync(fixture.config, JSON.stringify({ backend: "herdr", defaultModel: "review/model" }));
   writeFileSync(join(fixture.home, "dori.env"), "DORI_REVIEW_MARKER=chosen-env\n");
   const capture = join(fixture.root, "instance.json");
-  writeFileSync(join(fixture.home, "src", "skills", "dori-mode", "scripts", "src", "cli.ts"), `
+  writeFileSync(join(fixture.home, "extras", "skills", "dori-mode", "scripts", "src", "cli.ts"), `
     import { resolve } from "node:path";
     import { configPath, envFilePath, loadConfig, loadEnvFile } from "./config.ts";
     await loadEnvFile(envFilePath());

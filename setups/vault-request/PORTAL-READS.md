@@ -138,7 +138,7 @@ re-checks that every directory it writes under is root-owned and not group- or
 world-writable, as v2 does.
 
 ```sh
-sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/oriclaw/.dori/src"; d=$(mktemp -d /root/portal-v3.XXXXXX); cd "$d"; for f in setups/vault-request/{root-vault-portal-reads-v3.py,root-vault-mis-status-v2-1.py,mis-request.json,portal-request.json,portal-owner-read} skills/dori-mode/setups/moodori-vpn-keep/portal-read.ts; do $g show "$c:$f" > "${f##*/}"; done; $g show "$c:setups/vault-request/portal-reads-v3.sha256" | sha256sum -c; echo "<installer sha256>  root-vault-portal-reads-v3.py" | sha256sum -c; /usr/bin/python3 -I ./root-vault-portal-reads-v3.py --install --iris "<IRIS list URL>" --board "<board list URL>" --library "<library list URL>" --education "<education status URL>"'
+sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/oriclaw/.dori/extras"; d=$(mktemp -d /root/portal-v3.XXXXXX); cd "$d"; for f in setups/vault-request/{root-vault-portal-reads-v3.py,root-vault-mis-status-v2-1.py,mis-request.json,portal-request.json,portal-owner-read} skills/dori-mode/setups/moodori-vpn-keep/portal-read.ts; do $g show "$c:$f" > "${f##*/}"; done; $g show "$c:setups/vault-request/portal-reads-v3.sha256" | sha256sum -c; echo "<installer sha256>  root-vault-portal-reads-v3.py" | sha256sum -c; /usr/bin/python3 -I ./root-vault-portal-reads-v3.py --install --iris "<IRIS list URL>" --board "<board list URL>" --library "<library list URL>" --education "<education status URL>"'
 ```
 
 Any subset of `--iris`, `--board`, `--library`, `--education` may be given. With none,

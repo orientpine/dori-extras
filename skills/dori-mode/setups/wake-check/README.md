@@ -18,7 +18,7 @@ logged out, according to your host's policy.
    export XDG_RUNTIME_DIR="/run/user/$(id -u)"
    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
    export DORI_CONFIG="$HOME/.dori/config.json"
-   exec "$HOME/.bun/bin/bun" "$HOME/.dori/src/skills/dori-mode/scripts/src/cli.ts" wake-check
+   exec "$HOME/.bun/bin/bun" "$HOME/.dori/extras/skills/dori-mode/scripts/src/cli.ts" wake-check
    ```
 
    Adjust paths and, for a named Dori instance, set its `DORI_CONFIG`,

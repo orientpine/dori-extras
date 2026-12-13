@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Installs the dori-mode skill and the `dori` CLI.
-# Usage: curl -fsSL https://raw.githubusercontent.com/orientpine/omo-dori-mode-experimental/main/install.sh | bash
-#        curl -fsSL https://raw.githubusercontent.com/orientpine/omo-dori-mode-experimental/main/install.sh | DORI_BACKEND=aoe bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/orientpine/dori-extras/main/install.sh | bash
+#        curl -fsSL https://raw.githubusercontent.com/orientpine/dori-extras/main/install.sh | DORI_BACKEND=aoe bash
 # Needs: git, bun 1.3+, and the lane backend: herdr, or aoe and tmux.
 # Optional env: DORI_BACKEND (herdr or aoe, default herdr), DORI_REPO (clone URL), DORI_SRC (clone dir),
 # SKILLS_DIR (where your agent loads skills), DORI_NO_PULL=1 (or true, yes: install an existing checkout as it is, without pulling).
 set -euo pipefail
 
-repo="${DORI_REPO:-https://github.com/orientpine/omo-dori-mode-experimental.git}"
+repo="${DORI_REPO:-https://github.com/orientpine/dori-extras.git}"
 backend="${DORI_BACKEND:-herdr}"
-src="${DORI_SRC:-$HOME/.dori/src}"
+src="${DORI_SRC:-$HOME/.dori/extras}"
+if [ -z "${DORI_SRC:-}" ] && [ -d "$HOME/.dori/src/.git" ] && [ ! -e "$src" ]; then
+  echo "note: ~/.dori/src is the former fork's checkout; this installs orientpine/dori-extras in $src and moves the dori command and the skill link there. Units that still name ~/.dori/src keep running the old checkout until they are relinked (skills/dori-mode/setups/discord-aoe/README.md)."
+fi
 skills="${SKILLS_DIR:-$HOME/.agents/skills}"
 
 case "$backend" in
@@ -86,6 +89,7 @@ else
 fi
 
 echo "Installed. Skill: $skills/dori-mode  CLI: dori  Config: ~/.dori/config.json  Backend: $backend"
+[ -f "$HOME/.dori/core/src/cli.ts" ] || [ -n "${DORI_CORE_CLI:-}" ] || echo "note: dori up, start, ready, done, duty, loop and status are the upstream core's: git clone https://github.com/sisyphuslabs/dori-superagent.git ~/.dori/core && (cd ~/.dori/core && bun install), or set DORI_CORE_CLI"
 if [ "$backend" = aoe ]; then
   echo "Next: set leadPane in ~/.dori/config.json to the tmux session name of the lead's aoe session, then open your agent inside that aoe session and tell it: Dori mode"
 else
