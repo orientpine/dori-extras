@@ -1,0 +1,33 @@
+import { existsSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+// The commands only the upstream core (sisyphuslabs/dori-superagent src/cli.ts) has: dori hands them to it unchanged,
+// so one dori runs both. Every other command stays here.
+export const CORE_COMMANDS: ReadonlySet<string> = new Set(["up", "role", "start", "ready", "inbox", "duty", "loop", "done", "migrate", "build", "status"]);
+
+// DORI_CORE_CLI when it exists, else the core an install puts beside this one (~/.dori/core), else the one 0a83 runs
+// (~/.dori-up/src). A core that is this CLI itself would hand every core command back to itself, so it is none.
+export const coreCli = (env: Readonly<Record<string, string | undefined>>, self: string, home = homedir(), exists: (path: string) => boolean = existsSync): string | undefined => {
+  const set = env["DORI_CORE_CLI"];
+  const found = set ? (exists(set) ? set : undefined) : [join(home, ".dori", "core", "src", "cli.ts"), join(home, ".dori-up", "src", "src", "cli.ts")].find(exists);
+  return found && real(found) !== real(self) ? found : undefined;
+};
+const real = (path: string): string => { try { return realpathSync(path); } catch { return path; } };
+
+/**
+ * Runs the core CLI with these arguments in this terminal and gives back its exit code. A SIGTERM or SIGHUP sent to
+ * this process alone (a supervisor, a unit) goes on to the core; a SIGINT came from the terminal, which gave it to the
+ * core too, so this one only waits for the core to end.
+ */
+export const toCore = async (cli: string, args: readonly string[], bun = process.execPath): Promise<number> => {
+  const child = Bun.spawn([bun, cli, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: process.env });
+  const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
+  const handlers = [["SIGTERM", forward("SIGTERM")], ["SIGHUP", forward("SIGHUP")], ["SIGINT", () => {}]] as const;
+  for (const [signal, handler] of handlers) process.on(signal, handler);
+  try {
+    return await child.exited;
+  } finally {
+    for (const [signal, handler] of handlers) process.off(signal, handler);
+  }
+};
