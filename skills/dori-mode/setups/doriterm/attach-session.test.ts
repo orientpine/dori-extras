@@ -38,7 +38,7 @@ const bunAndSource = (dir: string): void => {
   mkdirSync(join(dir, ".bun", "bin"), { recursive: true });
   symlinkSync(process.execPath, join(dir, ".bun", "bin", "bun"));
   mkdirSync(join(dir, ".dori"), { recursive: true });
-  symlinkSync(join(import.meta.dir, "../../../.."), join(dir, ".dori", "src"));
+  symlinkSync(join(import.meta.dir, "../../../.."), join(dir, ".dori", "extras"));
 };
 
 test("the bridges' hc calls go to the bridge host's core, not the core the host account's dori.env names", async () => {

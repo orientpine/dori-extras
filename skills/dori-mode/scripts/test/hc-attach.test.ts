@@ -31,7 +31,7 @@ const rig = (lead: string): { dir: string; bin: string } => {
   mkdirSync(join(dir, ".bun", "bin"), { recursive: true });
   // this checkout's CLI, run by dori.sh as \`bun .../scripts/src/cli.ts\`, is faked; every other bun run is the real bun
   writeFileSync(join(dir, ".bun", "bin", "bun"), `#!/bin/sh\ncase "$1" in */scripts/src/cli.ts) shift; printf '%s state=%s config=%s\\n' "$1" "\${DORI_STATE_DIR:-unset}" "$DORI_CONFIG" >> "$HOME/cli-calls"; if [ "$1" = lead ]; then printf '%s\\n' '${lead}'; else printf 'dori %s\\n' "$*"; fi ;; *) exec '${process.execPath}' "$@" ;; esac\n`, { mode: 0o700 });
-  symlinkSync(join(import.meta.dir, "../../../.."), join(dir, ".dori", "src"));
+  symlinkSync(join(import.meta.dir, "../../../.."), join(dir, ".dori", "extras"));
   const executable = (name: string, text: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${text}\n`, { mode: 0o700 });
   // a wrapper on PATH that picks another instance's files, as the documented ~/.second/bin/dori does
   executable("dori", `printf 'wrapper dori %s\\n' "$*"; if [ "$1" = lead ]; then printf 'other-session hc:t999\\n'; fi`);
@@ -107,7 +107,7 @@ test("dori.sh checks the core before the real dori CLI can call hc", async () =>
   mkdirSync(join(dir, ".dori"));
   mkdirSync(join(dir, ".bun", "bin"), { recursive: true });
   symlinkSync(process.execPath, join(dir, ".bun", "bin", "bun"));
-  symlinkSync(join(import.meta.dir, "../../../.."), join(dir, ".dori", "src"));
+  symlinkSync(join(import.meta.dir, "../../../.."), join(dir, ".dori", "extras"));
   // an env tmux name selects the lead only over an aoe leadPane; DORI_LEAD_PANE overrides any leadPane
   writeFileSync(join(dir, ".dori", "config.json"), JSON.stringify({ runtime: "hc", leadPane: leadOverride.startsWith("DORI_LEAD_TMUX") ? "aoe_Dori_12345678" : leadOverride ? "w1:p2" : "hc:t7" }));
   writeFileSync(join(dir, ".dori", "dori.env"), `HC_SESSION=agents\n${leadOverride}`);

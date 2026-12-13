@@ -18,7 +18,7 @@ async function fixture(lead = "hc:t4", socket: boolean | "stale" = true) {
   mkdirSync(join(dir, "state", "lanes"), { recursive: true });
   mkdirSync(join(dir, "run", "herdr-core"), { recursive: true });
   symlinkSync(process.execPath, join(dir, ".bun", "bin", "bun"));
-  symlinkSync(join(import.meta.dir, "../../../.."), join(dir, ".dori", "src"));
+  symlinkSync(join(import.meta.dir, "../../../.."), join(dir, ".dori", "extras"));
   writeFileSync(join(dir, ".dori", "config.json"), JSON.stringify({ leadPane: lead, stateDir: join(dir, "state") }));
   writeFileSync(join(dir, ".dori", "dori.env"), "HC_SESSION=agents\n");
   const path = join(dir, "run", "herdr-core", "agents.sock");
