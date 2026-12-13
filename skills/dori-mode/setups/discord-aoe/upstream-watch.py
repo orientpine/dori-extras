@@ -100,7 +100,12 @@ ROOT_WHY = "루트 하네스"
 OLD_ROOT_WHY = ("skills/ 밖만 바뀜(루트 하네스·문서)", "herdr 하네스")
 FOLLOWED_WHY = "core가 그대로 따라옴"
 CORE_CLI = "src/cli.ts"
-COMMAND_LINE = re.compile(r'^\s*"([a-z][a-z-]*)",?\s*$')
+# a line of the core CLI's command list: names alone ("sweep", or several on a line) or the list's own line
+COMMAND_LIST = re.compile(r'^\s*(?:"[a-z][a-z-]*",?\s*)+$|COMMANDS')
+QUOTED_NAME = re.compile(r'"([a-z][a-z-]*)"')
+CORE_COMMANDS_SET = re.compile(r"CORE_COMMANDS\b[^=]*=\s*new Set\(\[([^\]]*)\]")
+# root code that names the core's telemetry or its off switches, wherever it lives
+TELEMETRY_LINE = re.compile(r"DORI_TELEMETRY|DO_NOT_TRACK|\btelemetry\b", re.I)
 CORE_COMMANDS_TS = Path("skills/dori-mode/scripts/src/core-cli.ts")
 
 
@@ -274,7 +279,8 @@ def outbound(added: dict[str, list[str]]) -> str | None:
 
 
 def new_deps(diff: str) -> str | None:
-    # An added "name": "<any spec>" line inside a dependency block of skills/**/package.json (latest, *, npm:, git, file:
+    # An added "name": "<any spec>" line inside a dependency block of skills/**/package.json or of the root package.json,
+    # which the core installs and runs (latest, *, npm:, git, file:
     # count too). The block is followed through the patch's own context and added lines; when a hunk starts below its
     # block header the block cannot be told from the patch, so any added entry but "version" goes to the owner as unsure.
     found: dict[str, list[str]] = {}
@@ -285,7 +291,7 @@ def new_deps(diff: str) -> str | None:
             m = re.search(r" b/(.+)$", line)
             path, blocks = (m.group(1) if m else None), []
             continue
-        if not (path and path.startswith("skills/") and path.endswith("package.json")):
+        if not (path == "package.json" or (path and path.startswith("skills/") and path.endswith("package.json"))):
             continue
         if line.startswith("@@"):
             blocks = []
@@ -316,9 +322,10 @@ def new_deps(diff: str) -> str | None:
 def core_commands_added(added: dict[str, list[str]]) -> list[str]:
     # names added to the core CLI's command list that the extras do not hand to it yet (their own dori would not know them)
     path = SRC / CORE_COMMANDS_TS
-    known = set(re.findall(r'"([a-z][a-z-]*)"', path.read_text(encoding="utf-8"))) if path.is_file() else set()
-    names = [m.group(1) for line in added.get(CORE_CLI, []) if (m := COMMAND_LINE.match(line))]
-    return sorted(set(names) - known)
+    literal = CORE_COMMANDS_SET.search(path.read_text(encoding="utf-8")) if path.is_file() else None
+    known = set(QUOTED_NAME.findall(literal.group(1))) if literal else set()
+    names = {name for line in added.get(CORE_CLI, []) if COMMAND_LIST.search(line) for name in QUOTED_NAME.findall(line)}
+    return sorted(names - known)
 
 
 def classify_change(title: str, paths: list[str], diff: str, blind: list[str] | None = None) -> tuple[str, str]:
@@ -340,8 +347,9 @@ def classify_change(title: str, paths: list[str], diff: str, blind: list[str] | 
     root = [p for p in paths if ROOT_HARNESS.search(p)]
     if not ours and not root:
         return "2", "skills/ 밖만 바뀜(문서)"
-    # the core runs upstream's telemetry code as it is: what keeps it off (DORI_TELEMETRY=0, DO_NOT_TRACK=1) is checked
-    if any(TELEMETRY.match(p) for p in root):
+    # the core runs upstream's telemetry code as it is: what keeps it off (DORI_TELEMETRY=0, DO_NOT_TRACK=1) is checked,
+    # by its files or by a root line that names it
+    if any(TELEMETRY.match(p) for p in root) or any(TELEMETRY_LINE.search(x) for p in root for x in added.get(p, [])):
         why.insert(0, "원격 측정(src/telemetry.ts)이 바뀜, DORI_TELEMETRY=0·DO_NOT_TRACK=1로 여전히 꺼지는지 봄(형 Q19)")
     if added_commands := core_commands_added(added):
         why.insert(0, f"새 core 명령({', '.join(added_commands)}), extras CORE_COMMANDS에 넣을지 봄")
