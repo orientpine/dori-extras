@@ -1,53 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 // dori-superagent issue #48 reproduced here (MIT): https://github.com/sisyphuslabs/dori-superagent/issues/48
-// The real install.sh over a clone of a local upstream; a stub bun stands in for bun install and bun link.
-const script = resolve(import.meta.dir, "../../../../install.sh");
-const gitEnv = { PATH: process.env["PATH"] ?? "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
-const roots: string[] = [];
-afterEach(() => {
-  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
-});
-
-const git = (cwd: string, ...argv: string[]): string => {
-  const r = Bun.spawnSync(["git", ...argv], { cwd, env: gitEnv });
-  if (r.exitCode !== 0) throw new Error(`git ${argv.join(" ")}: ${r.stderr}`);
-  return r.stdout.toString().trim();
-};
-
-const setup = () => {
-  const root = mkdtempSync(join(tmpdir(), "dori-install-"));
-  roots.push(root);
-  const upstream = join(root, "upstream");
-  const src = join(root, "src");
-  const home = join(root, "home");
-  const bin = join(root, "bin");
-  const file = "skills/dori-mode/scripts/src/cli.ts";
-  mkdirSync(join(upstream, "skills/dori-mode/scripts/src"), { recursive: true });
-  mkdirSync(join(upstream, "skills/dori-mode/references"), { recursive: true });
-  writeFileSync(join(upstream, file), "v1\n");
-  writeFileSync(join(upstream, "skills/dori-mode/references/config.example.json"), "{}\n");
-  git(upstream, "init", "-q", "-b", "main");
-  git(upstream, "add", ".");
-  git(upstream, "commit", "-qm", "v1");
-  git(root, "clone", "-q", upstream, src);
-  mkdirSync(home);
-  mkdirSync(bin);
-  writeFileSync(join(bin, "bun"), "#!/bin/sh\nexit 0\n");
-  chmodSync(join(bin, "bun"), 0o755);
-  const commitUpstream = (text: string) => {
-    writeFileSync(join(upstream, file), text);
-    git(upstream, "commit", "-qam", text.trim());
-  };
-  const install = (env: Record<string, string> = {}) => {
-    const r = Bun.spawnSync(["bash", script], { env: { ...gitEnv, HOME: home, DORI_REPO: upstream, DORI_SRC: src, SKILLS_DIR: join(home, "skills"), PATH: `${bin}:${gitEnv.PATH}`, ...env } });
-    return { code: r.exitCode, err: r.stderr.toString(), out: r.stdout.toString(), home };
-  };
-  return { upstream, src, file, commitUpstream, install, home };
-};
+import { cleanRoots, git, setup } from "./install-fixture.ts";
+afterEach(cleanRoots);
 
 // A first-time user without bun or git used to get a bare "bun is required: https://bun.sh"; now the line says how to install it,
 // and a bun its installer just put in ~/.bun/bin (not yet on PATH in that terminal) is used.
@@ -236,25 +193,4 @@ test("a branch with no upstream gets git's reason and the way to install as it i
   expect(r.err).toContain("DORI_NO_PULL=1");
   expect(r.err).not.toContain("reset --hard");
   expect(readFileSync(join(src, file), "utf8")).toBe("patched\n");
-});
-
-test("with no DORI_SRC it clones into ~/.dori/extras, and a former fork checkout at ~/.dori/src gets one note and is left alone", () => {
-  // Given
-  const { install } = setup();
-  const r = install({ DORI_SRC: "" });
-  // Then: the default checkout
-  expect(r.code).toBe(0);
-  expect(git(join(r.home, ".dori", "extras"), "rev-parse", "--is-inside-work-tree")).toBe("true");
-  expect(r.out).not.toContain("former fork");
-  // Given: another home with only the former fork's checkout
-  const other = setup();
-  const fork = join(other.home, ".dori", "src");
-  mkdirSync(fork, { recursive: true });
-  git(fork, "init", "-q");
-  // When
-  const again = other.install({ DORI_SRC: "" });
-  // Then
-  expect(again.code).toBe(0);
-  expect(again.out).toContain("note: ~/.dori/src is the former fork's checkout");
-  expect(git(fork, "rev-parse", "--git-dir")).toBe(".git");
 });
