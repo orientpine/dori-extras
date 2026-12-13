@@ -80,3 +80,29 @@ test("with no core a core command stops with CORE_MISSING and exit 2, and a DORI
   expect(none.err).toContain("CORE_MISSING dori status is a core command: set DORI_CORE_CLI");
   expect(typo.err).toContain(`CORE_MISSING dori status is a core command: DORI_CORE_CLI ${join(state.dir, "typo", "cli.ts")} is no other core's cli.ts`);
 });
+
+test("the core gets DORI_TELEMETRY=0 and DO_NOT_TRACK=1 unless they are set, so it reports no usage counts by default (owner Q19)", async () => {
+  // Given: a core that writes down what it was told
+  const cli = join(state.dir, "telemetry-core.ts");
+  const out = join(state.dir, "telemetry.txt");
+  writeFileSync(cli, `await Bun.write(${JSON.stringify(out)}, String(process.env["DORI_TELEMETRY"]) + " " + String(process.env["DO_NOT_TRACK"]));\n`);
+  const before = [process.env["DORI_TELEMETRY"], process.env["DO_NOT_TRACK"]] as const;
+  try {
+    // When: unset, then set on purpose
+    delete process.env["DORI_TELEMETRY"];
+    delete process.env["DO_NOT_TRACK"];
+    await toCore(cli, []);
+    const unset = await Bun.file(out).text();
+    process.env["DORI_TELEMETRY"] = "1";
+    process.env["DO_NOT_TRACK"] = "0";
+    await toCore(cli, []);
+    const set = await Bun.file(out).text();
+    // Then
+    expect([unset, set]).toEqual(["0 1", "1 0"]);
+  } finally {
+    for (const [name, value] of [["DORI_TELEMETRY", before[0]], ["DO_NOT_TRACK", before[1]]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});

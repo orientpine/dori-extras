@@ -21,7 +21,9 @@ const real = (path: string): string => { try { return realpathSync(path); } catc
  * core too, so this one only waits for the core to end.
  */
 export const toCore = async (cli: string, args: readonly string[], bun = process.execPath): Promise<number> => {
-  const child = Bun.spawn([bun, cli, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: process.env });
+  // the core reports usage counts unless told not to; the owner keeps telemetry out (Q19), so it is off unless set
+  const env = { ...process.env, DORI_TELEMETRY: process.env["DORI_TELEMETRY"] ?? "0", DO_NOT_TRACK: process.env["DO_NOT_TRACK"] ?? "1" };
+  const child = Bun.spawn([bun, cli, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit", env });
   const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
   const handlers = [["SIGTERM", forward("SIGTERM")], ["SIGHUP", forward("SIGHUP")], ["SIGINT", () => {}]] as const;
   for (const [signal, handler] of handlers) process.on(signal, handler);
