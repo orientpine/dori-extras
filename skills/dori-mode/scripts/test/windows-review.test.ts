@@ -27,7 +27,8 @@ test.skipIf(process.platform !== "win32").each(["pwsh"])("review 1 revive execut
   world.panes = [{ pane_id: "w1:p1", workspace_id: "w1", cwd: dir }];
   world.herdrDead = ["w1:p1"];
   recordHerdrSession(dir, "w1:p1", { session, cwd: dir, model: "review/model", at: new Date(0).toISOString() });
-  const deps = depsFor(world, fakeClock(0), dir, { backend: "herdr" });
+  // a chosen model (defaultModel) goes back on revive; a recorded one alone does not since #618 (herdr-revive.test.ts)
+  const deps = depsFor(world, fakeClock(0), dir, { backend: "herdr", defaultModel: "review/model" });
   const base = fakeRunner(world);
   const runner: Runner = async (argv, options) => {
     if (argv[0] === "herdr" && argv[2] === "run") {
