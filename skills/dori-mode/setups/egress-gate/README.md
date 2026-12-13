@@ -337,8 +337,10 @@ Discord's window allows it and is neither recorded nor delivered.
 A non-owner gets a private refusal. The socket worker runs as the intake UID, exclusively creates its fork-answer
 file and invokes intake's `handoffFromEnv`; it cannot issue proof. The answered `ask-<qid>.json` records
 `delivery: "ok"` on worker confirmation or `"failed"` when confirmation fails (`GATE_ASK delivery-failed <qid>`:
-the press is recorded, only the hand-off failed). The worker unit's `PATH` is the intake's own
-(`<bun_dir>:<intake_home>/.local/bin:/usr/local/bin:/usr/bin:/bin`), so `dori send` finds `hc`. A receipt proves the pick,
+the press is recorded, only the hand-off failed). A `HELD` send (the upstream `send` exits 3: the answer may already
+be in the lead's pane and must not be sent again) counts as `"ok"`. The worker unit's `PATH` is the intake's own
+(`<bun_dir>:<intake_home>/.local/bin:/usr/local/bin:/usr/bin:/bin`), so `dori send` finds `hc`; it also sets
+`DORI_TELEMETRY=0` and `DO_NOT_TRACK=1`, since the upstream core it calls reports usage counts otherwise (owner Q19). A receipt proves the pick,
 not delivery. There is no automatic resend; check the private card, receipt and lead queue before manual
 recovery, including if the gate stopped before writing a delivery result. Ordinary intake cards stay direct.
 

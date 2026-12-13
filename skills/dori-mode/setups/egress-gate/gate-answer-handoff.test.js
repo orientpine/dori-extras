@@ -16,6 +16,7 @@ beforeEach(() => {
     export const handoffFromEnv = () => (answer, source) => {
       appendFileSync("calls", JSON.stringify([answer, source]) + "\\n");
       if (process.env.RESULT === "throw") throw Error(answer);
+      if (process.env.RESULT === "exit3") throw Error("send lead exited 3: HELD lead");
       return process.env.RESULT;
     };`);
 });
@@ -46,7 +47,12 @@ test("missing state fails closed for both operations", async () => {
   }
 });
 
-test.each(["HELD", "throw"])("%s is a private failure after the exclusive write", async (result) => {
-  expect(await invoke(card, result)).toEqual(failed);
+test("any other failure is private after the exclusive write", async () => {
+  expect(await invoke(card, "throw")).toEqual(failed);
+  expect(await invoke({ check_qid: card.id })).toEqual([0, "USED\n", ""]);
+});
+
+test.each(["HELD", "exit3"])("%s (the send may have reached the pane, never sent again) counts as handed over", async (result) => {
+  expect(await invoke(card, result)).toEqual(ok);
   expect(await invoke({ check_qid: card.id })).toEqual([0, "USED\n", ""]);
 });
