@@ -157,7 +157,7 @@ class Relay:
             log(acct=acct, req=req, event="handover_failed", code=w.returncode)
             return self.refuse(acct, req, tmp, "could not hand the file to the transcriber")
         home = Path("~" + self.worker).expanduser()
-        src = self.src or str(home / ".dori/src/skills/dori-mode/setups/discord-aoe")
+        src = self.src or str(home / ".dori/extras/skills/dori-mode/setups/discord-aoe")
         inner = [str(Path(src) / "transcribe-job.sh"), str(home / "transcribe/in" / (job + audio.suffix)),
                  str(home / "transcribe/done" / (job + ".txt")), *self.ledger]
         wrap = ("export XDG_RUNTIME_DIR=/run/user/$(id -u) PATH=$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:"

@@ -10,7 +10,7 @@ KillMode=none
 # dori.env would make every session (another Dori's included) run with this Dori's token and inbox. dori reads
 # ~/.dori/dori.env itself; set DORI_CONFIG, DORI_ENV_FILE and DORI_STATE_DIR here (Environment=) for another Dori.
 Environment=PATH=%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.dori/src/skills/dori-mode/setups/discord-aoe/self-restart.sh --start
+ExecStart=%h/.dori/extras/skills/dori-mode/setups/discord-aoe/self-restart.sh --start
 
 [Install]
 WantedBy=default.target

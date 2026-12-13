@@ -10,9 +10,9 @@ EnvironmentFile=-%h/.config/doriterm/bridges.env
 # a unit started from a herdr pane must not hand the pane's identity to hc, whose terminals run the herdr client
 UnsetEnvironment=HERDR_PANE_ID HERDR_SOCKET HERDR_SOCKET_PATH HERDR_SESSION TMUX TMUX_PANE
 ExecStart=%h/.local/bin/doriface-host --state-dir %h/.local/state/doriface-host
-ExecStartPost=%h/.bun/bin/bun %h/.dori/src/skills/dori-mode/setups/doriterm/bridge.ts
+ExecStartPost=%h/.bun/bin/bun %h/.dori/extras/skills/dori-mode/setups/doriterm/bridge.ts
 # hc's core is its own systemd user service (systemd-run), so stopping this unit would leave it and the bridge running
-ExecStopPost=%h/.bun/bin/bun %h/.dori/src/skills/dori-mode/setups/doriterm/bridge.ts stop
+ExecStopPost=%h/.bun/bin/bun %h/.dori/extras/skills/dori-mode/setups/doriterm/bridge.ts stop
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

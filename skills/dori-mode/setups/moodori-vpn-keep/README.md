@@ -203,9 +203,9 @@ MooDori only starts these tasks (`Start-ScheduledTask`) and stops `SecuwayUPort`
 
 ```sh
 install -m 600 /dev/null ~/.dori/vpn-keep.json   # then fill it from config.example.json
-bun ~/.dori/src/skills/dori-mode/setups/moodori-vpn-keep/keep.ts --once   # one check; prints VPN_KEEP_ON and what it did
+bun ~/.dori/extras/skills/dori-mode/setups/moodori-vpn-keep/keep.ts --once   # one check; prints VPN_KEEP_ON and what it did
 systemctl --user stop moodori-vpn-keep 2>/dev/null   # a transient unit of the same name (systemd-run) must go first
-cp ~/.dori/src/skills/dori-mode/setups/moodori-vpn-keep/systemd/moodori-vpn-keep.service ~/.config/systemd/user/
+cp ~/.dori/extras/skills/dori-mode/setups/moodori-vpn-keep/systemd/moodori-vpn-keep.service ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user enable --now moodori-vpn-keep
 tail -f ~/.dori/vpn-keep.log
 ```

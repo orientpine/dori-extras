@@ -34,7 +34,7 @@
       "{text}"
     ],
     "transcribe": [
-      "/home/you/.dori/src/skills/dori-mode/setups/discord-aoe/transcribe.sh",
+      "/home/you/.dori/extras/skills/dori-mode/setups/discord-aoe/transcribe.sh",
       "{file}"
     ]
   },

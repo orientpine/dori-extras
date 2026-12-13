@@ -1,7 +1,7 @@
 // omo extension for a gated Dori: omo's own web_search and webfetch tools, by the same names, go through the gate's web
 // window (owner 2026-10-29 14:55 KST Q379: "쓰는 법은 똑같고 데이터 새는 길만 막음"). A user extension's tool replaces a
 // builtin tool of the same name. Enable per account with one file, ~/.omo/agent/extensions/dori-web-window.js:
-//   export { default } from "file:///home/<account>/.dori/src/skills/dori-mode/setups/egress-gate/omo-web-window.js";
+//   export { default } from "file:///home/<account>/.dori/extras/skills/dori-mode/setups/egress-gate/omo-web-window.js";
 import http from "node:http";
 
 const WINDOW = () => new URL(process.env.DORI_WEB_WINDOW || "http://127.0.0.1:3131");

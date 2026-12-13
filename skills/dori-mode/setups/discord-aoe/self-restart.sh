@@ -2,7 +2,7 @@
 # Restart an aoe agent session (default: the Dori itself) and type a first prompt into it.
 # Schedule it detached so it outlives the session it restarts:
 #   systemd-run --user --on-active=20 --unit=dori-self-restart-$(date +%s) \
-#     ~/.dori/src/skills/dori-mode/setups/discord-aoe/self-restart.sh
+#     ~/.dori/extras/skills/dori-mode/setups/discord-aoe/self-restart.sh
 # usage: self-restart.sh [--start] [aoe-id] [tmux-session] [prompt]     (prompt "" types nothing)
 #
 # systemd user units get a bare PATH without ~/.bun/bin, so a restarted pane can fail to find the agent

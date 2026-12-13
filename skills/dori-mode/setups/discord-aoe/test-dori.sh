@@ -12,7 +12,7 @@ export XDG_RUNTIME_DIR="$T/run"
 mkdir -p "$HOME/.bun/bin" "$HOME/.dori"
 REAL_BUN=$(command -v bun)
 export REAL_BUN
-ln -s "$R" "$HOME/.dori/src"
+ln -s "$R" "$HOME/.dori/extras"
 unset DORI_CONFIG DORI_ENV_FILE DORI_LEAD_PANE HC_SESSION HC_SOCKET || true
 # another instance's state dir, which the launcher must drop for the account's own config
 export DORI_STATE_DIR="$T/other-instance-state"

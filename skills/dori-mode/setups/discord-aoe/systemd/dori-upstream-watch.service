@@ -8,6 +8,6 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=-%h/.dori/dori.env
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/python3 -I %h/.dori/src/skills/dori-mode/setups/discord-aoe/upstream-watch.py
+ExecStart=/usr/bin/python3 -I %h/.dori/extras/skills/dori-mode/setups/discord-aoe/upstream-watch.py
 TimeoutStartSec=300
 Nice=10

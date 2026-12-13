@@ -112,7 +112,7 @@ test("dori.sh checks the core before the real dori CLI can call hc", async () =>
   writeFileSync(join(dir, ".dori", "config.json"), JSON.stringify({ runtime: "hc", leadPane: leadOverride.startsWith("DORI_LEAD_TMUX") ? "aoe_Dori_12345678" : leadOverride ? "w1:p2" : "hc:t7" }));
   writeFileSync(join(dir, ".dori", "dori.env"), `HC_SESSION=agents\n${leadOverride}`);
   writeFileSync(join(dir, "wrong.env"), "HC_SESSION=foreign\n");
-  writeFileSync(join(bin, "dori"), `#!/bin/sh\nexec "$HOME/.bun/bin/bun" "$HOME/.dori/src/skills/dori-mode/scripts/src/cli.ts" "$@"\n`, { mode: 0o700 });
+  writeFileSync(join(bin, "dori"), `#!/bin/sh\nexec "$HOME/.bun/bin/bun" "$HOME/.dori/extras/skills/dori-mode/scripts/src/cli.ts" "$@"\n`, { mode: 0o700 });
   writeFileSync(join(bin, "systemctl"), `#!/bin/sh\nprintf 'systemctl %s\\n' "$*"\n`, { mode: 0o700 });
   writeFileSync(join(bin, "hc"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$HOME/hc-calls"\ncase "$2" in ls) printf '{"terminals":[]}' ;; get) printf '{"error":{"kind":"not_found","message":"no such terminal"}}' >&2; exit 3 ;; esac\n`, { mode: 0o700 });
   const child = Bun.spawn(["bash", join(import.meta.dir, "../../setups/discord-aoe/dori.sh")], {
