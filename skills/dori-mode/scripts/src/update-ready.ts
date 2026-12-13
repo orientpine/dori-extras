@@ -1,9 +1,12 @@
 import type { UpdateService } from "./config.ts";
 import type { Clock, Runner } from "./run.ts";
+import { restartTerminal } from "./update-terminal.ts";
 
-export type RestartDeps = { readonly systemctl: Runner; readonly clock: Clock; readonly timeoutSec: number };
+// repo: the clone the service runs from; a terminal is restarted only when its program runs code from it
+export type RestartDeps = { readonly systemctl: Runner; readonly clock: Clock; readonly timeoutSec: number; readonly repo: string };
 
 export const restartService = async (deps: RestartDeps, service: UpdateService): Promise<string | undefined> => {
+  if (service.terminal) return restartTerminal({ run: deps.systemctl, clock: deps.clock, timeoutSec: deps.timeoutSec, repo: deps.repo }, service);
   const pattern = service.ready ? new RegExp(service.ready) : undefined;
   const file = Bun.file(service.log);
   let offset = service.log && await file.exists() ? file.size : 0;

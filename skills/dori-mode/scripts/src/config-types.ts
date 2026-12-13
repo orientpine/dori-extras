@@ -7,8 +7,10 @@ import type { HeavyQueue } from "./config-heavy.ts";
 import type { DiscordWords } from "./config-discord.ts";
 import type { Reviewers, MergeGate, Scorecard, Explore, Handover, BacklogSettings } from "./config-workflow-types.ts";
 
+// one of unit (a systemd user unit) or terminal (an hc label selector, e.g. dori.role=duty-loop); the other is ""
 export type UpdateService = {
   readonly unit: string;
+  readonly terminal: string;
   readonly paths: readonly string[];
   readonly log: string;
   readonly ready: string;
@@ -18,6 +20,7 @@ export type UpdateFollow = {
   readonly branch: string;
   readonly check: readonly (readonly string[])[];
   readonly checkTimeoutSec: number;
+  readonly services: readonly UpdateService[];
 };
 export type UpdateConfig = {
   readonly repo: string;

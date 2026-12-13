@@ -3,14 +3,14 @@ import { join } from "node:path";
 import { isOmoExecutable } from "./executable.ts";
 import { isRuntimeKind, type Ran, run, type Runner, type RunOptions } from "./run.ts";
 import { supervisionProblem } from "./supervision.ts";
-import type { ArgvTemplate, DoriConfig } from "./config-types.ts";
+import type { ArgvTemplate, DoriConfig, UpdateService } from "./config-types.ts";
 import { defaultConfig } from "./config-defaults.ts";
 import { OWNER_SPEECHES } from "./config-discord.ts";
 import { heavyDynamicProblem, heavyQueueProblem } from "./config-heavy.ts";
 import { ConfigError } from "./config-validation.ts";
 import { configPath, expandHome } from "./config-env.ts";
 import { parseBridges } from "./config-alert-bridge.ts";
-import { followProblem } from "./update-follow.ts";
+import { followProblem, servicesProblem } from "./update-follow.ts";
 
 export * from "./config-heavy.ts";
 export * from "./config-discord.ts";
@@ -140,7 +140,10 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
   const leadPane = envLead ?? merged.leadPane;
   // https://github.com/sisyphuslabs/dori-superagent/pull/284: dori.sh and doriterm read the lead as written.
   if (leadRuntime === "hc" && leadPane && (typeof leadPane !== "string" || !leadPane.startsWith("hc:"))) throw new ConfigError(`${path}: with leadRuntime "hc" write the lead as hc:<terminal>, not ${JSON.stringify(leadPane)}: the attach helpers read it as written`);
-  const followBad = followProblem(raw.update?.follow);
+  // a follow entry with no check would fast-forward blind: it is left out with one line, never followed
+  const unchecked = (i: number, repo: string): [] => { warn(`CONFIG_FOLLOW_UNCHECKED update.follow[${i}] (${repo}) has no check, so it is not followed: set update.follow[${i}].check (${path})`); return []; };
+  const service = (s: Partial<UpdateService>, paths: readonly string[]): UpdateService => ({ unit: s.unit ?? "", terminal: s.terminal ?? "", paths: s.paths ?? paths, log: expandHome(s.log ?? "", home), ready: s.ready ?? "" });
+  const followBad = servicesProblem(raw.update?.services, "update.services") ?? followProblem(raw.update?.follow);
   if (followBad) throw new ConfigError(`${path}: ${followBad}`);
   const repo = raw.update?.repo ? expandHome(raw.update.repo, home) : (await run(["git", "-C", import.meta.dir, "rev-parse", "--show-toplevel"])).out || base.update.repo;
   return {
@@ -149,7 +152,7 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
     stateDir,
     heavyHoldDir,
     watchLog: expandHome(raw.watchLog ?? join(stateDir, "lanes.log"), home),
-    update: { ...merged.update, repo, alertPane: raw.update?.alertPane ?? leadPane, services: merged.update.services.map((s) => ({ ...s, paths: s.paths ?? ["skills/dori-mode/scripts/src/"], log: expandHome(s.log ?? "", home), ready: s.ready ?? "" })), follow: merged.update.follow.map((f) => ({ repo: expandHome(f.repo, home), branch: f.branch ?? "main", check: f.check ?? [], checkTimeoutSec: f.checkTimeoutSec ?? 900 })) },
+    update: { ...merged.update, repo, alertPane: raw.update?.alertPane ?? leadPane, services: merged.update.services.map((s) => service(s, ["skills/dori-mode/scripts/src/"])), follow: merged.update.follow.flatMap((f, i) => f.check?.length ? [{ repo: expandHome(f.repo, home), branch: f.branch ?? "main", check: f.check, checkTimeoutSec: f.checkTimeoutSec ?? 900, services: (f.services ?? []).map((s) => service(s, ["src/"])) }] : unchecked(i, f.repo)) },
     defaultCwd: expandHome(merged.defaultCwd, home),
     handover: { ...merged.handover, inbox: expandHome(merged.handover.inbox, home) },
     sessionsDir: expandHome(merged.sessionsDir, home),

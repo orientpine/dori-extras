@@ -177,7 +177,7 @@ test("expands update paths and defaults watchLog and alertPane when config overr
     expect(config.watchLog).toBe("/home/ana/custom-state/lanes.log");
     expect(config.update.repo).toBe("/home/ana/clone");
     expect(config.update.alertPane).toBe("lead");
-    expect(config.update.services).toEqual([{ unit: "test", log: "/home/ana/service.log", paths: ["skills/dori-mode/scripts/src/"], ready: "" }]);
+    expect(config.update.services).toEqual([{ unit: "test", terminal: "", log: "/home/ana/service.log", paths: ["skills/dori-mode/scripts/src/"], ready: "" }]);
     expect(config.update.readyTimeoutSec).toBe(60);
   } finally { fixture.done(); }
 });

@@ -14,5 +14,5 @@ export const knownConfigKeys = (): string[] => configKeys({
   ...defaultConfig(),
   bridges: [{ name: "", account: "", stateDir: "", files: [] }],
   hooks: { threadReply: [], threadDone: [], transcribe: [] },
-  update: { ...defaultConfig().update, services: [{ unit: "", paths: [], log: "", ready: "" }], follow: [{ repo: "", branch: "", check: [], checkTimeoutSec: 0 }] },
+  update: { ...defaultConfig().update, services: [{ unit: "", terminal: "", paths: [], log: "", ready: "" }], follow: [{ repo: "", branch: "", check: [], checkTimeoutSec: 0, services: [{ unit: "", terminal: "", paths: [], log: "", ready: "" }] }] },
 });

@@ -44,7 +44,7 @@ beforeEach(() => {
   };
   deps = {
     config: { ...defaultConfig(), stateDir: state.dir, watchLog: join(state.dir, "lanes.log"), update: {
-      ...defaultConfig().update, repo: state.dir, services: [{ unit: "dori-test", paths: ["skills/dori-mode/scripts/src/"], log: join(state.dir, "service.log"), ready: "^READY$" }],
+      ...defaultConfig().update, repo: state.dir, services: [{ unit: "dori-test", terminal: "", paths: ["skills/dori-mode/scripts/src/"], log: join(state.dir, "service.log"), ready: "^READY$" }],
       readyTimeoutSec: 1, alertPane: "test-pane",
     } },
     configPath: join(state.dir, "config.json"), git, systemctl,
@@ -135,7 +135,7 @@ test("includes new keys in the failure alert but not keys explicitly set", async
 test("checks activity without a log when ready is empty", async () => {
   // Given
   baseline();
-  deps = { ...deps, config: { ...deps.config, update: { ...deps.config.update, services: [{ unit: "dori-test", paths: ["skills/"], log: "", ready: "" }] } } };
+  deps = { ...deps, config: { ...deps.config, update: { ...deps.config.update, services: [{ unit: "dori-test", terminal: "", paths: ["skills/"], log: "", ready: "" }] } } };
   // When
   await applyUpdate(deps, options);
   // Then
@@ -272,7 +272,7 @@ test("follows update.branch when the clone tracks another branch", async () => {
 test("attempts the next matched service when the first restart fails", async () => {
   // Given
   baseline();
-  const second = { unit: "second", paths: ["skills/"], log: "", ready: "" };
+  const second = { unit: "second", terminal: "", paths: ["skills/"], log: "", ready: "" };
   deps = { ...deps, config: { ...deps.config, update: { ...deps.config.update, services: [...deps.config.update.services, second] } },
     systemctl: async (args) => { calls.push([...args]); return { code: args.includes("dori-test") ? 1 : 0, out: "", err: args.includes("dori-test") ? "failed" : "" }; } };
   // When

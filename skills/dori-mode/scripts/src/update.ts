@@ -153,22 +153,22 @@ const applyLocked = async (deps: UpdateDeps, options: UpdateOptions, { emit, ale
     for (const line of notices) emit(line);
     for (const service of config.update.services) {
       if (!service.paths.some((prefix) => changed.some((name) => name.startsWith(prefix)))) continue;
-      if (options.dryRun) { deps.print(`DRY_RUN restart ${service.unit} ${head.slice(0, 7)}`); continue; }
+      if (options.dryRun) { deps.print(`DRY_RUN restart ${(service.unit || service.terminal)} ${head.slice(0, 7)}`); continue; }
       let reason: string | undefined;
       try {
-        reason = await restartService({ systemctl: deps.systemctl, clock: deps.clock, timeoutSec: config.update.readyTimeoutSec }, service);
+        reason = await restartService({ systemctl: deps.systemctl, clock: deps.clock, timeoutSec: config.update.readyTimeoutSec, repo: config.update.repo }, service);
       } catch (error) {
         if (!(error instanceof Error)) throw error;
         reason = error.message;
       }
       if (reason) {
-        const line = `RESTART_FAIL ${service.unit} ${reason}`;
+        const line = `RESTART_FAIL ${(service.unit || service.terminal)} ${reason}`;
         failures.push(line);
         results.push(line);
         emit(line);
       } else {
-        restarted.push(service.unit);
-        const line = `RESTARTED ${service.unit} ${head.slice(0, 7)}`;
+        restarted.push((service.unit || service.terminal));
+        const line = `RESTARTED ${(service.unit || service.terminal)} ${head.slice(0, 7)}`;
         results.push(line);
         emit(line);
       }
