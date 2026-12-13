@@ -419,7 +419,7 @@ test("in upstream main, a root-only change comes only with something to check (t
     71: ["src/cli.ts"], // a command the extras already hand over (status) is no news; a new one (sweep) is
   };
   json("prs.json", [main(60, "fix(send): keep a failed flush from stopping delivery"), main(61, "chore: bump the version"), main(62, "feat(telemetry): anonymous usage counts"), main(63, "refactor: tidy a module"), main(64, "docs: a guide"), main(65, "fix(send): hold delivery in both stacks"), main(66, "feat: anonymous usage counts like omo"), main(67, "fix(send): keep the duty tick alive"), main(68, "fix(herdr): retry lost sends"), main(70, "fix(send): repair delivery tracking"), main(71, "feat: two commands")]);
-  for (const [n, paths] of Object.entries(files)) json(`files-${n}.json`, paths.map((filename) => ({ filename, patch: n === "71" ? '@@ -1 +1,3 @@\n+  "status",\n+  "sweep",' : "@@ -0,0 +1 @@\n+x", status: "modified", changes: 1 })));
+  for (const [n, paths] of Object.entries(files)) json(`files-${n}.json`, paths.map((filename) => ({ filename, patch: n === "71" ? '@@ -21,1 +21,3 @@\n const COMMANDS = new Set([\n+  "status",\n+  "sweep",' : "@@ -0,0 +1 @@\n+x", status: "modified", changes: 1 })));
   mkdirSync(join(src, "skills/dori-mode/scripts/src"), { recursive: true });
   writeFileSync(join(src, "skills/dori-mode/scripts/src/core-cli.ts"), 'export const CORE_COMMANDS = new Set(["up", "status"]);\n');
   json("issues.json", []);
@@ -442,8 +442,8 @@ test("in upstream main, a root-only change comes only with something to check (t
 
 test("a main PR the old watcher put aside is classified once more: a skills/ change is a port then; a root-only one the core follows, a decided, a docs or a ported one is not sent", async () => {
   const main = (number: number, title: string) => ({ number, title, url: `${UP}/pull/${number}`, mergedAt: "2026-11-02T00:00:00Z", mergeCommit: { oid: `${number}`.padStart(40, "9") }, body: "" });
-  json("prs.json", [main(17, "docs(readme): avatar"), main(21, "feat(telemetry): anonymous usage counts"), main(34, "fix: deliver to omo panes started with pane run"), main(84, "fix(send): wait for the pane"), main(90, "fix(dori-mode): a port we did"), main(63, "fix(send): deliver to an omo herdr calls working"), main(47, "fix(send): a herdr fix our code cites"), main(91, "fix(herdr): hold delivery in both stacks")]);
-  const files: Record<number, string[]> = { 17: ["README.md"], 21: ["src/telemetry.ts"], 34: ["src/harness.ts"], 84: ["src/herdr.ts"], 90: ["skills/dori-mode/scripts/src/a.ts"], 63: ["src/herdr.ts"], 47: ["src/herdr.ts"], 91: ["skills/dori-mode/scripts/src/panes.ts", "src/herdr.ts"] };
+  json("prs.json", [main(17, "docs(readme): avatar"), main(21, "feat(telemetry): anonymous usage counts"), main(34, "fix: deliver to omo panes started with pane run"), main(84, "fix(send): wait for the pane"), main(90, "fix(dori-mode): a port we did"), main(63, "fix(send): deliver to an omo herdr calls working"), main(47, "fix(send): a herdr fix our code cites"), main(91, "fix(herdr): hold delivery in both stacks"), main(95, "fix(send): count deliveries")]);
+  const files: Record<number, string[]> = { 17: ["README.md"], 21: ["src/telemetry.ts"], 34: ["src/harness.ts"], 84: ["src/herdr.ts"], 90: ["skills/dori-mode/scripts/src/a.ts"], 63: ["src/herdr.ts"], 47: ["src/herdr.ts"], 91: ["skills/dori-mode/scripts/src/panes.ts", "src/herdr.ts"], 95: ["skills/dori-mode/scripts/src/b.ts", "src/telemetry.ts"] };
   for (const [n, paths] of Object.entries(files)) json(`files-${n}.json`, paths.map((filename) => ({ filename, patch: "@@ -0,0 +1 @@\n+x", status: "modified", changes: 1 })));
   json("issues.json", []);
   writeFileSync(join(gh, "commits.jsonl"), "");
@@ -455,18 +455,18 @@ test("a main PR the old watcher put aside is classified once more: a skills/ cha
     "pr:34": { class: "3", why: "자율 범위가 바뀜(loop), 이슈 #31, #32 닫음", at },
     "pr:84": { class: "2", why: "skills/ 밖만 바뀜(루트 하네스·문서), 이슈 #56 닫음", at },
     "pr:90": { class: "4", why: "skills/ 1파일 바뀜", at },
-    // put aside by its herdr title, files unread: reviewed once like the rest; one our code cites is already here
-    "pr:63": { class: "2", why: "herdr 하네스", at },
+    "pr:63": { class: "2", why: "herdr 하네스", at }, // put aside by its herdr title, files unread: reviewed once like the rest; one our code cites is already here
     "pr:47": { class: "2", why: "herdr 하네스, 이슈 #54 닫음", at },
-    // its files were never read: it changes skills/ too, so it is a port now, sent once
-    "pr:91": { class: "2", why: "herdr 하네스", at },
+    "pr:91": { class: "2", why: "herdr 하네스", at }, // its files were never read: it changes skills/ too, so it is a port now, sent once
+    "pr:95": { class: "4", why: "skills/ 1파일 바뀜; 살필 것: 원격 측정(src/telemetry.ts)도 바뀜, 그 부분은 안 들임(형 Q19)", at }, // sent before: the telemetry check alone now
   }, minor: [], fails: 0 }));
   expect((await run()).code).toBe(0);
-  expect(inbox().filter((x) => x["kind"] === "upstream-change").map((x) => [x["item"], x["class"]])).toEqual([["pr:91", "4"]]);
+  expect(inbox().filter((x) => x["kind"] === "upstream-change").map((x) => [x["item"], x["class"]])).toEqual([["pr:91", "4"], ["pr:95", "4"]]);
   expect(inbox().find((x) => x["item"] === "pr:91")!["content"]).toContain("이식 레인");
+  expect(((r) => [r["id"], r["content"]!.includes("이식은 없고"), r["content"]!.includes("이식 레인")])(inbox().find((x) => x["item"] === "pr:95")!)).toEqual(["upstream-pr-95-telemetry-check", true, false]);
   expect(seen()["pr:21"]!.class).toBe("decided");
   expect((await run()).out).toContain("inbox_lines=0");
-  expect(inbox().filter((x) => x["kind"] === "upstream-change")).toHaveLength(1);
+  expect(inbox().filter((x) => x["kind"] === "upstream-change")).toHaveLength(2);
 });
 
 test("a dependency added to a skills package.json is noted for the lane whatever its version spec; version and scripts lines are not", async () => {

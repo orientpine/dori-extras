@@ -56,3 +56,11 @@ test("old telemetry records (class 2 not brought in, or a class 4 that left tele
   const records = [{ class: "2", why: "원격 측정은 안 들임(형 Q19)", at }, { class: "4", why: "루트 하네스 2파일만 바뀜(skills/ 없음); 살필 것: 원격 측정(src/telemetry.ts)도 바뀜, 그 부분은 안 들임(형 Q19)", at }, { class: "2", why: "원격 측정은 안 들임(형 Q19)", at, q19: true }, { class: "4", why: "skills/ 1파일 바뀜", at }];
   expect(call("[w.old_root(r) for r in a]", records)).toEqual([true, true, false, false]);
 });
+
+test("a telemetry guard taken out of root code is checked; a prompt that names telemetry is not; a quoted list other than COMMANDS names no command", () => {
+  expect(classify("fix: simpler harness", { "src/harness.ts": '@@ -3,2 +3 @@\n-  if (env.DO_NOT_TRACK === "1") return;\n   send();' })[0]).toBe("4");
+  expect(classify("docs: the lead prompt", { "prompts/lead.md": "@@ -1 +1,2 @@\n+Telemetry stays off here." })).toEqual(["2", "core가 그대로 따라옴(루트 하네스 1파일)"]);
+  expect(classify("feat: a quiet flag", { "src/cli.ts": '@@ -80,3 +80,4 @@\n const FLAGS = [\n   "json",\n+  "quiet",\n ];' })).toEqual(["2", "core가 그대로 따라옴(루트 하네스 1파일)"]);
+  // a hunk that starts inside COMMANDS (its opener above the hunk) is the list when its context names a known command
+  expect(classify("feat: sweep", { "src/cli.ts": '@@ -25,2 +25,3 @@\n   "up",\n+  "sweep",\n   "role",' })[1]).toContain("새 core 명령(sweep)");
+});
