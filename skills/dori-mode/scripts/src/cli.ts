@@ -46,11 +46,16 @@ import { imageCommands } from "./image.ts";
 
 await resolveInstance(process.cwd());
 await loadEnvFile(envFilePath());
-// an upstream-only command goes to the core before this CLI reads its config or its flags (one dori for both)
+// an upstream-only command goes to the core before this CLI reads its config or its flags (one dori for both), with the
+// instance and dori.env values resolved above
 const first = process.argv[2] ?? "";
 if (CORE_COMMANDS.has(first)) {
-  const core = coreCli(process.env);
-  if (!core) { console.error(`CORE_MISSING dori ${first} is a core command: set DORI_CORE_CLI to the core's src/cli.ts (~/.dori/core or ~/.dori-up/src)`); process.exit(2); }
+  const core = coreCli(process.env, import.meta.path);
+  if (!core) {
+    const set = process.env["DORI_CORE_CLI"];
+    console.error(`CORE_MISSING dori ${first} is a core command: ${set ? `DORI_CORE_CLI ${set} is no other core's cli.ts` : "set DORI_CORE_CLI to the core's src/cli.ts (~/.dori/core or ~/.dori-up/src)"}`);
+    process.exit(2);
+  }
   process.exit(await toCore(core, process.argv.slice(2)));
 }
 const config = await loadConfig().catch((e: unknown) => (e instanceof ConfigError ? die(`CONFIG_INVALID ${e.message}`, 2) : Promise.reject(e)));
