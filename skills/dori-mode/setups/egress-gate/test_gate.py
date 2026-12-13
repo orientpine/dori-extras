@@ -5586,6 +5586,8 @@ class AnswerUnitTests(unittest.TestCase):
             unit = Path(dest, "dori-gate-answer@.service").read_text().splitlines()
         self.assertEqual([line for line in unit if line.startswith("Environment=PATH=")],
                          ["Environment=PATH=/home/i/.bun/bin:/home/i/.local/bin:/usr/local/bin:/usr/bin:/bin"])
+        # the core it calls (DORI_UPSTREAM_CLI) reports usage counts unless told not to (owner Q19)
+        self.assertLessEqual({"Environment=DORI_TELEMETRY=0", "Environment=DO_NOT_TRACK=1"}, set(unit))
 
 
 class FirewallTemplateTests(unittest.TestCase):
