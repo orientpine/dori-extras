@@ -166,13 +166,19 @@ export const holdLock = async <T>(lock: string, what: string, key: string, body:
 // Unlike takeLock, the file is permanent and never removed: with two shared holders, one that removed it on release would
 // let the handover take a new file while the other still sends (challenge r8). The kernel lets go when a holder exits.
 // Undefined: another holder has it in the other mode. Windows: share modes (a shared opener lets others read, an
-// exclusive one shares nothing), as takeWindowsLock does for its own lock.
-export const holdAdmission = (lock: string, mode: "shared" | "exclusive"): (() => void) | undefined => {
+// exclusive one shares nothing), as takeWindowsLock does for its own lock. inheritable (Windows only): the processes this
+// one starts while it holds the lock inherit the handle, so the lock lasts until the last of them is gone, as a flock fd
+// does on Unix when its holder starts a command (kakao.lock, kakao-watch.ts --bounded).
+export const holdAdmission = (lock: string, mode: "shared" | "exclusive", inheritable = false): (() => void) | undefined => {
   mkdirSync(dirname(lock), { recursive: true });
   if (process.platform === "win32") {
     kernel32 ??= openKernel32();
     const k = kernel32.symbols;
-    const handle = k.CreateFileW(Buffer.from(`${lock}\0`, "utf16le"), mode === "shared" ? GENERIC_READ : GENERIC_READ | GENERIC_WRITE, mode === "shared" ? FILE_SHARE_READ : 0, null, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, null);
+    // SECURITY_ATTRIBUTES (x64): nLength, lpSecurityDescriptor (null: the default), bInheritHandle
+    const attributes = Buffer.alloc(24);
+    attributes.writeUInt32LE(24, 0);
+    attributes.writeUInt32LE(1, 16);
+    const handle = k.CreateFileW(Buffer.from(`${lock}\0`, "utf16le"), mode === "shared" ? GENERIC_READ : GENERIC_READ | GENERIC_WRITE, mode === "shared" ? FILE_SHARE_READ : 0, inheritable ? attributes : null, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, null);
     if (handle === -1n) {
       const code = k.GetLastError();
       if (code === ERROR_SHARING_VIOLATION || code === ERROR_ACCESS_DENIED) return undefined;

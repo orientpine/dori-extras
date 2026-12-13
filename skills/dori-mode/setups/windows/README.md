@@ -44,6 +44,8 @@ dori serve --only watch --only dead-panes --log C:\dori-logs\serve.log
 
 The log directory is prepared and checked before a child starts. Each loop's output is tagged, and a loop that exits is restarted with bounded backoff. Each loop starts with the environment of the instance `serve` selected. The host guard is not among the loops on Windows: its sampler reads load, memory and disk with Unix tools.
 
+A Dori with its own KakaoTalk account gets one more loop, `kakao`: the KakaoTalk watcher (`setups/discord-aoe/kakao-watch.ts`, what `dori-kakao-watch.service` runs on Linux). It is there only when `DORI_KAKAO_SELF_ID` is set in the instance's `dori.env`; restart `serve` (or its task) after setting it. Install agent-messenger with `npm install -g agent-messenger` and sign the account in first ([KakaoTalk](../discord-aoe/README.md#kakaotalk)). Each KakaoTalk call runs through `kakao-watch.ts --bounded`, which holds `<state dir>\kakao.lock` (opened sharing nothing in place of Unix `flock`, and inherited by the call's processes), waits 120 s for it at most (then `KAKAO_LOCK_BUSY`; a lock that stays busy raises `KAKAO_LOCK_STUCK` in the lead's inbox) and ends the call's whole process tree at its limit (`taskkill /T /F`) ([KakaoTalk](../discord-aoe/README.md#kakaotalk), Native Windows); the attestation socket, a Linux abstract socket, stays off (`KAKAO_PROOF_OFF win32`).
+
 For logon startup:
 
 ```powershell

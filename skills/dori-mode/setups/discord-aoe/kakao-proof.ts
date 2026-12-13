@@ -126,8 +126,14 @@ const finish = (socket: Bun.Socket<Connection>, reply: KakaoProofReply): void =>
   socket.end(`${JSON.stringify(reply)}\n`);
 };
 
-export function startKakaoProofSocket(name: string, rows: Map<string, KakaoProofRow>, log: (line: string) => void): Bun.UnixSocketListener<Connection> | null {
+// The socket is in Linux's abstract namespace, which native Windows does not have: there the watcher says so once and
+// watches without it (the egress gate that asks it runs on Linux only).
+export function startKakaoProofSocket(name: string, rows: Map<string, KakaoProofRow>, log: (line: string) => void, platform: string = process.platform): Bun.UnixSocketListener<Connection> | null {
   if (name === "off") return null;
+  if (platform === "win32") {
+    log("KAKAO_PROOF_OFF win32: no abstract Unix sockets on native Windows");
+    return null;
+  }
   try {
     const listener = Bun.listen<Connection>({
       unix: `\0${name}`,

@@ -156,7 +156,8 @@ const serveCommand: Command = async (context) => {
     return;
   }
   const only = new Set(Array.isArray(flags.values.only) ? flags.values.only : []);
-  const loops = serveLoops(process.execPath, cli, sessionWatch).filter((l) => !only.size || only.has(l.tag));
+  const kakaoWatch = process.env["DORI_KAKAO_SELF_ID"] ? fileURLToPath(new URL("../../setups/discord-aoe/kakao-watch.ts", cliUrl)) : undefined;
+  const loops = serveLoops(process.execPath, cli, sessionWatch, process.platform, kakaoWatch).filter((l) => !only.size || only.has(l.tag));
   const log = opt("log") ?? join(config.stateDir, "serve.log");
   console.log(`SERVE_READY ${loops.map((l) => l.tag).join(",")} log ${log}`);
   await serve(loops, { start: spawnLoop, log: fileLog(log, realClock), clock: realClock });

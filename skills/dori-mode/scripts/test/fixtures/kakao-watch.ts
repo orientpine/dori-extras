@@ -17,9 +17,10 @@ const scratch = () => {
 export const msg = (log_id: string, author_id: number, message: string) => ({ log_id, author_id, author_name: `u${author_id}`, message, sent_at: -86_400 });
 export type Msg = ReturnType<typeof msg>;
 
+// The Unix path (underLock) whatever the host: tests of the native Windows path set platform themselves.
 export const setup = (files: { rooms?: object; cursors?: object; marked?: object }, env: Record<string, string> = {}) => {
   const dir = scratch();
-  const o = kakaoOptions({ DORI_KAKAO_STATE_DIR: dir, DORI_KAKAO_INBOX: join(dir, "inbox.jsonl"), DORI_KAKAO_SELF_ID: "9", DORI_KAKAO_OWNER_ID: "1", DORI_KAKAO_MENTION: "dori", DORI_KAKAO_POLL_MS: "1000", DORI_KAKAO_SWEEP_MS: "60000", AGENT_MESSENGER_CONFIG_DIR: join(dir, "am"), ...env });
+  const o = kakaoOptions({ DORI_KAKAO_STATE_DIR: dir, DORI_KAKAO_INBOX: join(dir, "inbox.jsonl"), DORI_KAKAO_SELF_ID: "9", DORI_KAKAO_OWNER_ID: "1", DORI_KAKAO_MENTION: "dori", DORI_KAKAO_POLL_MS: "1000", DORI_KAKAO_SWEEP_MS: "60000", AGENT_MESSENGER_CONFIG_DIR: join(dir, "am"), ...env }, "linux");
   if (files.rooms) writeFileSync(o.rooms, JSON.stringify(files.rooms));
   if (files.cursors) writeFileSync(o.cursors, JSON.stringify(files.cursors));
   if (files.marked) writeFileSync(o.marked, JSON.stringify(files.marked));

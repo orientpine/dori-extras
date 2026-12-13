@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { holdAdmission } from "../../scripts/src/checkpoint-lock.ts";
 import { envFilePath, loadEnvFile, resolveInstance } from "../../scripts/src/config.ts";
 import { appendInboxRow } from "../../scripts/src/inbox-append.ts";
 import { run, type Ran, type Runner } from "../../scripts/src/run.ts";
@@ -30,6 +31,8 @@ export type KakaoOptions = {
   readonly discoverMs: number;
   readonly newRoomBacklogS: number;
   readonly authFails: number;
+  // process.platform, or the platform a test runs the watcher as: native Windows takes kakao.lock its own way (boundedArgv, runBounded)
+  readonly platform: string;
 };
 // cursors: newest log id taken into the inbox; marked: newest log id a mark-read succeeded for. They differ while a
 // mark-read is pending, failed (retried at retryAt, backing off) or re-armed by a sweep. gaveUp: the log id whose mark
@@ -86,14 +89,14 @@ export const BOUNDED = 'timeout -k 5 "$0" "$@" & t=$!; wait "$t"; rc=$?; env kil
 export const underLock = (lock: string, limitS: number, argv: readonly string[]): string[] =>
   ["flock", "-w", String(LOCK_WAIT_S), "-E", String(LOCK_BUSY), lock, "sh", "-c", BOUNDED, String(limitS), ...argv];
 const locked = (runner: Runner, o: KakaoOptions, limitS: number, argv: readonly string[]) =>
-  runner(underLock(o.lock, limitS, argv), { timeoutMs: (LOCK_WAIT_S + limitS + 30) * 1000 });
+  runner(o.platform === "win32" ? boundedArgv(o.lock, limitS, argv) : underLock(o.lock, limitS, argv), { timeoutMs: (LOCK_WAIT_S + limitS + 30) * 1000 });
 
 const positive = (value: string | undefined, fallback: number): number => {
   const n = Number(value ?? fallback);
   if (!Number.isFinite(n) || n <= 0) throw new Error("Kakao intervals must be positive");
   return n;
 };
-export const kakaoOptions = (env: Record<string, string | undefined>): KakaoOptions => {
+export const kakaoOptions = (env: Record<string, string | undefined>, platform: string = process.platform): KakaoOptions => {
   const stateDir = env["DORI_STATE_DIR"] || join(homedir(), ".dori", "state");
   const dir = env["DORI_KAKAO_STATE_DIR"] || stateDir;
   return {
@@ -114,7 +117,73 @@ export const kakaoOptions = (env: Record<string, string | undefined>): KakaoOpti
     discoverMs: positive(env["DORI_KAKAO_DISCOVER_MS"], 20_000),
     newRoomBacklogS: positive(env["DORI_KAKAO_NEW_ROOM_BACKLOG_S"], 600),
     authFails: positive(env["DORI_KAKAO_AUTH_FAILS"], 3),
+    platform,
   };
+};
+
+// Every agent-messenger call on the account holds <state dir>/kakao.lock: two logins on one device evict each other. It is
+// the fork's kernel lock on that file, which is never removed (holdAdmission): flock(2) on Unix, the very lock that
+// `flock <lock> agent-messenger ...` and kakao-system/kakao.py take, and on native Windows, which has no flock, an open
+// that shares nothing, inherited by the processes the holder starts (as the flock fd is). The kernel lets go when the
+// last holder is gone. Waits while another holder has it, until `until`; then undefined.
+export const takeKakaoLock = async (lock: string, until: number = Infinity): Promise<(() => void) | undefined> => {
+  for (;;) {
+    const release = holdAdmission(lock, "exclusive", true);
+    if (release || Date.now() >= until) return release;
+    await Bun.sleep(50);
+  }
+};
+
+// Native Windows has none of flock(1), sh and timeout(1): there every call runs as `kakao-watch.ts --bounded <lock>
+// <limit> <command...>` (runBounded), the counterpart of underLock's `flock -w -E <lock> sh -c BOUNDED`. Unix keeps
+// underLock: kakao-system/kakao.py and every send take the same flock with the same bounds.
+export const boundedArgv = (lock: string, limitS: number, argv: readonly string[]): string[] => [process.execPath, import.meta.path, "--bounded", lock, String(limitS), ...argv];
+
+// taskkill /T ends a process with every process it started: agent-messenger's .cmd shim starts cmd.exe, which starts node.
+const taskkillTree = async (pid: number): Promise<void> => {
+  await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(pid)], { stdout: "ignore", stderr: "ignore" }).exited;
+};
+
+// --bounded: takes kakao.lock as flock -w -E does - waitMs (LOCK_WAIT_S) at most, apart from the command's limit, then
+// LOCK_BUSY having run nothing, so the watcher's lockBusy alerts as on Unix - and holds it through an inheritable handle,
+// so the command's whole tree holds it too and a watcher that dies (a restart of dori serve) does not free it under a
+// running call. Then the command with this process's output: its exit code, or 124 once it ran past the limit, after
+// its process tree was ended (killTree) while the command was still there to find its children by; a tree killer that
+// fails, hangs or leaves the command running past graceMs is followed by a kill of the command itself (best effort: a
+// grandchild it leaves keeps the inherited lock, and the watcher's KAKAO_LOCK_STUCK names it). A command that cannot
+// start is 127, as sh answers. The limit holds while this wrapper lives: a wrapper killed alone leaves its tree unbounded.
+export const runBounded = async (lock: string, limitS: number, argv: readonly string[], killTree: (pid: number) => Promise<void> = taskkillTree, waitMs = LOCK_WAIT_S * 1000, graceMs = 5000): Promise<number> => {
+  if (!lock || !Number.isFinite(limitS) || limitS <= 0 || limitS > 86_400 || argv.length === 0) {
+    console.error("KAKAO_BOUNDED_USAGE kakao-watch.ts --bounded <lock> <limit s> <command...>");
+    return 2;
+  }
+  const release = await takeKakaoLock(lock, Date.now() + waitMs);
+  if (!release) {
+    console.error(`KAKAO_LOCK_BUSY ${lock} still held by another KakaoTalk call after ${waitMs / 1000} s`);
+    return LOCK_BUSY;
+  }
+  try {
+    let p: Bun.Subprocess;
+    try {
+      p = Bun.spawn([...argv], { stdio: ["inherit", "inherit", "inherit"] });
+    } catch (e) {
+      console.error(`KAKAO_BOUNDED_START_FAIL ${e instanceof Error ? e.message : String(e)}`);
+      return 127;
+    }
+    let timer: Timer | undefined;
+    const pastLimit = new Promise<"past">((done) => {
+      timer = setTimeout(() => done("past"), limitS * 1000);
+    });
+    const first = await Promise.race([p.exited, pastLimit]);
+    clearTimeout(timer);
+    if (first !== "past") return first;
+    const ended = killTree(p.pid).catch((e: unknown) => console.error(`KAKAO_BOUNDED_KILL_FAIL ${e instanceof Error ? e.message : String(e)}`));
+    const gone = await Promise.race([ended.then(() => p.exited).then(() => true), Bun.sleep(graceMs).then(() => false)]);
+    if (!gone) p.kill("SIGKILL");
+    return 124;
+  } finally {
+    release();
+  }
 };
 
 const readJson = <T>(path: string, fallback: T): T => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : fallback);
@@ -252,9 +321,19 @@ export async function markReadConfirmed(open: OpenSession, long: (id: string) =>
   return { status, watermark: (await open(readMark)).mark };
 }
 
+// The script a CLI on PATH runs. npm installs a CLI on native Windows as a .cmd shim that starts
+// "%dp0%\node_modules\<package>\...\cli.js" (no symlink to resolve), so the script is read from the shim.
+// The shim's target is split on both separators: its backslashes are not separators off Windows, where this
+// branch is still reachable from the tests.
+export const cliScript = (path: string): string => {
+  if (!/\.cmd$/i.test(path)) return path;
+  const target = /"%dp0%\\([^"]+\.js)"/.exec(readFileSync(path, "utf8"))?.[1];
+  return target ? join(dirname(path), ...target.split(/[\\/]/)) : path;
+};
+
 // The agent-messenger SDK the CLI ships with (its CLI has no sync, read-back or refresh), found next to the resolved CLI
 // script.
-const kakaoSdk = (o: KakaoOptions): string => join(dirname(realpathSync(Bun.which(o.cli) ?? o.cli)), "platforms", "kakaotalk", "index.js");
+const kakaoSdk = (o: KakaoOptions): string => join(dirname(cliScript(realpathSync(Bun.which(o.cli) ?? o.cli))), "platforms", "kakaotalk", "index.js");
 
 export type RefreshBack = { ok: true } | { ok: false; why: string };
 type StoredAccount = { account_id?: unknown; oauth_token?: string; refresh_token?: string; device_uuid?: string };
@@ -553,6 +632,8 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
 }
 
 if (import.meta.main) {
+  const bounded = process.argv.indexOf("--bounded");
+  if (bounded >= 0) process.exit(await runBounded(process.argv[bounded + 1] ?? "", Number(process.argv[bounded + 2]), process.argv.slice(bounded + 3)));
   await resolveInstance(process.cwd());
   await loadEnvFile(envFilePath());
   const options = kakaoOptions(process.env);
