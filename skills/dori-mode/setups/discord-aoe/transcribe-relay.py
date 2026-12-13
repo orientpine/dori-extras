@@ -157,11 +157,15 @@ class Relay:
             log(acct=acct, req=req, event="handover_failed", code=w.returncode)
             return self.refuse(acct, req, tmp, "could not hand the file to the transcriber")
         home = Path("~" + self.worker).expanduser()
-        src = self.src or str(home / ".dori/extras/skills/dori-mode/setups/discord-aoe")
-        inner = [str(Path(src) / "transcribe-job.sh"), str(home / "transcribe/in" / (job + audio.suffix)),
+        # no --src: the worker's own shell takes its ~/.dori/extras checkout, else the former ~/.dori/src one (a worker
+        # account not moved yet), so a relay on this version does not fail every hand-over meanwhile
+        job_sh = str(Path(self.src) / "transcribe-job.sh") if self.src else "transcribe-job.sh"
+        inner = [job_sh, str(home / "transcribe/in" / (job + audio.suffix)),
                  str(home / "transcribe/done" / (job + ".txt")), *self.ledger]
         wrap = ("export XDG_RUNTIME_DIR=/run/user/$(id -u) PATH=$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:"
-                "/usr/bin:/bin; exec timeout %d bash \"$@\"" % JOB_LIMIT_SEC)
+                "/usr/bin:/bin; j=$1; shift; case $j in /*) ;; *) d=$HOME/.dori/extras/skills/dori-mode/setups/discord-aoe; "
+                "[ -d \"$d\" ] || d=$HOME/.dori/src/skills/dori-mode/setups/discord-aoe; j=$d/$j;; esac; "
+                "exec timeout %d bash \"$j\" \"$@\"" % JOB_LIMIT_SEC)
         t = time.monotonic()
         p = subprocess.run(["dori", "heavy", "transcribe-" + job, "--", *as_user(self.worker), "bash", "-c", wrap,
                             "transcribe-job", *inner], capture_output=True, check=False)

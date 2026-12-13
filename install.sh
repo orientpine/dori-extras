@@ -10,6 +10,9 @@ set -euo pipefail
 repo="${DORI_REPO:-https://github.com/orientpine/dori-extras.git}"
 backend="${DORI_BACKEND:-herdr}"
 src="${DORI_SRC:-$HOME/.dori/extras}"
+if [ -z "${DORI_SRC:-}" ] && [ -d "$HOME/.dori/src/.git" ] && [ ! -e "$src" ]; then
+  echo "note: ~/.dori/src is the former fork's checkout; this installs orientpine/dori-extras in $src and moves the dori command and the skill link there. Units that still name ~/.dori/src keep running the old checkout until they are relinked (skills/dori-mode/setups/discord-aoe/README.md)."
+fi
 skills="${SKILLS_DIR:-$HOME/.agents/skills}"
 
 case "$backend" in

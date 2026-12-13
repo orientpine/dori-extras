@@ -9,7 +9,7 @@ test.skipIf(process.platform !== "win32").each(["fresh", "existing"] as const)("
   using f = await installFixture();
   const preserved = { backend: "herdr", leadPane: "w9:p9", defaultModel: "preserved/model" };
   if (mode === "existing") {
-    await command(["git", "clone", "-q", "--branch", "fixture", f.upstream, join(f.home, "src")]);
+    await command(["git", "clone", "-q", "--branch", "fixture", f.upstream, join(f.home, "extras")]);
     writeFileSync(f.config, JSON.stringify(preserved));
   }
   // When the actual installer runs, including its generated launcher's smoke check.
@@ -53,7 +53,7 @@ test.skipIf(process.platform !== "win32").each(["config", "env", "state", "all"]
 test.skipIf(process.platform !== "win32")("review 1 installer aborts a failed checkout instead of pulling the old branch", async () => {
   // Given an existing fixture branch and a requested branch that does not exist.
   using f = await installFixture();
-  const src = join(f.home, "src");
+  const src = join(f.home, "extras");
   await command(["git", "clone", "-q", "--branch", "fixture", f.upstream, src]);
   const receipt = join(f.root, "failure.json");
   // When the real git checkout fails inside the installer.
@@ -175,7 +175,7 @@ test.skipIf(process.platform !== "win32")("review 3 of #306 a hook naming dori r
   await f.shell(f.install);
   const capture = prepareInstanceProbe(f);
   // When the installed runner runs a hook argv that names dori, as freshness runs threadReply.
-  const runTs = join(f.home, "src", "skills", "dori-mode", "scripts", "src", "run.ts");
+  const runTs = join(f.home, "extras", "skills", "dori-mode", "scripts", "src", "run.ts");
   const out = await command([process.execPath, "-e", `const { run } = await import(${JSON.stringify(runTs)}); const r = await run(["dori", "instance-probe", "a&b | c", ""]); console.log(JSON.stringify(r.code));`], f.root);
   // Then it ran the CLI with the arguments as they are.
   expect(out.trim()).toBe("0");
