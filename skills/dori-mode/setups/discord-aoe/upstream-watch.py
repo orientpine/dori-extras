@@ -97,11 +97,13 @@ UNREAD_WHY = "다 못 읽음"
 ROOT_HARNESS = re.compile(r"^(?:src|prompts|test)/|^package\.json$")
 TELEMETRY = re.compile(r"^(?:src/telemetry\.ts|test/telemetry[^/]*)$")
 ROOT_WHY = "루트 하네스"
-OLD_ROOT_WHY = ("skills/ 밖만 바뀜(루트 하네스·문서)", "herdr 하네스")
+OLD_ROOT_WHY = ("skills/ 밖만 바뀜(루트 하네스·문서)", "herdr 하네스", "원격 측정은 안 들임(형 Q19)")
+# the old watcher's note on a port or review that touched telemetry: that code runs in the core now, so it is checked once
+OLD_TELEMETRY_NOTE = "그 부분은 안 들임(형 Q19)"
 FOLLOWED_WHY = "core가 그대로 따라옴"
 CORE_CLI = "src/cli.ts"
 # a line of the core CLI's command list: names alone ("sweep", or several on a line) or the list's own line
-COMMAND_LIST = re.compile(r'^\s*(?:"[a-z][a-z-]*",?\s*)+$|COMMANDS')
+COMMAND_LIST = re.compile(r'^\s*(?:"[a-z][a-z-]*",?\s*)+$|\bCOMMANDS\s*=\s*new Set\(')
 QUOTED_NAME = re.compile(r'"([a-z][a-z-]*)"')
 CORE_COMMANDS_SET = re.compile(r"CORE_COMMANDS\b[^=]*=\s*new Set\(\[([^\]]*)\]")
 # root code that names the core's telemetry or its off switches, wherever it lives
@@ -251,7 +253,7 @@ class Here:
         return bool(sha) and git(["merge-base", "--is-ancestor", sha, "HEAD"]).returncode == 0
 
 
-def added_by_file(diff: str) -> dict[str, list[str]]:
+def added_by_file(diff: str, sign: str = "+") -> dict[str, list[str]]:
     files: dict[str, list[str]] = {}
     current = None
     for line in diff.splitlines():
@@ -260,7 +262,7 @@ def added_by_file(diff: str) -> dict[str, list[str]]:
             current = m.group(1) if m else None
             if current is not None:
                 files.setdefault(current, [])
-        elif current is not None and line.startswith("+") and not line.startswith("+++"):
+        elif current is not None and line.startswith(sign) and not line.startswith(sign * 3):
             files[current].append(line[1:])
     return files
 
@@ -319,13 +321,15 @@ def new_deps(diff: str) -> str | None:
     return None
 
 
-def core_commands_added(added: dict[str, list[str]]) -> list[str]:
-    # names added to the core CLI's command list that the extras do not hand to it yet (their own dori would not know them)
+def core_commands_changed(diff: str) -> tuple[list[str], list[str]]:
+    # names added to the core CLI's command list that the extras do not hand to it yet (their own dori would not know
+    # them), and names taken out of it that the extras still hand over (dori would send a command the core lost)
     path = SRC / CORE_COMMANDS_TS
     literal = CORE_COMMANDS_SET.search(path.read_text(encoding="utf-8")) if path.is_file() else None
     known = set(QUOTED_NAME.findall(literal.group(1))) if literal else set()
-    names = {name for line in added.get(CORE_CLI, []) if COMMAND_LIST.search(line) for name in QUOTED_NAME.findall(line)}
-    return sorted(names - known)
+    names = [{n for line in added_by_file(diff, sign).get(CORE_CLI, []) if COMMAND_LIST.search(line) for n in QUOTED_NAME.findall(line)}
+             for sign in ("+", "-")]
+    return sorted(names[0] - names[1] - known), sorted((names[1] - names[0]) & known)
 
 
 def classify_change(title: str, paths: list[str], diff: str, blind: list[str] | None = None) -> tuple[str, str]:
@@ -351,8 +355,11 @@ def classify_change(title: str, paths: list[str], diff: str, blind: list[str] | 
     # by its files or by a root line that names it
     if any(TELEMETRY.match(p) for p in root) or any(TELEMETRY_LINE.search(x) for p in root for x in added.get(p, [])):
         why.insert(0, "원격 측정(src/telemetry.ts)이 바뀜, DORI_TELEMETRY=0·DO_NOT_TRACK=1로 여전히 꺼지는지 봄(형 Q19)")
-    if added_commands := core_commands_added(added):
-        why.insert(0, f"새 core 명령({', '.join(added_commands)}), extras CORE_COMMANDS에 넣을지 봄")
+    new_commands, lost_commands = core_commands_changed(diff)
+    if lost_commands:
+        why.insert(0, f"core 명령 빠짐({', '.join(lost_commands)}), extras CORE_COMMANDS에서 뺄지 봄")
+    if new_commands:
+        why.insert(0, f"새 core 명령({', '.join(new_commands)}), extras CORE_COMMANDS에 넣을지 봄")
     if not ours and not why:
         return "2", f"{FOLLOWED_WHY}({ROOT_WHY} {len(root)}파일)"
     if not ours:
@@ -418,11 +425,13 @@ def action(cls: str, why: str) -> str:
 
 
 def old_root(record: dict) -> bool:
-    # a main item the old watcher put aside: class 2 "skills/ 밖만" or "herdr 하네스" (by its title, files unread), or its
-    # class-3 owner question (autonomy) for a PR that had no skills/ change; reviewed once (q19), a hand decision stays
+    # a main item the old watcher put aside: class 2 "skills/ 밖만", "herdr 하네스" (by its title, files unread) or telemetry
+    # "not brought in", its class-3 owner question (autonomy) for a PR that had no skills/ change, or a class 4 whose
+    # telemetry part it left out (that code runs in the core now); reviewed once (q19), a hand decision stays
     why = record.get("why") or ""
     return not record.get("q19") and (
         (record.get("class") == "2" and why.startswith(OLD_ROOT_WHY))
+        or (record.get("class") == "4" and OLD_TELEMETRY_NOTE in why)
         or (record.get("class") == "3" and not why.startswith("skills/")))
 
 
