@@ -122,10 +122,16 @@ const applyLocked = async (deps: UpdateDeps, options: UpdateOptions, { emit, ale
     if (options.pull && options.dryRun) deps.print("DRY_RUN git pull --ff-only (not executed)");
     const head = await git(["rev-parse", "HEAD"]);
     const path = join(config.stateDir, "update.json");
-    const state = await readState(path);
+    const recorded = await readState(path);
     const keys = knownConfigKeys();
-    if (state?.applied === head && waited) { emit(`UPDATE_SKIP ${head.slice(0, 7)} already applied by the dori update this run waited for`); return true; }
-    if (state?.applied === head) { deps.print("UP_TO_DATE"); return true; }
+    if (recorded?.applied === head && waited) { emit(`UPDATE_SKIP ${head.slice(0, 7)} already applied by the dori update this run waited for`); return true; }
+    if (recorded?.applied === head) { deps.print("UP_TO_DATE"); return true; }
+    // An applied commit this clone does not have (update.repo moved to another checkout: 12-13 the retired fork's sha
+    // stayed in update.json after the switch to dori-extras) cannot be diffed against; HEAD is applied as a first run.
+    const known = recorded !== undefined &&
+      (await deps.git(["git", "-C", config.update.repo, "cat-file", "-e", `${recorded.applied}^{commit}`], { timeoutMs: 60_000 })).code === 0;
+    if (recorded && !known) emit(`UPDATE_WARN applied ${recorded.applied.slice(0, 7)} is not a commit in ${config.update.repo}: ${head.slice(0, 7)} applied as a first run`);
+    const state = known ? recorded : undefined;
     // A branch moved back (a reset, or the path unit reading a ref mid-switch) never runs older code than it applied.
     if (state && (await deps.git(["git", "-C", config.update.repo, "merge-base", "--is-ancestor", head, state.applied], { timeoutMs: 60_000 })).code === 0) {
       emit(`UPDATE_SKIPPED behind ${head.slice(0, 7)} is an ancestor of applied ${state.applied.slice(0, 7)}`);
