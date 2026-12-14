@@ -298,6 +298,22 @@ phone number) and `KAKAO_PASSWORD=` in a 0600 file, point `DORI_KAKAO_ACCOUNT_FI
 temporary 0600 file that is removed afterwards; the script prints `KAKAO_LOGIN_EXIT <code>`. Delete the password line once
 you are signed in. `DORI_KAKAO_DEVICE_TYPE` (default `tablet`) picks the second-device slot, so the phone stays signed in.
 
+Read this before turning it on:
+
+- **Account risk.** agent-messenger is not an official KakaoTalk client. Kakao may restrict an account it sees signing
+  in or calling over and over from one; one node's account got a temporary "service operation policy" restriction while
+  more than one Dori used it (orientpine/cytoplasm#321). Use an account made for the Dori, not the owner's own, and do
+  not lower `DORI_KAKAO_POLL_MS`, `DORI_KAKAO_DISCOVER_MS` or `DORI_KAKAO_SWEEP_MS` below their defaults.
+- **One watcher per account.** `kakao.lock` lines up the calls of one state directory only. Two Dori (or two hosts)
+  that sign the same account into the same device slot each hold their own lock and evict each other's session, and
+  every eviction is one more login. Run exactly one watcher per KakaoTalk account; any other Dori reaches KakaoTalk
+  through that one (for example the `kakao-system/` relay below), never with its own login.
+- **Platforms.** The watcher is built and tested on Linux (`kakao-system/`, systemd) and on native Windows (`--bounded`
+  below). macOS is not tested: it ships neither `flock` nor `timeout(1)`, so the bounded lock below depends on whatever
+  was installed in their place, and `kakao-system/` (a system account, a Linux abstract socket) has no macOS counterpart.
+- **After a restriction.** Stop the watcher and every other agent-messenger use of the account (`pgrep -f agent-messenger`
+  shows none) and wait until Kakao lifts it; sign in again with `kakao-login.ts` only after that, once.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `DORI_KAKAO_SELF_ID` | unset: the watcher is off | The account's own Kakao user id; its own messages are not taken in |
