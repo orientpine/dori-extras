@@ -162,9 +162,9 @@ test.each([
   expect(existsSync(join(home.path, "lane-thread-map.json.pending"))).toBe(false);
 });
 
-test("no Thread line: a related open thread name is reused instead of opening one", async () => {
+test("Thread: new: a related open thread name is reused instead of opening one", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "kins-v3", "# KINS v3 로컬 LLM 비교\n목표: 덱을 만들어.");
+  lane(home.path, "kins-v3", "Thread: new\n# KINS v3 로컬 LLM 비교\n목표: 덱을 만들어.");
   const { rest, posts } = fake(undefined, [
     { id: other, name: "통화" },
     { id: old, name: "로컬 LLM" },
@@ -199,9 +199,40 @@ test("a Thread: none lane is never bound or posted, even beside a related thread
   expect(Object.keys(JSON.parse(readFileSync(join(home.path, "lane-thread-map.json"), "utf8")))).toEqual(["kins-v4"]);
 });
 
+// 2026-12-14: models-omo-check and weekly-econ-20261213 had no Thread line and each got an empty "새 작업" thread.
+test("no Thread line: no request, no binding, even beside a related thread", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "models-omo-check", "Placement: none\n\n[목표] omo 기본 모델로 도는지 확인해.");
+  lane(home.path, "kins-v3", "# KINS v3 로컬 LLM 비교\n목표: 덱을 만들어.");
+  const { rest, posts, reads } = fake(undefined, [{ id: old, name: "로컬 LLM" }]);
+  const { sent, notify } = notes();
+
+  const lines = await logged("log", () => provision({ home: home.path, channel, guild }, rest, undefined, notify));
+
+  expect([posts, reads, lines, sent]).toEqual([[], [], [], []]);
+  expect(existsSync(join(home.path, "lane-thread-map.json"))).toBe(false);
+});
+
+test.each([
+  ["no Thread line", "", undefined],
+  ["Thread: new", "Thread: new\n", id],
+  ["a real thread id", `Thread: ${old}\n`, old],
+  ["a mentioned thread id", `Thread: <#${old}>\n`, old],
+  ["the lane channel id", `Thread: ${channel}\n`, undefined],
+] as const)("%s decides the lane's thread", async (_case, line, thread) => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "job", `${line}# 시험 도구\n목표: 검증해.`);
+  const { rest, posts } = fake(undefined, [{ id: old, name: "다른 일" }]);
+
+  await provision({ home: home.path, channel, guild }, rest, undefined, notes().notify);
+
+  expect(existsSync(join(home.path, "lane-thread-map.json")) ? bound(home.path, "job") : undefined).toBe(thread);
+  expect(posts.filter(post => post.path.endsWith("/threads"))).toHaveLength(thread === id ? 1 : 0);
+});
+
 test("first message of a recently archived thread matches; week-old archives are ignored", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere-eval", "# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere-eval", "Thread: new\n# Cohere 음성 평가\n목표: 비교해.");
   const { rest, posts } = fake(undefined, [
     { id: other, name: "Cohere 음성", archivedAt: Date.now() - 8 * 86_400_000 },
     { id: old, name: "통화", archivedAt: Date.now() - 3_600_000, first: "Cohere 음성 시험" },
@@ -215,7 +246,7 @@ test("first message of a recently archived thread matches; week-old archives are
 
 test("a matched archived thread that refuses the reopen is skipped for a new thread", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere-eval", "# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere-eval", "Thread: new\n# Cohere 음성 평가\n목표: 비교해.");
   const { rest, posts } = fake(undefined, [
     { id: old, name: "Cohere 음성", archivedAt: Date.now() - 3_600_000, patchStatus: 403 },
   ]);
@@ -228,8 +259,8 @@ test("a matched archived thread that refuses the reopen is skipped for a new thr
 
 test("a thread that refused the reopen is not tried again by a later lane of the same run", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere-a", "# Cohere 음성 평가\n목표: 비교해.");
-  lane(home.path, "cohere-b", "# Cohere 음성 품질 비교\n목표: 비교해.");
+  lane(home.path, "cohere-a", "Thread: new\n# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere-b", "Thread: new\n# Cohere 음성 품질 비교\n목표: 비교해.");
   const { rest, posts } = fake(undefined, [
     { id: old, name: "Cohere 음성 품질", archivedAt: Date.now() - 3_600_000, patchStatus: 403 },
   ]);
@@ -242,7 +273,7 @@ test("a thread that refused the reopen is not tried again by a later lane of the
 
 test("a Thread line naming a thread that already refused the reopen in this run is not patched again", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere-a", "# Cohere 음성 품질\n목표: 비교해.");
+  lane(home.path, "cohere-a", "Thread: new\n# Cohere 음성 품질\n목표: 비교해.");
   lane(home.path, "cohere-b", `# 다른 일\nThread: ${old}\n목표: 해.`);
   const { rest, posts } = fake(undefined, [
     { id: old, name: "Cohere 음성 품질", archivedAt: Date.now() - 3_600_000, patchStatus: 403 },
@@ -256,8 +287,8 @@ test("a Thread line naming a thread that already refused the reopen in this run 
 
 test("a thread reopened for one lane is not reopened again for the next lane of the same run", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere-a", "# Cohere 음성 평가\n목표: 비교해.");
-  lane(home.path, "cohere-b", "# Cohere 음성 품질 비교\n목표: 비교해.");
+  lane(home.path, "cohere-a", "Thread: new\n# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere-b", "Thread: new\n# Cohere 음성 품질 비교\n목표: 비교해.");
   const { rest, posts } = fake(undefined, [{ id: old, name: "Cohere 음성 품질", archivedAt: Date.now() - 3_600_000 }]);
 
   await provision({ home: home.path, channel, guild }, rest, undefined, notes().notify);
@@ -268,8 +299,8 @@ test("a thread reopened for one lane is not reopened again for the next lane of 
 
 test("two related lanes in one run share the thread the first one opened", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "deck-a", "# KINS 발표 수정\n목표: 고쳐.");
-  lane(home.path, "deck-b", "# KINS 발표 그림\n목표: 그려.");
+  lane(home.path, "deck-a", "Thread: new\n# KINS 발표 수정\n목표: 고쳐.");
+  lane(home.path, "deck-b", "Thread: new\n# KINS 발표 그림\n목표: 그려.");
   const { rest, posts } = fake();
   const { sent, notify } = notes();
 
@@ -282,8 +313,8 @@ test("two related lanes in one run share the thread the first one opened", async
 
 test("sensitive lanes never match: unrelated finance briefs each open their own thread", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "fin-a", "# 연금 수령\n목표: 확인해.");
-  lane(home.path, "fin-b", "# 보험 세금\n목표: 확인해.");
+  lane(home.path, "fin-a", "Thread: new\n# 연금 수령\n목표: 확인해.");
+  lane(home.path, "fin-b", "Thread: new\n# 보험 세금\n목표: 확인해.");
   const { rest, posts, reads } = fake(undefined, [
     { id: old, name: "재정 업무 확인" },
     { id: other, name: "연금 수령" },
@@ -300,7 +331,7 @@ test("sensitive lanes never match: unrelated finance briefs each open their own 
 
 test("category-named threads are never candidates, even when their first message overlaps", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "deck", "# KINS 발표 자료\n목표: 고쳐.");
+  lane(home.path, "deck", "Thread: new\n# KINS 발표 자료\n목표: 고쳐.");
   const { rest, posts } = fake(undefined, [{ id: old, name: "회사 업무 정리", first: "KINS 발표 자료" }]);
 
   await provision({ home: home.path, channel, guild }, rest);
@@ -310,7 +341,7 @@ test("category-named threads are never candidates, even when their first message
 
 test("a refused first message scores nothing and the scan goes on", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere", "# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere", "Thread: new\n# Cohere 음성 평가\n목표: 비교해.");
   const { rest, posts } = fake(undefined, [
     { id: other, name: "지워진 스레드", firstStatus: 403 },
     { id: old, name: "통화", first: "Cohere 음성 시험" },
@@ -324,7 +355,7 @@ test("a refused first message scores nothing and the scan goes on", async () => 
 
 test("a server error on a first message stops the run before any write", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere", "# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere", "Thread: new\n# Cohere 음성 평가\n목표: 비교해.");
   const { rest, posts } = fake(undefined, [{ id: old, name: "통화", firstStatus: 503 }]);
 
   await expect(provision({ home: home.path, channel, guild }, rest)).rejects.toThrow("(503)");
@@ -333,7 +364,7 @@ test("a server error on a first message stops the run before any write", async (
 
 test("first-message lookups stop at 30 per run, newest threads first", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "deck", "# KINS 발표 자료\n목표: 고쳐.");
+  lane(home.path, "deck", "Thread: new\n# KINS 발표 자료\n목표: 고쳐.");
   const many = Array.from({ length: 35 }, (_, i) => ({ id: `7234567890123456${String(i).padStart(2, "0")}`, name: `스레드${i}` }));
   const { rest, reads } = fake(undefined, many);
 
@@ -353,7 +384,7 @@ async function logged(stream: "log" | "error", body: () => Promise<void>): Promi
 
 test("a one-word thread name or first message does not capture an unrelated lane", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "rename", "# 통화 녹음 파일 이름 바꾸기\n목표: 바꿔.");
+  lane(home.path, "rename", "Thread: new\n# 통화 녹음 파일 이름 바꾸기\n목표: 바꿔.");
   const { rest, posts } = fake(undefined, [{ id: old, name: "통화", first: "통화" }]);
 
   await provision({ home: home.path, channel, guild }, rest);
@@ -395,7 +426,7 @@ test("a sensitive lane with a valid Thread line binds to that thread and posts n
 
 test("a failed lead notice keeps the new binding and logs LANE_THREAD_NOTIFY_ERROR", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "job", "# 새 도구\n목표: 검증해.");
+  lane(home.path, "job", "Thread: new\n# 새 도구\n목표: 검증해.");
   const { rest } = fake();
 
   const lines = await logged("error", () => provision({ home: home.path, channel, guild }, rest, undefined,
@@ -407,7 +438,7 @@ test("a failed lead notice keeps the new binding and logs LANE_THREAD_NOTIFY_ERR
 
 test("the entry point provisions without lead-handoff configuration", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "job", "# 새 도구\n목표: 검증해.");
+  lane(home.path, "job", "Thread: new\n# 새 도구\n목표: 검증해.");
   const { transport, posts } = fake();
   const env = { DORI_HOME: home.path, DORI_DISCORD_TOKEN: "fake", DORI_DISCORD_CHANNEL: channel, DORI_DISCORD_GUILD: guild };
 
@@ -439,7 +470,7 @@ test("discovers open lane, publishes only the goal's first sentence, and leaves 
   for (const [key, status] of [["new-work", "working"], ["finished", "done"], ["missing", "lost"]]) {
     writeFileSync(join(home.path, "lanes", `${key}.json`), JSON.stringify({ key, status }));
   }
-  writeFileSync(join(home.path, "briefs", "new-work.md"), "# 새 도구\n\n## [목표]\n검증을 추가해. 이 문장은 올리지 마.\n");
+  writeFileSync(join(home.path, "briefs", "new-work.md"), "Thread: new\n# 새 도구\n\n## [목표]\n검증을 추가해. 이 문장은 올리지 마.\n");
   const dest = { home: home.path, channel, guild };
   const { rest, posts } = fake();
 
@@ -463,7 +494,7 @@ test("sensitive raw title and goal never reach either Discord request", async ()
   mkdirSync(join(home.path, "lanes"));
   mkdirSync(join(home.path, "briefs"));
   writeFileSync(join(home.path, "lanes/job.json"), '{"key":"job","status":"ready"}');
-  writeFileSync(join(home.path, "briefs/job.md"), "# 비공개 연금 123456\n목표: 고객 이름 예시를 확인해.");
+  writeFileSync(join(home.path, "briefs/job.md"), "Thread: new\n# 비공개 연금 123456\n목표: 고객 이름 예시를 확인해.");
   const { rest, posts } = fake();
 
   await provision({ home: home.path, channel, guild }, rest);
@@ -474,7 +505,7 @@ test("sensitive raw title and goal never reach either Discord request", async ()
 
 test("an untitled brief names its new thread by the goal's first sentence and posts that sentence", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "job", "Placement: none\n\n[목표] 검증 도구를 추가해. 이 문장은 올리지 마.");
+  lane(home.path, "job", "Thread: new\nPlacement: none\n\n[목표] 검증 도구를 추가해. 이 문장은 올리지 마.");
   const { rest, posts } = fake();
 
   await provision({ home: home.path, channel, guild }, rest);
