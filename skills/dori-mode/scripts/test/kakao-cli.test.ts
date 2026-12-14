@@ -81,20 +81,20 @@ test("the script stays off without a Kakao id and runs one tick under kakao.lock
     "sdk CHATONROOM 100",
     "sdk close",
   ]);
-  expect(existsSync(join(dir, "kakao.lock"))).toBe(true);
+  expect(existsSync(join(dir, "am", "kakao.lock"))).toBe(true);
 });
 
 test("login reads the account file, formats a phone login, and hands the password over only in a file it removes", async () => {
   expect(readAccount("# KAKAO_PASSWORD=old\nKAKAO_EMAIL=010-1234-5678\nKAKAO_PASSWORD='p w'\n")).toEqual({ login: "010-1234-5678", password: "p w" });
   expect(phoneLogin("010-1234-5678", "82")).toBe("+82 1012345678");
   const login = ["am", "kakaotalk", "auth", "login", "--email", "a@b", "--password-file", "/p", "--device-type", "tablet", "--pretty"];
-  expect([loginArgv("/l", "am", "a@b", "/p", "tablet", "linux"), loginArgv("/l", "am", "a@b", "/p", "tablet", "win32")]).toEqual([["flock", "/l", ...login], login]);
+  expect([loginArgv("/l", "am", "a@b", "/p", "tablet", "linux"), loginArgv("/l", "am", "a@b", "/p", "tablet", "win32")]).toEqual([["flock", "-w", "120", "-E", "200", "/l", ...login], login]);
   const dir = scratch();
   writeFileSync(join(dir, "kakao.env"), "KAKAO_EMAIL=010-1234-5678\nKAKAO_PASSWORD=secret\n");
   const r = await runScript("kakao-login.ts", ["--phone", "82"], { DORI_KAKAO_STATE_DIR: dir, DORI_KAKAO_ACCOUNT_FILE: join(dir, "kakao.env"), DORI_KAKAO_CLI: fakeCli(dir), TMPDIR: dir }, dir);
   expect([r.code, r.out.trim(), readFileSync(join(dir, "seen-password"), "utf8")]).toEqual([3, "KAKAO_LOGIN_EXIT 3", "secret"]);
   expect(readFileSync(join(dir, "calls.log"), "utf8").trim()).toMatch(/^kakaotalk auth login --email \+82 1012345678 --password-file \S+[\\/]password --device-type tablet --pretty$/);
-  expect(existsSync(join(dir, "kakao.lock"))).toBe(true);
+  expect(existsSync(join(dir, ".config", "agent-messenger", "kakao.lock"))).toBe(true);
   expect(readFileSync(join(dir, "calls.log"), "utf8")).not.toContain("secret");
   expect([...new Bun.Glob("kakao-login-*").scanSync({ cwd: dir, onlyFiles: false })]).toEqual([]);
 });

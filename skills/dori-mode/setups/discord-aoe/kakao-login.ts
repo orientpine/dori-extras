@@ -3,9 +3,9 @@
 // The login and password come from DORI_KAKAO_ACCOUNT_FILE (KAKAO_EMAIL=, KAKAO_PASSWORD=); the password reaches
 // agent-messenger only through a 0600 file that is removed afterwards. --phone <country code> turns a phone number
 // login like 010-1234-5678 into +82 1012345678.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { envFilePath, loadEnvFile, resolveInstance } from "../../scripts/src/config.ts";
 import { kakaoOptions, LOCK_BUSY, LOCK_WAIT_S, takeKakaoLock } from "./kakao-watch.ts";
 
@@ -20,12 +20,14 @@ export const phoneLogin = (login: string, countryCode: string): string => {
   return `+${countryCode} ${digits.startsWith("0") ? digits.slice(1) : digits}`;
 };
 
-// On Unix the login takes the plain flock, waited for as long as it takes: it is run by hand, and timeout(1) would put it
-// in a background process group where it cannot read the terminal. Native Windows has no flock: there the login holds
-// kakao.lock itself (below) and runs the bare command.
+// On Unix the login takes flock without timeout(1): it is run by hand, and timeout(1) would put it in a background
+// process group where it cannot read the terminal. It waits LOCK_WAIT_S for the lock beside the login, as every other
+// call does, then gives up with LOCK_BUSY having run nothing: a second login while another process on this computer
+// uses the account would evict that session and be one more login (orientpine/cytoplasm#321). Native Windows has no
+// flock: there the login holds kakao.lock itself (below) and runs the bare command.
 export const loginArgv = (lock: string, cli: string, login: string, passwordFile: string, deviceType: string, platform: string = process.platform): string[] => {
   const argv = [cli, "kakaotalk", "auth", "login", "--email", login, "--password-file", passwordFile, "--device-type", deviceType, "--pretty"];
-  return platform === "win32" ? argv : ["flock", lock, ...argv];
+  return platform === "win32" ? argv : ["flock", "-w", String(LOCK_WAIT_S), "-E", String(LOCK_BUSY), lock, ...argv];
 };
 
 if (import.meta.main) {
@@ -44,11 +46,12 @@ if (import.meta.main) {
   }
   const phone = process.argv.indexOf("--phone");
   const login = phone >= 0 ? phoneLogin(account.login, process.argv[phone + 1] ?? "") : account.login;
+  mkdirSync(dirname(options.lock), { recursive: true, mode: 0o700 });
   const dir = mkdtempSync(join(tmpdir(), "kakao-login-"));
   const passwordFile = join(dir, "password");
   writeFileSync(passwordFile, account.password, { mode: 0o600 });
-  // Native Windows: the watcher's lock, held until the login is done; a holder that keeps it LOCK_WAIT_S ends the login
-  // with LOCK_BUSY having run nothing, rather than a wait nobody sees the end of.
+  // Native Windows: the watcher's lock, held until the login is done. On either platform a holder that keeps it
+  // LOCK_WAIT_S ends the login with LOCK_BUSY having run nothing, rather than a wait nobody sees the end of.
   // (taken inside the try, so the password file goes even when taking the lock throws)
   const windows = process.platform === "win32";
   let release: (() => void) | undefined;
@@ -60,6 +63,7 @@ if (import.meta.main) {
     } else {
       const p = Bun.spawn(loginArgv(options.lock, options.cli, login, passwordFile, process.env["DORI_KAKAO_DEVICE_TYPE"] || "tablet"), { stdio: ["inherit", "inherit", "inherit"] });
       const code = await p.exited;
+      if (code === LOCK_BUSY) console.error(`KAKAO_LOGIN_LOCK_BUSY ${options.lock} still held by another KakaoTalk call after ${LOCK_WAIT_S} s`);
       console.log(`KAKAO_LOGIN_EXIT ${code}`);
       process.exitCode = code;
     }

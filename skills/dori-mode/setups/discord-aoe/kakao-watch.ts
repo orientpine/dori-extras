@@ -73,7 +73,9 @@ export const NO_READ_MARK_TYPES: ReadonlySet<string> = new Set(["PlusChat"]);
 export const OPEN_CHAT_TYPES: ReadonlySet<string> = new Set(["OM", "OD"]);
 // Failed marks of one log id before the watcher stops and waits for a newer message in that room.
 export const MARKREAD_TRIES = 5;
-// Every call holds the account's lock: two agent-messenger logins on one device evict each other. A message list whose
+// Every call holds the account's lock: two agent-messenger logins on one device evict each other. The lock is
+// kakao.lock beside the login (kakaoOptions), so every Dori on the computer that uses this login takes the same one,
+// whatever its state directory (orientpine/cytoplasm#321: several Dori of one node each held their own). A message list whose
 // flock the run timeout killed left its agent-messenger children holding the inherited lock for 4.5 hours (2026-12-11
 // 18:59Z, every send waited behind it), so timeout(1) runs inside the lock: it signals its whole process group, and the
 // command holding the lock ends at its limit even when the caller's kill reaches only flock. timeout(1) waits only for
@@ -99,18 +101,20 @@ const positive = (value: string | undefined, fallback: number): number => {
 export const kakaoOptions = (env: Record<string, string | undefined>, platform: string = process.platform): KakaoOptions => {
   const stateDir = env["DORI_STATE_DIR"] || join(homedir(), ".dori", "state");
   const dir = env["DORI_KAKAO_STATE_DIR"] || stateDir;
+  // agent-messenger's own config directory (its AGENT_MESSENGER_CONFIG_DIR rule), where the login file lives
+  const syncDir = env["AGENT_MESSENGER_CONFIG_DIR"] || join(homedir(), ".config", "agent-messenger");
   return {
     self: env["DORI_KAKAO_SELF_ID"] || "",
     owner: env["DORI_KAKAO_OWNER_ID"] || "",
     mention: env["DORI_KAKAO_MENTION"] ? new RegExp(env["DORI_KAKAO_MENTION"], "i") : null,
     cli: env["DORI_KAKAO_CLI"] || "agent-messenger",
-    lock: join(dir, "kakao.lock"),
+    lock: join(syncDir, "kakao.lock"),
     rooms: join(dir, "kakao-rooms.json"),
     cursors: join(dir, "kakao-cursors.json"),
     marked: join(dir, "kakao-markread.json"),
     gaveUp: join(dir, "kakao-markread-giveup.json"),
     expired: join(dir, "kakao-auth-expired.json"),
-    syncDir: env["AGENT_MESSENGER_CONFIG_DIR"] || join(homedir(), ".config", "agent-messenger"),
+    syncDir,
     inbox: env["DORI_KAKAO_INBOX"] || env["DORI_DISCORD_INBOX"] || join(stateDir, "discord", "inbox.jsonl"),
     pollMs: positive(env["DORI_KAKAO_POLL_MS"], 8000),
     sweepMs: positive(env["DORI_KAKAO_SWEEP_MS"], 300_000),
@@ -121,7 +125,7 @@ export const kakaoOptions = (env: Record<string, string | undefined>, platform: 
   };
 };
 
-// Every agent-messenger call on the account holds <state dir>/kakao.lock: two logins on one device evict each other. It is
+// Every agent-messenger call on the account holds kakao.lock beside its login: two logins on one device evict each other. It is
 // the fork's kernel lock on that file, which is never removed (holdAdmission): flock(2) on Unix, the very lock that
 // `flock <lock> agent-messenger ...` and kakao-system/kakao.py take, and on native Windows, which has no flock, an open
 // that shares nothing, inherited by the processes the holder starts (as the flock fd is). The kernel lets go when the
@@ -650,7 +654,7 @@ if (import.meta.main) {
     console.log(JSON.stringify(await refreshLogin(await import(kakaoSdk(options)))));
     process.exit(0);
   }
-  for (const file of [options.rooms, options.inbox]) mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  for (const file of [options.rooms, options.inbox, options.lock]) mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const state = loadKakaoState(options);
   const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
   const tick = () => kakaoTick(options, state, run, Date.now, log);
