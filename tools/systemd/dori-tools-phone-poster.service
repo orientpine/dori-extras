@@ -7,7 +7,7 @@ StartLimitBurst=5
 [Service]
 EnvironmentFile=%h/.zzangdori/discord.env
 EnvironmentFile=%h/.config/dori-tools/phone-poster.env
-ExecStart=%h/.bun/bin/bun %h/Documents/dori-tools/src/phone-poster/main.mjs
+ExecStart=%h/.bun/bin/bun %h/.dori/extras/tools/src/phone-poster/main.mjs
 Restart=on-failure
 RestartSec=2
 UMask=0027
