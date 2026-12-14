@@ -467,6 +467,9 @@ class InstallerTests(unittest.TestCase):
             (self.stage / name).write_bytes(data)
             (self.stage / name).chmod(0o644)
         self.enterContext(unittest.mock.patch.dict(installer.PINS, {"kakao-vault": hashlib.sha256(b"helper").hexdigest()}))
+        # LIVE_PINS names the host's installed /opt build, which may lag this tree's kakao.py (the lock move of #61)
+        self.enterContext(unittest.mock.patch.dict(installer.LIVE_PINS, {
+            installer.KAKAO: hashlib.sha256((KAKAO_SYSTEM / "kakao.py").read_bytes()).hexdigest()}))
 
     def test_owner_self_is_the_self_chat_with_one_y(self) -> None:
         rooms = self.root / installer.WATCH_ROOMS

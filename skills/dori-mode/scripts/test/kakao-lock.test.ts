@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { boundedArgv, cliScript, kakaoTick, loadKakaoState, LOCK_BUSY, runBounded, startKakaoProofSocket, underLock } from "../../setups/discord-aoe/kakao-watch.ts";
 import { holdAdmission } from "../src/checkpoint-lock.ts";
@@ -170,11 +170,58 @@ test.skipIf(!windows)("on native Windows kakao.lock taken by --bounded stays hel
 });
 
 test("the SDK is found beside the script an npm .cmd shim on native Windows starts; any other path is the script", () => {
-  const dir = dirname(setup({}).lock);
+  const dir = dirname(setup({}).rooms);
   const shim = join(dir, "agent-messenger.cmd");
   writeFileSync(shim, '@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\agent-messenger\\dist\\src\\cli.js" %*\r\n');
   expect(cliScript(shim)).toBe(join(dir, "node_modules", "agent-messenger", "dist", "src", "cli.js"));
   expect(cliScript("/usr/lib/node_modules/agent-messenger/dist/src/cli.js")).toBe("/usr/lib/node_modules/agent-messenger/dist/src/cli.js");
+});
+
+// Two Dori on one computer, each with its own state directory, that use the same agent-messenger login.
+const twoDori = () => {
+  const a = setup({});
+  return { a, b: setup({}, { AGENT_MESSENGER_CONFIG_DIR: a.syncDir }) };
+};
+
+test("two Dori with their own state directories take the one kakao.lock beside the login they share", () => {
+  const { a, b } = twoDori();
+  expect([a.rooms === b.rooms, a.lock, b.lock]).toEqual([false, join(a.syncDir, "kakao.lock"), join(a.syncDir, "kakao.lock")]);
+});
+
+test.skipIf(windows)("calls of two Dori on one login, started together in two processes, run one at a time", async () => {
+  // Given: a fake agent-messenger that records when each call starts and ends
+  const { a, b } = twoDori();
+  const log = join(dirname(a.rooms), "calls.log");
+  const cli = join(dirname(a.rooms), "fake-am");
+  writeFileSync(cli, `#!/bin/sh\necho "start $1" >> ${log}\nsleep 1\necho "end $1" >> ${log}\n`);
+  chmodSync(cli, 0o755);
+  // When: each Dori runs one call through its own lock path at the same time
+  const codes = await Promise.all([run(underLock(a.lock, 10, [cli, "A"])), run(underLock(b.lock, 10, [cli, "B"]))]);
+  // Then: both ran, and one call ended before the other started
+  const lines = readFileSync(log, "utf8").trim().split("\n");
+  const first = lines[0]?.split(" ")[1];
+  const second = first === "A" ? "B" : "A";
+  expect([codes.map((r) => r.code), lines]).toEqual([[0, 0], [`start ${first}`, `end ${first}`, `start ${second}`, `end ${second}`]]);
+});
+
+test.skipIf(windows)("a call while another process holds the shared lock runs nothing and answers LOCK_BUSY; once that process is killed the next call runs, and calls one after another in one process each run", async () => {
+  // Given: another process that holds the lock beside the login, and a marker each call creates
+  const { a, b } = twoDori();
+  const marker = join(dirname(b.rooms), "ran");
+  const kill = async (pid: number) => void process.kill(pid, "SIGKILL");
+  const code = `const { holdAdmission } = await import(${JSON.stringify(join(import.meta.dir, "../src/checkpoint-lock.ts"))}); if (!holdAdmission(process.env.LOCK, "exclusive")) process.exit(3); console.log("HELD"); await Bun.sleep(600_000);`;
+  const holder = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, LOCK: a.lock }, stdout: "pipe" });
+  const reader = holder.stdout.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value).trim()).toBe("HELD");
+  // When: the other Dori calls while it holds the lock, then after it was killed, then twice more
+  const busy = await runBounded(b.lock, 5, ["touch", marker], kill, 150);
+  const ranWhileHeld = existsSync(marker);
+  holder.kill("SIGKILL");
+  await holder.exited;
+  const after = await runBounded(b.lock, 5, ["touch", marker], kill, 150);
+  const again = [(await run(underLock(b.lock, 5, ["true"]))).code, (await run(underLock(b.lock, 5, ["true"]))).code];
+  // Then: nothing ran while held; the dead holder's lock was let go by the kernel, and every later call ran
+  expect([busy, ranWhileHeld, after, existsSync(marker), again, held(a.lock)]).toEqual([LOCK_BUSY, false, 0, true, [0, 0], false]);
 });
 
 test("on native Windows the proof socket is off with one KAKAO_PROOF_OFF line and the watcher goes on", () => {

@@ -70,7 +70,7 @@ test("Kakao watcher environment sets ids, mention, paths and intervals; nothing 
     owner: "1",
     mention: null,
     cli: "/bin/am",
-    lock: join("/s", "kakao.lock"),
+    lock: join(homedir(), ".config", "agent-messenger", "kakao.lock"),
     rooms: join("/s", "kakao-rooms.json"),
     cursors: join("/s", "kakao-cursors.json"),
     marked: join("/s", "kakao-markread.json"),

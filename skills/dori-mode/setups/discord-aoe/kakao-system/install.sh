@@ -46,6 +46,8 @@ install_all() {
   ln -sfn ../lib/node_modules/agent-messenger/dist/src/cli.js "$OPT.new/node/bin/agent-messenger"
   chown -R root:root "$OPT.new"
   chmod -R go-w,a+rX "$OPT.new"
+  # a watcher still running the old tree could take another kakao.lock than the new kakao.py: stopped until `start`
+  systemctl stop dori-kakao-watch.service 2>/dev/null || true
   rm -rf "$OPT.old"
   [ -e "$OPT" ] && mv "$OPT" "$OPT.old"
   mv "$OPT.new" "$OPT"
@@ -53,7 +55,7 @@ install_all() {
 
   install -d -m 0700 -o "$ACCOUNT" -g "$ACCOUNT" "$HOME_DIR" "$HOME_DIR/state" "$HOME_DIR/.config" "$HOME_DIR/.config/agent-messenger"
   install -d -m 2750 -o "$ACCOUNT" -g "$relay" "$OUT"
-  [ -e "$HOME_DIR/state/kakao.lock" ] || install -m 0600 -o "$ACCOUNT" -g "$ACCOUNT" /dev/null "$HOME_DIR/state/kakao.lock"
+  [ -e "$HOME_DIR/.config/agent-messenger/kakao.lock" ] || install -m 0600 -o "$ACCOUNT" -g "$ACCOUNT" /dev/null "$HOME_DIR/.config/agent-messenger/kakao.lock"
   [ -e "$OUT/inbox.jsonl" ] || install -m 0640 -o "$ACCOUNT" -g "$relay" /dev/null "$OUT/inbox.jsonl"
   [ -e "$OUT/watch.log" ] || install -m 0640 -o "$ACCOUNT" -g "$relay" /dev/null "$OUT/watch.log"
 

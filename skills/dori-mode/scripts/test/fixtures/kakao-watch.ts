@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 import { join } from "node:path";
@@ -21,6 +21,7 @@ export type Msg = ReturnType<typeof msg>;
 export const setup = (files: { rooms?: object; cursors?: object; marked?: object }, env: Record<string, string> = {}) => {
   const dir = scratch();
   const o = kakaoOptions({ DORI_KAKAO_STATE_DIR: dir, DORI_KAKAO_INBOX: join(dir, "inbox.jsonl"), DORI_KAKAO_SELF_ID: "9", DORI_KAKAO_OWNER_ID: "1", DORI_KAKAO_MENTION: "dori", DORI_KAKAO_POLL_MS: "1000", DORI_KAKAO_SWEEP_MS: "60000", AGENT_MESSENGER_CONFIG_DIR: join(dir, "am"), ...env }, "linux");
+  mkdirSync(o.syncDir, { recursive: true }); // where kakao.lock lives, as the watcher makes it at start
   if (files.rooms) writeFileSync(o.rooms, JSON.stringify(files.rooms));
   if (files.cursors) writeFileSync(o.cursors, JSON.stringify(files.cursors));
   if (files.marked) writeFileSync(o.marked, JSON.stringify(files.marked));

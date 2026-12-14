@@ -19,7 +19,8 @@ from typing import BinaryIO, Callable, Sequence
 ROOT = "/opt/dori-kakao"
 HOME = "/var/lib/dori-kakao"
 CLI = ROOT + "/node/bin/agent-messenger"
-LOCK = HOME + "/state/kakao.lock"
+# Beside the login agent-messenger keeps under HOME (~/.config/agent-messenger), the lock kakao-watch.ts takes too.
+LOCK = HOME + "/.config/agent-messenger/kakao.lock"
 ALLOWED = {("chat", "list"), ("chat", "leave"), ("message", "list"), ("message", "send"),
            ("message", "mark-read"), ("member", "list")}
 ALONE = {"whoami", "help", "--help", "-h", "--version", "-V"}
