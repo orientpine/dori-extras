@@ -15,7 +15,7 @@ The poster accepts four kinds, one configured thread and one fixed permitted men
 
 ## Apply — instructions only
 
-1. After approval, check the live `bot.mjs` still contains the t5q `PHONE_ASK`-only predicate. The supplied patch was dry-checked against `bot.mjs` SHA-256 `3eb5a652af4127ebeae391dbe9690159a676c7137e33590be0dee30dea8bd646`. If the hash changed, rebase, retest and dry-check; don't force-apply. Obtain `phone-info-v2.patch` from the lane artifact, not the superseded v1. Stage the reviewed repository revision at `%h/Documents/dori-tools` before installing the poster unit. Verify the existing ZzangDori credential file and the poster's thread permissions without printing secrets or posting.
+1. After approval, check the live `bot.mjs` still contains the t5q `PHONE_ASK`-only predicate. The supplied patch was dry-checked against `bot.mjs` SHA-256 `3eb5a652af4127ebeae391dbe9690159a676c7137e33590be0dee30dea8bd646`. If the hash changed, rebase, retest and dry-check; don't force-apply. Obtain `phone-info-v2.patch` from the lane artifact, not the superseded v1. Stage the reviewed repository revision at `%h/.dori/extras/tools` before installing the poster unit. Verify the existing ZzangDori credential file and the poster's thread permissions without printing secrets or posting.
 2. Host admin: create an **otherwise empty**, root-owned parent under `/run` and two separately owned subdirectories. For persistence across host reboot, provision the same layout/ACLs at boot before either service; without it the bot safely uses OkDori. Do not reuse a directory with existing data.
 
    ```bash
