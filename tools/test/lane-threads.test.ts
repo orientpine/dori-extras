@@ -361,16 +361,23 @@ test("a one-word thread name or first message does not capture an unrelated lane
   expect(posts.map(post => post.path)).toEqual([`/channels/${channel}/threads`, `/channels/${id}/messages`]);
 });
 
-test("a Thread line naming the channel itself is refused and falls through", async () => {
+// 2026-12-14: portal-approvals-1214 named the lane channel in its Thread line and got an empty "회사 업무 정리" thread.
+test("a Thread line naming the lane channel, or `channel`, opens no thread and posts nothing", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "job", `# 새 도구\nThread: ${channel}\n목표: 검증해.`);
-  const { rest, posts } = fake();
+  lane(home.path, "portal-approvals", `Placement: none\nThread: ${channel}\n\n[목표] 포털 결재함 확인해.`);
+  lane(home.path, "job", `# 새 도구\nThread: channel\n목표: 검증해.`);
+  lane(home.path, "mention", `# 새 도구 둘\nThread: <#${channel}>\n목표: 검증해.`);
+  lane(home.path, "later-none", `# 새 도구 셋\nThread: ${old}\nThread: none\n목표: 검증해.`);
+  const { rest, posts, reads } = fake(undefined, [{ id: old, name: "새 도구 검증" }]);
+  const { sent, notify } = notes();
 
-  const lines = await logged("log", () => provision({ home: home.path, channel, guild }, rest));
+  const lines = await logged("log", () => provision({ home: home.path, channel, guild }, rest, undefined, notify));
 
-  expect(lines).toContain(`LANE_THREAD_LINE_REJECTED job ${channel} channel, not a thread`);
-  expect(bound(home.path, "job")).toBe(id);
-  expect(posts[0]?.path).toBe(`/channels/${channel}/threads`);
+  expect(posts).toEqual([]);
+  expect(reads).toEqual([]);
+  expect(lines).toEqual([]);
+  expect(sent).toEqual([]);
+  expect(() => statSync(join(home.path, "lane-thread-map.json"))).toThrow();
 });
 
 // 2026-12-11: binding cyto-mail-cancel-state ("메일" in its brief) posted "개인 일: 개인 업무 정리" into the owner's thread.
@@ -463,6 +470,19 @@ test("sensitive raw title and goal never reach either Discord request", async ()
 
   expect(posts.map(entry => entry.body)).toEqual([{ type: 11, name: "재정 업무 확인" }]);
   expect(bound(home.path, "job")).toBe(id);
+});
+
+test("an untitled brief names its new thread by the goal's first sentence and posts that sentence", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  lane(home.path, "job", "Placement: none\n\n[목표] 검증 도구를 추가해. 이 문장은 올리지 마.");
+  const { rest, posts } = fake();
+
+  await provision({ home: home.path, channel, guild }, rest);
+
+  expect(posts.map(entry => entry.body)).toEqual([
+    { type: 11, name: "검증 도구를 추가해." },
+    { content: "검증 도구를 추가해.", allowed_mentions: { parse: [] }, flags: 4 },
+  ]);
 });
 
 test("reviewed group shares one binding and receives only one opener with an unexpanded old link", async () => {

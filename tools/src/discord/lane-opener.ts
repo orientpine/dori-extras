@@ -4,8 +4,16 @@ export const laneKey = (key: string): boolean => /^[a-z0-9][a-z0-9_-]{0,79}$/.te
 export const openStatus = (status: unknown): boolean =>
   status === "working" || status === "waiting" || status === "ready" || status === "paused";
 
-/** A brief line `Thread: none` keeps the lane off Discord: no thread, no opener; it reports to the lead only. */
-export const threadless = (brief: string): boolean => /^[ \t]*Thread:[ \t]*none[ \t]*$/im.test(brief);
+/**
+ * A brief line `Thread: none`, `Thread: channel` or `Thread: <lane channel id>` keeps the lane off Discord: no thread,
+ * no opener. It reports to the lead, who answers in the channel itself.
+ */
+export function threadless(brief: string, channel?: string): boolean {
+  return [...brief.matchAll(/^[ \t]*Thread:[ \t]*(\S+)[ \t]*$/gim)].some(([, value]) => {
+    const line = value?.toLowerCase().replace(/^<#(\d+)>$/, "$1");
+    return line === "none" || line === "channel" || (!!channel && line === channel);
+  });
+}
 
 export type Opener = {
   readonly keys: readonly string[];
@@ -47,9 +55,9 @@ export function fromBrief(key: string, brief: string): Opener {
   const category = categories.find(([pattern]) => pattern.test(topic));
   // A category opener is never posted (lane-threads); its line is only the generic thread name.
   if (category) return { keys: [key], name: category[1], line: category[1], sensitive: true, ...route };
-  const name = clean(title, 90) || "새 작업";
+  const name = clean(title || sentence, 90) || "새 작업";
   const summary = clean(sentence, 400);
-  return { keys: [key], name, line: `${name} — ${summary || "작업을 시작해."}`, ...route };
+  return { keys: [key], name, line: title ? `${name} — ${summary || "작업을 시작해."}` : summary || name, ...route };
 }
 
 export function parseOpeners(raw: unknown): Opener[] {

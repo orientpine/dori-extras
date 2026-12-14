@@ -12,22 +12,25 @@ The service reads open `lanes/*.json` and their upstream `briefs/<key>.md`.
 It binds each unbound key to one thread. Only a thread it opens for an
 uncategorised lane gets an opener: the first level-one heading and first sentence
 under `목표` or `[목표]`. A lane bound to an existing thread (thread line or match)
-posts nothing there; the `LANE_THREAD_BOUND` log line is the record. Company,
-finance and personal classification names a new thread with generic text
+posts nothing there; the `LANE_THREAD_BOUND` log line is the record. An
+uncategorised lane's new thread is named by the brief's title, else the first
+sentence of its goal (a brief with a link or address is classified personal).
+Company, finance and personal classification names a new thread with generic text
 (`개인 업무 정리`...) and posts no opener. Use
 explicit sensitivity labels (`회사`, `재정`, or `개인`) in the title or goal of a
 sensitive brief; the rules cannot infer private context from unlabelled prose.
 No report or ready message is forwarded. The lead can send a reviewed summary
 to the bound thread separately. A brief with a `Thread: none` line (every
-bridge fix lane) is never bound: no thread, no opener, nothing posted to
-Discord; such a lane reports to the lead only.
+bridge fix lane), `Thread: channel` or `Thread: <DORI_DISCORD_CHANNEL id>` / `<#id>` (a
+short job the lead answers in the channel itself) is never bound: no thread, no
+opener, nothing posted to Discord; such a lane reports to the lead only.
 
 Related work stays in its existing thread. Each unbound lane picks one route,
 logged as `LANE_THREAD_BOUND <keys> <thread> via=thread-line|matched|new`:
 
 1. **Thread line**: a brief line `Thread: <17-20 digit id>` binds the lane to
    that thread if it is a public, unlocked thread anywhere in `DORI_DISCORD_GUILD`, under any
-   channel (the lane channel itself, other servers, private, missing and locked threads are refused).
+   channel (other servers, private, missing and locked threads are refused).
    An archived thread is reopened. A refused line, or a thread that answers the reopen
    with 403/404, logs `LANE_THREAD_LINE_REJECTED` and falls through to matching.
 2. **Matched**: otherwise the open threads and those archived in the last 7 days
