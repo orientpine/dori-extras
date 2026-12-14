@@ -61,7 +61,7 @@ function bindings(file: string): Map<string, Binding> {
   return result;
 }
 
-function discover(home: string, known: ReadonlyMap<string, Binding>): Opener[] {
+function discover(home: string, channel: string, known: ReadonlyMap<string, Binding>): Opener[] {
   const dir = join(home, "lanes");
   const result: Opener[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -72,7 +72,7 @@ function discover(home: string, known: ReadonlyMap<string, Binding>): Opener[] {
     if (!lane || lane.key !== key || !openStatus(lane.status)) continue;
     // Only upstream's generated brief, never a path supplied by a lane record.
     const brief = readFileSync(join(home, "briefs", `${key}.md`), "utf8");
-    if (!threadless(brief)) result.push(fromBrief(key, brief));
+    if (!threadless(brief, channel)) result.push(fromBrief(key, brief));
   }
   return result;
 }
@@ -95,7 +95,6 @@ function ownThread(raw: unknown, dest: Destination): Thread | undefined {
 
 /** A brief's `Thread:` line names any public, unlocked thread of the guild, under whichever channel it lives. */
 async function explicit(id: string, dest: Destination, rest: DiscordRest): Promise<Route | string> {
-  if (id === dest.channel) return "channel, not a thread";
   let raw: unknown;
   try { raw = await rest.get(`/channels/${id}`); }
   catch (error) {
@@ -191,7 +190,7 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
       throw new Error("pending Discord write; reconcile before retrying");
     }
   }
-  const jobs = reviewed ?? discover(dest.home, known);
+  const jobs = reviewed ?? discover(dest.home, dest.channel, known);
   if (!jobs.some(job => job.keys.some(key => !known.has(key)))) return;
 
   const parent = object(await rest.get(`/channels/${dest.channel}`));
