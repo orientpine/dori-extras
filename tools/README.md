@@ -20,10 +20,12 @@ Company, finance and personal classification names a new thread with generic tex
 explicit sensitivity labels (`회사`, `재정`, or `개인`) in the title or goal of a
 sensitive brief; the rules cannot infer private context from unlabelled prose.
 No report or ready message is forwarded. The lead can send a reviewed summary
-to the bound thread separately. A brief with a `Thread: none` line (every
-bridge fix lane), `Thread: channel` or `Thread: <DORI_DISCORD_CHANNEL id>` / `<#id>` (a
-short job the lead answers in the channel itself) is never bound: no thread, no
-opener, nothing posted to Discord; such a lane reports to the lead only.
+to the bound thread separately. Only a brief that asks for a thread is bound:
+`Thread: <thread id>` or `Thread: new`. A brief with no `Thread:` line (a helper or
+test lane another lane opened), `Thread: none` (every bridge fix lane),
+`Thread: channel` or `Thread: <DORI_DISCORD_CHANNEL id>` / `<#id>` (a short job the
+lead answers in the channel itself) is never bound: no thread, no opener, nothing
+posted to Discord; such a lane reports to the lead only.
 
 Related work stays in its existing thread. Each unbound lane picks one route,
 logged as `LANE_THREAD_BOUND <keys> <thread> via=thread-line|matched|new`:
@@ -33,7 +35,7 @@ logged as `LANE_THREAD_BOUND <keys> <thread> via=thread-line|matched|new`:
    channel (other servers, private, missing and locked threads are refused).
    An archived thread is reopened. A refused line, or a thread that answers the reopen
    with 403/404, logs `LANE_THREAD_LINE_REJECTED` and falls through to matching.
-2. **Matched**: otherwise the open threads and those archived in the last 7 days
+2. **Matched**: for `Thread: new` (or a refused line) the open threads and those archived in the last 7 days
    are compared with the lane key, title and goal (the raw brief text is used
    locally only). Words are lower-cased NFKC runs of letters and digits, at least
    two characters, without generic words (`업무`, `확인`, `작업`...) or bare

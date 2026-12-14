@@ -5,14 +5,15 @@ export const openStatus = (status: unknown): boolean =>
   status === "working" || status === "waiting" || status === "ready" || status === "paused";
 
 /**
- * A brief line `Thread: none`, `Thread: channel` or `Thread: <lane channel id>` keeps the lane off Discord: no thread,
- * no opener. It reports to the lead, who answers in the channel itself.
+ * A lane gets a thread only when its brief asks: `Thread: <thread id>` binds that thread, `Thread: new` finds a related
+ * thread or opens one. No Thread line, `Thread: none`, `Thread: channel` or `Thread: <lane channel id>` keeps the lane
+ * off Discord: no thread, no opener. It reports to the lead, who answers in the channel itself.
  */
 export function threadless(brief: string, channel?: string): boolean {
-  return [...brief.matchAll(/^[ \t]*Thread:[ \t]*(\S+)[ \t]*$/gim)].some(([, value]) => {
-    const line = value?.toLowerCase().replace(/^<#(\d+)>$/, "$1");
-    return line === "none" || line === "channel" || (!!channel && line === channel);
-  });
+  const lines = [...brief.matchAll(/^[ \t]*Thread:[ \t]*(\S+)[ \t]*$/gim)]
+    .map(([, value]) => value?.toLowerCase().replace(/^<#(\d+)>$/, "$1"));
+  if (lines.some(line => line === "none" || line === "channel" || (!!channel && line === channel))) return true;
+  return !lines.some(line => line === "new" || /^\d{17,20}$/.test(line ?? ""));
 }
 
 export type Opener = {
@@ -50,7 +51,7 @@ export function fromBrief(key: string, brief: string): Opener {
 
   // Classify before truncation. Never use source text for a sensitive opener, including its thread title.
   const topic = `${key}\n${title}\n${paragraph}`;
-  const thread = /^[ \t]*Thread:[ \t]*(\d{17,20})[ \t]*$/im.exec(brief)?.[1];
+  const thread = /^[ \t]*Thread:[ \t]*(?:<#)?(\d{17,20})>?[ \t]*$/im.exec(brief)?.[1];
   const route = thread ? { thread, topic } : { topic };
   const category = categories.find(([pattern]) => pattern.test(topic));
   // A category opener is never posted (lane-threads); its line is only the generic thread name.
