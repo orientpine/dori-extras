@@ -743,11 +743,11 @@ const releaseSetup = () => {
 };
 const RELEASE = { thread: THREAD, releaseAsk: true, meanings: ["go", "later", "no"] };
 
-test("a release-ask card marks its title and carries one meaning per option, with the button ids unchanged", async () => {
+test("a release-ask card marks its title and keeps one meaning per option in its record, not on the card, with the button ids unchanged", async () => {
   const { cards, store, card } = releaseSetup();
   await cards.ask("Release v2 now?", ["Release it", "Not today", "Drop it"], RELEASE);
   expect(parts(card())[0]?.content).toBe(`<@${OWNER}> **Q1** [release-ask] Release v2 now?`);
-  expect(parts(card()).filter((c) => c.type === 10).at(-1)?.content).toBe("-# [release-ask] meanings: 1=go 2=later 3=no");
+  expect(parts(card()).filter((c) => c.type === 10)).toHaveLength(1);
   expect(rows(card()).map((b) => b?.custom_id)).toEqual(["q:Q1:0", "q:Q1:1", "q:Q1:2", "q:Q1:other"]);
   expect(optionTexts(card())).toEqual(["**1.** Release it", "**2.** Not today", "**3.** Drop it"]);
   expect(store.get("Q1")).toMatchObject({ releaseAsk: true, meanings: ["go", "later", "no"] });
@@ -765,12 +765,12 @@ test("a release-ask card needs a thread, one known meaning per option and distin
   expect(store.all()).toEqual([]);
 });
 
-test("a folded release-ask card keeps its marker, meanings and (for a button) who picked which between the question and the answer; the last two lines stay the answer and its by-line", async () => {
+test("a folded release-ask card keeps its marker; who picked which stays in the record; the last two lines stay the answer and its by-line", async () => {
   const { cards, store, folded } = releaseSetup();
   await cards.ask("Release?", ["Yes", "Later", "No"], RELEASE);
   await cards.handle(press("q:Q1:1"));
   const text = folded("i1");
-  expect(text).toBe(`[answered] **Q1** [release-ask] Release?\n-# [release-ask] meanings: 1=go 2=later 3=no\n-# [release-ask] picked: 2 by ${OWNER}\n→ **Later**\n-# button · 1/2, 03:04`);
+  expect(text).toBe("[answered] **Q1** [release-ask] Release?\n→ **Later**\n-# button · 1/2, 03:04");
   expect(text.split("\n").slice(-2)).toEqual(["→ **Later**", "-# button · 1/2, 03:04"]);
   expect(store.get("Q1")).toMatchObject({ status: "answered", answer: "Later", answerIndex: 1, answerBy: OWNER, releaseAsk: true });
 });
@@ -826,17 +826,17 @@ test("a release-ask card tapped, reopened and then answered in text folds with n
   await cards.handle(press("q:Q1:0", { id: "i1" }));
   await cards.reopen("Q1");
   await cards.handle({ ...press("m:Q1", { id: "i2" }), type: 5, data: { custom_id: "m:Q1", components: [{ type: 1, components: [{ type: 4, custom_id: "answer", value: "monday" }] }] } });
-  expect(folded("i2")).toBe("[answered] **Q1** [release-ask] Release?\n-# [release-ask] meanings: 1=go 2=later 3=no\n→ **monday**\n-# typed · 1/2, 03:04");
+  expect(folded("i2")).toBe("[answered] **Q1** [release-ask] Release?\n→ **monday**\n-# typed · 1/2, 03:04");
   const q = store.get("Q1");
   expect({ kind: q?.answerKind, index: q?.answerIndex, by: q?.answerBy, proof: q?.followupMessageId }).toEqual({ kind: "text", index: undefined, by: undefined, proof: undefined });
   expect(followups()).toHaveLength(1);
 });
 
-test("a typed answer on a release-ask card folds with the meanings line and no picked line; a plain card's fold is unchanged", async () => {
+test("a typed answer on a release-ask card folds like a plain card's, marker kept; a plain card's fold is unchanged", async () => {
   const { cards, folded } = releaseSetup();
   await cards.ask("Release?", ["Yes", "No"], { thread: THREAD, releaseAsk: true, meanings: ["go", "no"] });
   await cards.handle({ ...press("m:Q1"), type: 5, data: { custom_id: "m:Q1", components: [{ type: 1, components: [{ type: 4, custom_id: "answer", value: "maybe monday" }] }] } });
-  expect(folded("i1")).toBe("[answered] **Q1** [release-ask] Release?\n-# [release-ask] meanings: 1=go 2=no\n→ **maybe monday**\n-# typed · 1/2, 03:04");
+  expect(folded("i1")).toBe("[answered] **Q1** [release-ask] Release?\n→ **maybe monday**\n-# typed · 1/2, 03:04");
   await cards.ask("Plain?", ["Yes"], { thread: THREAD });
   await cards.handle(press("q:Q2:0", { id: "i2" }));
   expect(folded("i2")).toBe("[answered] **Q2** Plain?\n→ **Yes**\n-# button · 1/2, 03:04");

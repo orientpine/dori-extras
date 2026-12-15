@@ -61,7 +61,7 @@ export type DiscordWords = {
 export const defaultDiscordWords: DiscordWords = {
   statusStyle: "words",
   autoUnEye: true,
-  laneStartText: "{title}\nGoal, in your words: {goal}\n{brief}\nDone when: {done}\nLane {key}, pane {pane}",
+  laneStartText: "{title}\nGoal, in your words: {goal}\n{brief}\nDone when: {done}",
   leadRunawayText: "The lead {pane} has started {turns} turns on its own since its last user message ({since}). Other Dori: type one short check message into {pane}; do not stop it.",
   leadPausedText: "omo paused the lead {pane} after {turns} turns on its own ({reason}, since {since}). Other Dori: type one short check message into {pane}; do not stop it.",
   leadRepeatText: "The lead {pane} is still on its own ({turns} turns). A check was already asked for {min} min ago ({at}): send no new message.",

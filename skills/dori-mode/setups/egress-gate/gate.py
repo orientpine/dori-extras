@@ -1867,9 +1867,6 @@ class Gate:
             for i, option in enumerate(options):
                 parts.append({"type": 9, "components": [{"type": 10, "content": f"**{i+1}.** {option}"}],
                               "accessory": {"type": 2, "style": 1 if i == 0 else 2, "label": str(i+1), "custom_id": f"q:{qid}:{i}"}})
-            if meanings:
-                parts.append({"type": 10, "content": f"-# {RELEASE_ASK} meanings: "
-                              + " ".join(f"{i+1}={meaning}" for i, meaning in enumerate(meanings))})
             status, _, response = await self.bot_call("POST", f"/channels/{channel}/messages", {
                 "flags": 32768, "components": [{"type": 17, "components": parts}], "allowed_mentions": {"parse": []}})
             msg = json_object(response) if status == 200 else {}
@@ -3128,8 +3125,9 @@ class Gate:
             row["item"] = batch_list_item(key)
         return row
 
-    def batch_card(self, title: str, items: list, names: dict, merged: int, proof: str) -> str:
-        """The one card: in-account and no deletes first, then counts and size, the folder tree, the owner message."""
+    def batch_card(self, title: str, items: list, names: dict) -> str:
+        """The one card: in-account and no deletes first, then counts and size, the folder tree, then ✅/⛔. The owner
+        message link and the merged-card count stay in the batch record, off the card (owner 2026-12-15 "나한테 필요한 정보만")."""
         kinds = [item["kind"] for item in items]
         counts = [f"폴더 {kinds.count('folder')}개 만들기" if "folder" in kinds else "",
                   f"파일 {kinds.count('upload')}개 올리기" if "upload" in kinds else "",
@@ -3159,9 +3157,7 @@ class Gate:
                                 + f" (폴더 {group['folder']} · 파일 {group['upload']} · 옮김 {group['move']})")[:200])
         if len(tree) > 8:
             lines.append(f"· 외 {len(tree) - 8}곳")
-        if merged:
-            lines.append(f"합친 대기 카드: {merged}장")
-        lines += [f"근거: {proof}", "✅ 실행 · ⛔ 취소"]
+        lines.append("✅ 실행 · ⛔ 취소")
         return "\n".join(lines)
 
     async def batch_owners(self, existing) -> dict | None:
@@ -3221,7 +3217,7 @@ class Gate:
                 taken.add(index)
                 merging.append((entry, index))
             thread = await self.card_thread(channel, proof, f"묶음 승인 · {title[:40]}")
-            content = self.batch_card(title, items, names, len(merging), proof)
+            content = self.batch_card(title, items, names)
             status, _, response = await self.bot_call("POST", f"/channels/{thread}/messages",
                                                      {"content": content, "allowed_mentions": {"parse": []}, "flags": 4})
             if not 200 <= status < 300:
@@ -3573,7 +3569,7 @@ class Gate:
             status, _, body = await self.bot_call("GET", base)
             original = json_object(body).get("content", "") if 200 <= status < 300 else ""
             await self.bot_call("PATCH", base, {
-                "content": ("🔁 새 판으로 대체됨 — 이 카드는 실행되지 않습니다\n" + original)[:2000],
+                "content": ("🔁 새 판으로 대체됨\n" + original)[:2000],
                 "allowed_mentions": {"parse": []}})
 
     @staticmethod

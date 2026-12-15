@@ -2060,7 +2060,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         msg = self.card_answers[CARD]
         parts = msg["components"][0]["components"]
         self.assertEqual(parts[0]["content"], "<@1> **QG900** [release-ask] Release v2 now?")
-        self.assertEqual(parts[-1], {"type": 10, "content": "-# [release-ask] meanings: 1=go 2=later 3=no"})
+        # The meanings stay in the card record; the card shows only the title and the options.
+        self.assertEqual([p["type"] for p in parts], [10, 9, 9, 9])
         self.assertEqual([p["accessory"]["custom_id"] for p in parts if p["type"] == 9], ["q:QG900:0", "q:QG900:1", "q:QG900:2"])
         self.assertEqual(json.loads((self.state / "ask-QG900.json").read_bytes())["meanings"], ["go", "later", "no"])
         self.assertEqual(await read(), (404, {"error": "receipt-unknown"}))
@@ -3386,7 +3387,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lines[0], "묶음 승인 · 형 계정 안 쓰기 · 지우기 없음")
         self.assertEqual(lines[1], "도리집 정리: 폴더 1개 만들기 · 파일 1개 올리기 · 1개 옮기기 · 합계 5B")
         self.assertIn("Before › 짱돌", "\n".join(lines))
-        self.assertIn("근거: https://discord.com/channels/10/20/100", lines)
+        self.assertEqual(batch["owner_message"], "https://discord.com/channels/10/20/100")
+        self.assertNotIn("https://discord.com/channels/10/20/100", self.cards[batch["message"]])
         self.assertEqual(lines[-1], "✅ 실행 · ⛔ 취소")
         # When: nothing runs before the owner's ✅, then the owner approves.
         self.assertEqual(json.loads((await self.batch_folder(answer["batch"]))[1])["error"], "batch-not-approved")
@@ -3608,7 +3610,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer["merged"], 1)
         self.assertTrue(self.cards[listed["message"]].startswith(f"🔗 묶음 카드로 합침 → {batch['card']}\n승인 필요"))
         self.assertEqual(self.cards[other["message"]], other_card)
-        self.assertIn("합친 대기 카드: 1장", self.cards[batch["message"]])
+        self.assertEqual(batch["merged"], [listed["id"]])
         # And: a ✅ on the old card no longer decides it, and the poller does not call the edit tampering.
         self.react(listed["message"])
         await self.service.poll_approvals()
