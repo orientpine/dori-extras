@@ -172,7 +172,7 @@ export class ThreadStatusQueue {
     const asked = desiredStatus(e.status, cards, lanes);
     // a standing thread keeps its mark through every event, a released one (false) loses its 📌 at every rename; read
     // here, so a one-shot command's change counts and a failed rename leaves it for the next
-    const standing = threads(dirname(this.d.file))[thread]?.standing;
+    const { standing, mark } = threads(dirname(this.d.file))[thread] ?? {};
     let status: ThreadMark = standing === true ? "standing" : asked;
     // what decided it, when not the event: the open cards, the lanes that kept it working past them
     const why = asked !== e.status || (cards.length && lanes.length) ? [cards.length ? ` open=${cards.join(",")}` : "", lanes.length ? ` working=${lanes.join(",")}` : ""].join("") : "";
@@ -194,9 +194,11 @@ export class ThreadStatusQueue {
         this.d.log(`THREAD_STATUS_KEPT ${thread} ${status}: ${cardWait ? "a card thread's 🔔 is its card writer's" : "🔔 was set by another writer"}`);
         return "kept";
       }
-      const changed = await setThreadStatus(dc, thread, status, this.d.words, info, standing === false);
+      // A custom standing mark is a bracketed word in either style. Render and record with the same local override.
+      const words: DiscordWords = standing && mark ? { ...this.d.words, statusStyle: "words", standing: mark } : this.d.words;
+      const changed = await setThreadStatus(dc, thread, status, words, info, standing === false);
       // a rename of another writer's 🔔 (this Dori's style, an unarchive) leaves it theirs; the name kept is the one Discord holds
-      if (changed && !foreign) this.recordName(thread, status === "done" ? undefined : guardText(threadName(status, info.name ?? "", this.d.words, standing === false)).slice(0, 100));
+      if (changed && !foreign) this.recordName(thread, status === "done" ? undefined : guardText(threadName(status, info.name ?? "", words, standing === false)).slice(0, 100));
       if (status === "done") dropThread(dirname(this.d.file), thread);
       this.forget(thread, e.rev);
       this.d.log(`THREAD_STATUS_APPLIED ${thread} ${status}${changed ? "" : " unchanged"}${why}`);

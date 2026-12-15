@@ -44,6 +44,7 @@ const freshnessCommand: Command = async (context) => {
             afterMin: config.discord.autoArchiveMin,
             now: realClock.now,
             laneThreads: async () => new Set((await deps.registry.open()).flatMap((l) => (l.thread?.startsWith("discord:") ? [l.thread.slice("discord:".length)] : []))),
+            standingThread: (id) => deps.standingThread?.(`discord:${id}`) === true,
             openCards: (t) => openCardIds(store, t),
             pendingStatus: (t) => existsSync(statusFile) && t in (JSON.parse(readFileSync(statusFile, "utf8")) as Record<string, unknown>),
           }),

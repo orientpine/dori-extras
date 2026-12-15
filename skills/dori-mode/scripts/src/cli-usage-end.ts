@@ -55,7 +55,8 @@ export const USAGE_END = `                                       --text-file pos
                                        open and map a work thread; standalone threads require --first
   thread map discord:<id> <session|none>
                                        set the mapped session, preserving the title
-  thread list                          print mapped thread ids, sessions and titles
+  thread mark discord:<id> <MARK|none> set or clear a standing prefix (1-4 ASCII letters or digits)
+  thread list                          print mapped thread ids, sessions, titles and marks
   thread set discord:<id> working|waiting|done|standing|unstanding [--open-card]
                                        queue its status; done archives it and removes its mapping
   thread <reply|wait|done> discord:<id> <text> | --text-file FILE [--file PATH ...]
