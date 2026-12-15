@@ -347,8 +347,8 @@ recovery, including if the gate stopped before writing a delivery result. Ordina
 **Release-ask cards** (lead decision 2026-12-09, owner 1580244717478740070 "답을 이렇게 반복하는건 하지마": no
 visible Discord message may prove the press). Add `meanings` to the `/_gate/ask` body: one of `go`, `later`, `no`
 per option, same order and count, options all different (anything else is `invalid-ask`; askers can never write
-`[release-ask]` themselves, `[` is not plain). The title becomes `<@owner> **QG12** [release-ask] <text>`, a last
-line `-# [release-ask] meanings: 1=go 2=later 3=no` follows the options and the fold keeps the marker
+`[release-ask]` themselves, `[` is not plain). The title becomes `<@owner> **QG12** [release-ask] <text>`, the
+meanings stay in the card record (`ask-<qid>.json`), off the card, and the fold keeps the marker
 (`✅ **QG12** [release-ask] <text>\n→ **1. <option>**`). Nothing else is posted: no follow-up, no reply. The owner's
 first press (the same rules as any gate card: owner, fresh, unedited, once) adds `release_ask: true`, `index`
 (0-based option) and `meaning` to its card receipt; a non-owner press writes no receipt. A `text` naming `ROOT-RUN`

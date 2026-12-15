@@ -32,11 +32,11 @@ export type AnswerKind = "button" | "text" | "reply";
 export type QuestionMeta = { readonly thread?: string | null; readonly session?: string | null; readonly tmux?: string | null; readonly channelWhy?: string; readonly replyTo?: string; readonly releaseAsk?: boolean; readonly meanings?: readonly string[] };
 
 // A release-asking card (dori ask --release-ask) carries this marker right after its id in the card's title, and one
-// meaning per option (in the options' order) in the question record and on the card's last "-# " text line, so a reader
-// recovers both without matching any keyword. Button custom_ids stay q:<id>:<n>, which the egress gate parses.
+// meaning per option (in the options' order) in the question record only: the owner sees the question and its options,
+// not the meanings or who picked which (owner 2026-12-15 "나한테 필요한 정보만 남기도록"). Button custom_ids stay
+// q:<id>:<n>, which the egress gate parses.
 export const RELEASE_ASK_MARKER = "[release-ask]";
 export const RELEASE_MEANINGS = ["go", "later", "no"] as const;
-const meaningsLine = (meanings: readonly string[]): string => `-# ${RELEASE_ASK_MARKER} meanings: ${meanings.map((m, i) => `${i + 1}=${m}`).join(" ")}`;
 // the button a tap pressed and who pressed it, kept on the answer
 type Followup = Pick<Question, "followupMessageId" | "followupSkipped" | "followupError">;
 type Tap = { readonly index: number; readonly by: string };
@@ -315,7 +315,6 @@ const buildOpenCard = (q: Question, ownerId: string, w: DiscordWords, fit: Fit):
         components: [{ type: 10, content: fit((md) => optionText(md, option, i), OPTION_TEXT_MAX) }],
         accessory: { type: 2, style: i === 0 ? 1 : 2, label: pickLabel(i + 1, w), custom_id: customId.option(q.id, i) },
       })),
-      ...(q.releaseAsk && q.meanings ? [{ type: 10, content: meaningsLine(q.meanings) }] : []),
       { type: 1, components: [{ type: 2, style: 2, label: w.other.slice(0, 80), custom_id: customId.other(q.id) }] },
     ],
   },
@@ -340,12 +339,8 @@ const doneText = (q: Question, w: DiscordWords, cut: boolean, shown?: string) =>
   const head = `${w.statusStyle === "emoji" ? "✅" : `[${w.answered}]`} **${q.id}** ${marked(q)}`;
   const tail = `\n→ **${shown ?? md(q.answer ?? "")}**\n-# ${q.answerKind === "text" ? w.byText : q.answerKind === "reply" ? w.byReply : w.byButton} · ${stamp(q.answeredAt, w)}`;
   const question = `${md(q.text)}${where(q)}`;
-  // a release-ask card keeps its meanings, and for a button answer who picked which, between the question and the answer
-  // lines, so the egress gate's last two lines stay the answer and its by-line
-  const picked = q.answerKind === "button" && q.answerIndex !== undefined && q.answerBy ? `\n-# ${RELEASE_ASK_MARKER} picked: ${q.answerIndex + 1} by ${q.answerBy}` : "";
-  const release = q.releaseAsk && q.meanings ? `\n${meaningsLine(q.meanings)}${picked}` : "";
-  const room = DONE_TEXT_MAX - head.length - release.length - tail.length;
-  return head + (!cut || question.length <= room ? question : `${question.slice(0, Math.max(0, room - 1))}…`) + release + tail;
+  const room = DONE_TEXT_MAX - head.length - tail.length;
+  return head + (!cut || question.length <= room ? question : `${question.slice(0, Math.max(0, room - 1))}…`) + tail;
 };
 export const doneCard = (q: Question, w: DiscordWords, ownerId = ""): object[] => {
   const shown = ownerId ? shownOption(q, ownerId, w) : undefined;
@@ -457,8 +452,7 @@ export class QuestionCards {
       if (twin >= 0) throw new QuestionError(`option ${twin + 1} repeats an earlier option; a release-ask card needs distinct options`);
       if ((meta.meanings ?? []).length !== clean.length) throw new QuestionError(`a release-ask card needs one meaning per option (${clean.length} options, ${(meta.meanings ?? []).length} meanings)`);
     } else if (meta.meanings?.length) throw new QuestionError("option meanings belong to a release-ask card");
-    // The marker, the meanings line and the picked line are the card's own words: an asker's text holding one could pass
-    // for a release card (or a pick) to whatever reads the card.
+    // The marker is the card's own word: an asker's text holding it could pass for a release card to whatever reads the card.
     const forged = [text, ...clean].find((part) => part.includes(RELEASE_ASK_MARKER));
     if (forged !== undefined) throw new QuestionError(`the question and its options may not contain "${RELEASE_ASK_MARKER}", which only a --release-ask card carries itself`);
     const q = this.store.create(text.trim(), clean, meta.thread || this.settings.channel, meta, this.at());
