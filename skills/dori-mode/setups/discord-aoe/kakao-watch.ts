@@ -3,10 +3,10 @@
 // Polls every known room, appends new messages to the inbox, prints one KAKAO_MSG line each for the lead's monitor and
 // marks them read. --once performs one tick and exits; --mark-read <chat> <log id> is the one-session mark a tick runs;
 // --refresh renews the stored login with its refresh token, as a tick runs it once the login has expired.
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { holdAdmission } from "../../scripts/src/checkpoint-lock.ts";
+import { flockFile, holdAdmission } from "../../scripts/src/checkpoint-lock.ts";
 import { envFilePath, loadEnvFile, resolveInstance } from "../../scripts/src/config.ts";
 import { appendInboxRow } from "../../scripts/src/inbox-append.ts";
 import { run, type Ran, type Runner } from "../../scripts/src/run.ts";
@@ -31,7 +31,7 @@ export type KakaoOptions = {
   readonly discoverMs: number;
   readonly newRoomBacklogS: number;
   readonly authFails: number;
-  // process.platform, or the platform a test runs the watcher as: native Windows takes kakao.lock its own way (boundedArgv, runBounded)
+  // process.platform, or the platform a test runs the watcher as: off Linux kakao.lock is taken in this runtime (ownsLock)
   readonly platform: string;
 };
 // cursors: newest log id taken into the inbox; marked: newest log id a mark-read succeeded for. They differ while a
@@ -91,7 +91,7 @@ export const BOUNDED = 'timeout -k 5 "$0" "$@" & t=$!; wait "$t"; rc=$?; env kil
 export const underLock = (lock: string, limitS: number, argv: readonly string[]): string[] =>
   ["flock", "-w", String(LOCK_WAIT_S), "-E", String(LOCK_BUSY), lock, "sh", "-c", BOUNDED, String(limitS), ...argv];
 const locked = (runner: Runner, o: KakaoOptions, limitS: number, argv: readonly string[]) =>
-  runner(o.platform === "win32" ? boundedArgv(o.lock, limitS, argv) : underLock(o.lock, limitS, argv), { timeoutMs: (LOCK_WAIT_S + limitS + 30) * 1000 });
+  runner(ownsLock(o.platform) ? boundedArgv(o.lock, limitS, argv) : underLock(o.lock, limitS, argv), { timeoutMs: (LOCK_WAIT_S + limitS + 30) * 1000 });
 
 const positive = (value: string | undefined, fallback: number): number => {
   const n = Number(value ?? fallback);
@@ -129,51 +129,79 @@ export const kakaoOptions = (env: Record<string, string | undefined>, platform: 
 // the fork's kernel lock on that file, which is never removed (holdAdmission): flock(2) on Unix, the very lock that
 // `flock <lock> agent-messenger ...` and kakao-system/kakao.py take, and on native Windows, which has no flock, an open
 // that shares nothing, inherited by the processes the holder starts (as the flock fd is). The kernel lets go when the
-// last holder is gone. Waits while another holder has it, until `until`; then undefined.
-export const takeKakaoLock = async (lock: string, until: number = Infinity): Promise<(() => void) | undefined> => {
-  for (;;) {
+// last holder is gone. Waits while another holder has it, until `until`; then undefined. fd (Unix): the flock's file
+// descriptor, which a command started as stdio[3] inherits; on Windows every handle the holder opens is inherited.
+export type KakaoLock = { readonly release: () => void; readonly fd: number | undefined };
+const holdKakaoLock = (lock: string): KakaoLock | undefined => {
+  if (process.platform === "win32") {
     const release = holdAdmission(lock, "exclusive", true);
-    if (release || Date.now() >= until) return release;
+    return release && { release, fd: undefined };
+  }
+  const fd = flockFile(lock, "exclusive");
+  return fd === undefined ? undefined : { release: () => closeSync(fd), fd };
+};
+export const takeKakaoLock = async (lock: string, until: number = Infinity): Promise<KakaoLock | undefined> => {
+  for (;;) {
+    const held = holdKakaoLock(lock);
+    if (held || Date.now() >= until) return held;
     await Bun.sleep(50);
   }
 };
 
-// Native Windows has none of flock(1), sh and timeout(1): there every call runs as `kakao-watch.ts --bounded <lock>
-// <limit> <command...>` (runBounded), the counterpart of underLock's `flock -w -E <lock> sh -c BOUNDED`. Unix keeps
-// underLock: kakao-system/kakao.py and every send take the same flock with the same bounds.
+// Only Linux is sure to have flock(1) and GNU timeout(1). Native Windows has none of flock(1), sh and timeout(1), and
+// macOS ships neither flock(1) nor timeout(1) (orientpine/cytoplasm#321: an okdori on macOS): there underLock could only
+// fail every call with 127. So off Linux every call runs as `kakao-watch.ts --bounded <lock> <limit> <command...>`
+// (runBounded), the counterpart of underLock's `flock -w -E <lock> sh -c BOUNDED`, in this runtime: the same kernel
+// lock (flock(2) through libc on macOS, so it excludes a flock(1) or kakao.py on the same file), the same wait and the
+// same limit. Linux keeps underLock: kakao-system/kakao.py and every send take the same flock with the same bounds.
+export const ownsLock = (platform: string): boolean => platform !== "linux";
 export const boundedArgv = (lock: string, limitS: number, argv: readonly string[]): string[] => [process.execPath, import.meta.path, "--bounded", lock, String(limitS), ...argv];
 
 // taskkill /T ends a process with every process it started: agent-messenger's .cmd shim starts cmd.exe, which starts node.
 const taskkillTree = async (pid: number): Promise<void> => {
   await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(pid)], { stdout: "ignore", stderr: "ignore" }).exited;
 };
+// On Unix the command leads its own process group (detached), as timeout(1)'s child does in BOUNDED: a signal to the
+// group reaches every process it started that did not leave the group. Gone already (ESRCH) is fine.
+const signalGroup = (pid: number, signal: NodeJS.Signals): void => {
+  try {
+    process.kill(-pid, signal);
+  } catch {}
+};
+const termGroup = async (pid: number): Promise<void> => signalGroup(pid, "SIGTERM");
 
 // --bounded: takes kakao.lock as flock -w -E does - waitMs (LOCK_WAIT_S) at most, apart from the command's limit, then
-// LOCK_BUSY having run nothing, so the watcher's lockBusy alerts as on Unix - and holds it through an inheritable handle,
-// so the command's whole tree holds it too and a watcher that dies (a restart of dori serve) does not free it under a
-// running call. Then the command with this process's output: its exit code, or 124 once it ran past the limit, after
-// its process tree was ended (killTree) while the command was still there to find its children by; a tree killer that
-// fails, hangs or leaves the command running past graceMs is followed by a kill of the command itself (best effort: a
-// grandchild it leaves keeps the inherited lock, and the watcher's KAKAO_LOCK_STUCK names it). A command that cannot
-// start is 127, as sh answers. The limit holds while this wrapper lives: a wrapper killed alone leaves its tree unbounded.
-export const runBounded = async (lock: string, limitS: number, argv: readonly string[], killTree: (pid: number) => Promise<void> = taskkillTree, waitMs = LOCK_WAIT_S * 1000, graceMs = 5000): Promise<number> => {
+// LOCK_BUSY having run nothing, so the watcher's lockBusy alerts as on Linux - and hands it to the command (an
+// inheritable handle on Windows, the flock fd as stdio[3] on Unix), so the command's whole tree holds it too and a
+// watcher that dies (a restart of dori serve) does not free it under a running call. Then the command with this
+// process's output: its exit code, or 124 once it ran past the limit, after its process tree was ended (killTree:
+// taskkill /T on Windows, SIGTERM to its process group on Unix) while the command was still there to find its children
+// by; a tree killer that fails, hangs or leaves the command running past graceMs is followed by a kill of the command
+// itself (best effort: a grandchild it leaves keeps the inherited lock, and the watcher's KAKAO_LOCK_STUCK names it). On
+// Unix whatever is left of the group is then SIGKILLed before the lock is let go, as BOUNDED does, at the limit or not.
+// A command that cannot start is 127, as sh answers. The limit holds while this wrapper lives: a wrapper killed alone
+// leaves its tree unbounded.
+export const runBounded = async (lock: string, limitS: number, argv: readonly string[], killTree: (pid: number) => Promise<void> = process.platform === "win32" ? taskkillTree : termGroup, waitMs = LOCK_WAIT_S * 1000, graceMs = 5000): Promise<number> => {
   if (!lock || !Number.isFinite(limitS) || limitS <= 0 || limitS > 86_400 || argv.length === 0) {
     console.error("KAKAO_BOUNDED_USAGE kakao-watch.ts --bounded <lock> <limit s> <command...>");
     return 2;
   }
-  const release = await takeKakaoLock(lock, Date.now() + waitMs);
-  if (!release) {
+  const held = await takeKakaoLock(lock, Date.now() + waitMs);
+  if (!held) {
     console.error(`KAKAO_LOCK_BUSY ${lock} still held by another KakaoTalk call after ${waitMs / 1000} s`);
     return LOCK_BUSY;
   }
+  // the command's process group, SIGKILLed before the lock is let go (Unix)
+  let group: number | undefined;
   try {
     let p: Bun.Subprocess;
     try {
-      p = Bun.spawn([...argv], { stdio: ["inherit", "inherit", "inherit"] });
+      p = held.fd === undefined ? Bun.spawn([...argv], { stdio: ["inherit", "inherit", "inherit"] }) : Bun.spawn([...argv], { stdio: ["inherit", "inherit", "inherit", held.fd], detached: true });
     } catch (e) {
       console.error(`KAKAO_BOUNDED_START_FAIL ${e instanceof Error ? e.message : String(e)}`);
       return 127;
     }
+    if (held.fd !== undefined) group = p.pid;
     let timer: Timer | undefined;
     const pastLimit = new Promise<"past">((done) => {
       timer = setTimeout(() => done("past"), limitS * 1000);
@@ -186,7 +214,8 @@ export const runBounded = async (lock: string, limitS: number, argv: readonly st
     if (!gone) p.kill("SIGKILL");
     return 124;
   } finally {
-    release();
+    if (group !== undefined) signalGroup(group, "SIGKILL");
+    held.release();
   }
 };
 

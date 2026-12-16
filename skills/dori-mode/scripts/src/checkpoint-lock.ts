@@ -186,10 +186,18 @@ export const holdAdmission = (lock: string, mode: "shared" | "exclusive", inheri
     }
     return () => void k.CloseHandle(handle);
   }
+  const fd = flockFile(lock, mode);
+  return fd === undefined ? undefined : () => closeSync(fd);
+};
+
+// holdAdmission's Unix lock as its file descriptor, for a holder that hands the lock to a command it starts (Bun.spawn
+// stdio[3]): the command then holds the same flock until it and every process that inherited it are gone. Unix only.
+export const flockFile = (lock: string, mode: "shared" | "exclusive"): number | undefined => {
+  mkdirSync(dirname(lock), { recursive: true });
   const fd = openSync(lock, "a+", 0o600);
   if (flock(fd, (mode === "shared" ? LOCK_SH : LOCK_EX) | LOCK_NB) !== 0) {
     closeSync(fd);
     return undefined;
   }
-  return () => closeSync(fd);
+  return fd;
 };
