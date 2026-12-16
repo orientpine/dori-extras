@@ -31,7 +31,7 @@ export type KakaoOptions = {
   readonly discoverMs: number;
   readonly newRoomBacklogS: number;
   readonly authFails: number;
-  // process.platform, or the platform a test runs the watcher as: off Linux kakao.lock is taken in this runtime (ownsLock)
+  // process.platform, or the platform a test runs the watcher as: on native Windows and macOS kakao.lock is taken in this runtime (ownsLock)
   readonly platform: string;
 };
 // cursors: newest log id taken into the inbox; marked: newest log id a mark-read succeeded for. They differ while a
@@ -150,11 +150,12 @@ export const takeKakaoLock = async (lock: string, until: number = Infinity): Pro
 
 // Only Linux is sure to have flock(1) and GNU timeout(1). Native Windows has none of flock(1), sh and timeout(1), and
 // macOS ships neither flock(1) nor timeout(1) (orientpine/cytoplasm#321: an okdori on macOS): there underLock could only
-// fail every call with 127. So off Linux every call runs as `kakao-watch.ts --bounded <lock> <limit> <command...>`
+// fail every call with 127. So on both every call runs as `kakao-watch.ts --bounded <lock> <limit> <command...>`
 // (runBounded), the counterpart of underLock's `flock -w -E <lock> sh -c BOUNDED`, in this runtime: the same kernel
 // lock (flock(2) through libc on macOS, so it excludes a flock(1) or kakao.py on the same file), the same wait and the
 // same limit. Linux keeps underLock: kakao-system/kakao.py and every send take the same flock with the same bounds.
-export const ownsLock = (platform: string): boolean => platform !== "linux";
+// Other Unixes keep it as well: checkpoint-lock.ts opens libc only by its Linux and macOS names.
+export const ownsLock = (platform: string): boolean => platform === "win32" || platform === "darwin";
 export const boundedArgv = (lock: string, limitS: number, argv: readonly string[]): string[] => [process.execPath, import.meta.path, "--bounded", lock, String(limitS), ...argv];
 
 // taskkill /T ends a process with every process it started: agent-messenger's .cmd shim starts cmd.exe, which starts node.
@@ -162,11 +163,14 @@ const taskkillTree = async (pid: number): Promise<void> => {
   await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(pid)], { stdout: "ignore", stderr: "ignore" }).exited;
 };
 // On Unix the command leads its own process group (detached), as timeout(1)'s child does in BOUNDED: a signal to the
-// group reaches every process it started that did not leave the group. Gone already (ESRCH) is fine.
+// group reaches every process it started that did not leave the group. Gone already (ESRCH) is fine; any other failure
+// is said, since the lock may then be let go while part of the group still runs.
 const signalGroup = (pid: number, signal: NodeJS.Signals): void => {
   try {
     process.kill(-pid, signal);
-  } catch {}
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ESRCH") console.error(`KAKAO_BOUNDED_KILL_FAIL ${signal} to group ${pid}: ${e instanceof Error ? e.message : String(e)}`);
+  }
 };
 const termGroup = async (pid: number): Promise<void> => signalGroup(pid, "SIGTERM");
 
@@ -197,6 +201,13 @@ export const runBounded = async (lock: string, limitS: number, argv: readonly st
   }
   // the command's process group, SIGKILLed before the lock is let go (Unix)
   let group: number | undefined;
+  // stop signals are taken from before the command exists, so none can end this wrapper alone once it has started
+  let onStop: ((signal: StopSignal) => void) | undefined;
+  const stopped = new Promise<StopSignal>((done) => {
+    onStop = done;
+  });
+  const stops = held.fd === undefined ? [] : (Object.keys(STOP_SIGNALS) as StopSignal[]);
+  for (const signal of stops) process.on(signal, onStop as (signal: StopSignal) => void);
   try {
     let p: Bun.Subprocess;
     try {
@@ -210,12 +221,6 @@ export const runBounded = async (lock: string, limitS: number, argv: readonly st
     const pastLimit = new Promise<"past">((done) => {
       timer = setTimeout(() => done("past"), limitS * 1000);
     });
-    let onStop: ((signal: StopSignal) => void) | undefined;
-    const stopped = new Promise<StopSignal>((done) => {
-      onStop = done;
-    });
-    const stops = group === undefined ? [] : (Object.keys(STOP_SIGNALS) as StopSignal[]);
-    for (const signal of stops) process.on(signal, onStop as (signal: StopSignal) => void);
     try {
       const first = await Promise.race([p.exited, pastLimit, stopped]);
       if (typeof first === "number") return first;
@@ -225,9 +230,9 @@ export const runBounded = async (lock: string, limitS: number, argv: readonly st
       return first === "past" ? 124 : 128 + STOP_SIGNALS[first];
     } finally {
       clearTimeout(timer);
-      for (const signal of stops) process.off(signal, onStop as (signal: StopSignal) => void);
     }
   } finally {
+    for (const signal of stops) process.off(signal, onStop as (signal: StopSignal) => void);
     // After a command that ended by itself its pid is already reaped, so an empty group's id could in principle be a new
     // group's by now and get this SIGKILL; BOUNDED's `kill -- -$t` has the same window, which needs the pid to wrap
     // around between the exit and this line.

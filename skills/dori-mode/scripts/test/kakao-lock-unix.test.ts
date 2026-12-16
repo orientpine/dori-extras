@@ -19,7 +19,7 @@ const held = (lock: string): boolean => {
 const noFlockEnv = (dir: string): Record<string, string> => ({ ...process.env, PATH: join(dir, "empty-bin") }) as Record<string, string>;
 const touch = (file: string): string[] => [process.execPath, "-e", `require("node:fs").writeFileSync(${JSON.stringify(file)}, "")`];
 // a command that prints its pid (its process group, since --bounded starts it as a group leader) and runs until killed;
-// the wrapper is listening for stop signals by the time that line arrives (it registers them right after the spawn)
+// the wrapper takes stop signals from before it starts the command, so it is listening by the time that line arrives
 const holding = (lock: string, env: Record<string, string>) => {
   const p = Bun.spawn(boundedArgv(lock, 30, [process.execPath, "-e", "console.log(process.pid); await Bun.sleep(600_000)"]), { env, stdout: "pipe" });
   const pid = (async () => {

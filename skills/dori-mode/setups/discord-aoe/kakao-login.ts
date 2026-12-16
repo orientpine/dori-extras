@@ -23,8 +23,8 @@ export const phoneLogin = (login: string, countryCode: string): string => {
 // On Linux the login takes flock without timeout(1): it is run by hand, and timeout(1) would put it in a background
 // process group where it cannot read the terminal. It waits LOCK_WAIT_S for the lock beside the login, as every other
 // call does, then gives up with LOCK_BUSY having run nothing: a second login while another process on this computer
-// uses the account would evict that session and be one more login (orientpine/cytoplasm#321). Off Linux (native
-// Windows, macOS) there may be no flock(1) (ownsLock): there the login holds kakao.lock itself (below), hands it to the
+// uses the account would evict that session and be one more login (orientpine/cytoplasm#321). On native
+// Windows and macOS there is no flock(1) (ownsLock): there the login holds kakao.lock itself (below), hands it to the
 // login it starts, and runs the bare command.
 export const loginArgv = (lock: string, cli: string, login: string, passwordFile: string, deviceType: string, platform: string = process.platform): string[] => {
   const argv = [cli, "kakaotalk", "auth", "login", "--email", login, "--password-file", passwordFile, "--device-type", deviceType, "--pretty"];
@@ -51,7 +51,7 @@ if (import.meta.main) {
   const dir = mkdtempSync(join(tmpdir(), "kakao-login-"));
   const passwordFile = join(dir, "password");
   writeFileSync(passwordFile, account.password, { mode: 0o600 });
-  // Off Linux: the watcher's lock, held until the login is done (and by the login itself: the flock fd as its fd 3 on
+  // Native Windows and macOS: the watcher's lock, held until the login is done (and by the login itself: the flock fd as its fd 3 on
   // macOS). Either way a holder that keeps it LOCK_WAIT_S ends the login with LOCK_BUSY having run nothing, rather than
   // a wait nobody sees the end of. (taken inside the try, so the password file goes even when taking the lock throws)
   const own = ownsLock(process.platform);
