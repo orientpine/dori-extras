@@ -18,10 +18,18 @@ const held = (lock: string): boolean => {
 // watcher starts it there, with a PATH that has no flock, sh or timeout.
 const noFlockEnv = (dir: string): Record<string, string> => ({ ...process.env, PATH: join(dir, "empty-bin") }) as Record<string, string>;
 const touch = (file: string): string[] => [process.execPath, "-e", `require("node:fs").writeFileSync(${JSON.stringify(file)}, "")`];
-// a command that prints its pid (its process group, since --bounded starts it as a group leader) and runs until killed
+// a command that prints its pid (its process group, since --bounded starts it as a group leader) and runs until killed;
+// the wrapper is listening for stop signals by the time that line arrives (it registers them right after the spawn)
 const holding = (lock: string, env: Record<string, string>) => {
   const p = Bun.spawn(boundedArgv(lock, 30, [process.execPath, "-e", "console.log(process.pid); await Bun.sleep(600_000)"]), { env, stdout: "pipe" });
-  const pid = p.stdout.getReader().read().then((r) => Number(new TextDecoder().decode(r.value).trim()));
+  const pid = (async () => {
+    let text = "";
+    for await (const chunk of p.stdout) {
+      text += new TextDecoder().decode(chunk);
+      if (text.includes("\n")) break;
+    }
+    return Number(text.split("\n")[0]);
+  })();
   return { p, pid };
 };
 const killGroup = (pid: number) => {
@@ -85,4 +93,30 @@ test.skipIf(windows)("a dead holder leaves no stale lock: a kakao.lock file left
   const afterKill = Bun.spawnSync(boundedArgv(lock, 5, touch(marker)), { env }).exitCode;
   // Then: both calls ran and the lock is free
   expect([leftover, afterKill, existsSync(marker), held(lock)]).toEqual([0, 0, true, false]);
+});
+
+test.skipIf(windows)("a --bounded wrapper stopped with SIGTERM ends its command's process group and lets the lock go, answering 143", async () => {
+  // Given: a call through --bounded whose command runs until killed
+  const { lock, rooms } = setup({});
+  const call = holding(lock, noFlockEnv(dirname(rooms)));
+  const pid = await call.pid;
+  try {
+    // When: the wrapper is stopped as a service stop or restart stops it
+    call.p.kill("SIGTERM");
+    const code = await call.p.exited;
+    // Then: it answered 128 + 15, the command's group is gone and the lock is free
+    const freed = await takeKakaoLock(lock, Date.now() + 3000);
+    freed?.release();
+    const groupLeft = (() => {
+      try {
+        process.kill(-pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    expect([pid > 0, code, freed !== undefined, groupLeft]).toEqual([true, 143, true, false]);
+  } finally {
+    killGroup(pid);
+  }
 });

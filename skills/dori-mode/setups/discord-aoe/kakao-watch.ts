@@ -179,8 +179,12 @@ const termGroup = async (pid: number): Promise<void> => signalGroup(pid, "SIGTER
 // by; a tree killer that fails, hangs or leaves the command running past graceMs is followed by a kill of the command
 // itself (best effort: a grandchild it leaves keeps the inherited lock, and the watcher's KAKAO_LOCK_STUCK names it). On
 // Unix whatever is left of the group is then SIGKILLed before the lock is let go, as BOUNDED does, at the limit or not.
-// A command that cannot start is 127, as sh answers. The limit holds while this wrapper lives: a wrapper killed alone
-// leaves its tree unbounded.
+// On Unix the command is outside this process's group, so a stop of the wrapper (SIGTERM, SIGINT, SIGHUP: a service
+// stop or restart, Ctrl-C on --once) ends the command the same way and answers 128 + the signal number (STOP_SIGNALS),
+// rather than leaving it holding the lock with no limit, the 2026-12-11 failure. A command that cannot start is 127, as
+// sh answers. Only a wrapper SIGKILLed alone leaves its tree unbounded.
+const STOP_SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 } as const;
+type StopSignal = keyof typeof STOP_SIGNALS;
 export const runBounded = async (lock: string, limitS: number, argv: readonly string[], killTree: (pid: number) => Promise<void> = process.platform === "win32" ? taskkillTree : termGroup, waitMs = LOCK_WAIT_S * 1000, graceMs = 5000): Promise<number> => {
   if (!lock || !Number.isFinite(limitS) || limitS <= 0 || limitS > 86_400 || argv.length === 0) {
     console.error("KAKAO_BOUNDED_USAGE kakao-watch.ts --bounded <lock> <limit s> <command...>");
@@ -206,14 +210,27 @@ export const runBounded = async (lock: string, limitS: number, argv: readonly st
     const pastLimit = new Promise<"past">((done) => {
       timer = setTimeout(() => done("past"), limitS * 1000);
     });
-    const first = await Promise.race([p.exited, pastLimit]);
-    clearTimeout(timer);
-    if (first !== "past") return first;
-    const ended = killTree(p.pid).catch((e: unknown) => console.error(`KAKAO_BOUNDED_KILL_FAIL ${e instanceof Error ? e.message : String(e)}`));
-    const gone = await Promise.race([ended.then(() => p.exited).then(() => true), Bun.sleep(graceMs).then(() => false)]);
-    if (!gone) p.kill("SIGKILL");
-    return 124;
+    let onStop: ((signal: StopSignal) => void) | undefined;
+    const stopped = new Promise<StopSignal>((done) => {
+      onStop = done;
+    });
+    const stops = group === undefined ? [] : (Object.keys(STOP_SIGNALS) as StopSignal[]);
+    for (const signal of stops) process.on(signal, onStop as (signal: StopSignal) => void);
+    try {
+      const first = await Promise.race([p.exited, pastLimit, stopped]);
+      if (typeof first === "number") return first;
+      const ended = killTree(p.pid).catch((e: unknown) => console.error(`KAKAO_BOUNDED_KILL_FAIL ${e instanceof Error ? e.message : String(e)}`));
+      const gone = await Promise.race([ended.then(() => p.exited).then(() => true), Bun.sleep(graceMs).then(() => false)]);
+      if (!gone) p.kill("SIGKILL");
+      return first === "past" ? 124 : 128 + STOP_SIGNALS[first];
+    } finally {
+      clearTimeout(timer);
+      for (const signal of stops) process.off(signal, onStop as (signal: StopSignal) => void);
+    }
   } finally {
+    // After a command that ended by itself its pid is already reaped, so an empty group's id could in principle be a new
+    // group's by now and get this SIGKILL; BOUNDED's `kill -- -$t` has the same window, which needs the pid to wrap
+    // around between the exit and this line.
     if (group !== undefined) signalGroup(group, "SIGKILL");
     held.release();
   }
