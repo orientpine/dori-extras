@@ -119,7 +119,7 @@ test("a bounded command past its limit has its process tree ended and exits 124,
   expect([killed.length, held(lock)]).toEqual([1, false]);
 });
 
-test("on native Windows every call of a tick runs through --bounded with the call's lock, limit and timeout; on Linux the same calls run under flock", async () => {
+test("on native Windows and macOS every call of a tick runs through --bounded with the call's lock, limit and timeout; on Linux the same calls run under flock", async () => {
   // Given: the same rooms, once as native Windows and once as Linux
   const ticks = async (platform: string) => {
     const o = { ...setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" }, marked: { "100": "5" } }), platform };
@@ -138,12 +138,14 @@ test("on native Windows every call of a tick runs through --bounded with the cal
     return { o, calls };
   };
   const win = await ticks("win32");
+  const mac = await ticks("darwin");
   const linux = await ticks("linux");
-  // Then: the same calls with the same timeouts; Windows names the lock and each call's limit to --bounded
+  // Then: the same calls with the same timeouts; Windows and macOS name the lock and each call's limit to --bounded
   expect(win.calls.map((c) => [c.what, c.timeoutMs])).toEqual(linux.calls.map((c) => [c.what, c.timeoutMs]));
+  expect(mac.calls.map((c) => [c.how, c.what, c.timeoutMs])).toEqual(win.calls.map((c) => [c.how, c.what, c.timeoutMs]));
   expect([...new Set(win.calls.map((c) => c.what))]).toEqual(["chat list", "message list", "--mark-read"]);
   expect(win.calls.map((c) => c.how)).toEqual(win.calls.map((c) => `--bounded ${c.what === "chat list" ? 90 : 60}`));
-  expect(win.calls.every((c) => c.lock === win.o.lock) && linux.calls.every((c) => c.how === "flock" && c.lock === linux.o.lock)).toBe(true);
+  expect(mac.calls.every((c) => c.lock === mac.o.lock) && win.calls.every((c) => c.lock === win.o.lock) && linux.calls.every((c) => c.how === "flock" && c.lock === linux.o.lock)).toBe(true);
   expect(boundedArgv("L", 60, ["am", "b"])).toEqual([process.execPath, join(import.meta.dir, "..", "..", "setups", "discord-aoe", "kakao-watch.ts"), "--bounded", "L", "60", "am", "b"]);
 });
 
