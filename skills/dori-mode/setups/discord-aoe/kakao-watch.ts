@@ -162,7 +162,8 @@ export const boundedArgv = (lock: string, limitS: number, argv: readonly string[
 const taskkillTree = async (pid: number): Promise<void> => {
   await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(pid)], { stdout: "ignore", stderr: "ignore" }).exited;
 };
-// On Unix the command leads its own process group (detached), as timeout(1)'s child does in BOUNDED: a signal to the
+// On Unix the command leads its own session and process group (detached: setsid, so it has no controlling terminal,
+// which agent-messenger's calls never read), as timeout(1)'s child leads its own group in BOUNDED: a signal to the
 // group reaches every process it started that did not leave the group. Gone already (ESRCH) is fine; any other failure
 // is said, since the lock may then be let go while part of the group still runs.
 const signalGroup = (pid: number, signal: NodeJS.Signals): void => {
@@ -232,11 +233,12 @@ export const runBounded = async (lock: string, limitS: number, argv: readonly st
       clearTimeout(timer);
     }
   } finally {
-    for (const signal of stops) process.off(signal, onStop as (signal: StopSignal) => void);
     // After a command that ended by itself its pid is already reaped, so an empty group's id could in principle be a new
     // group's by now and get this SIGKILL; BOUNDED's `kill -- -$t` has the same window, which needs the pid to wrap
     // around between the exit and this line.
     if (group !== undefined) signalGroup(group, "SIGKILL");
+    // stop signals are let go only after the group is gone, so none can end the wrapper with it still running
+    for (const signal of stops) process.off(signal, onStop as (signal: StopSignal) => void);
     held.release();
   }
 };

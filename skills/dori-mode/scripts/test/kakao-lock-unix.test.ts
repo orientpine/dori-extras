@@ -32,7 +32,9 @@ const holding = (lock: string, env: Record<string, string>) => {
   })();
   return { p, pid };
 };
+// a pid that was never read (0, NaN) would name this test's own process group
 const killGroup = (pid: number) => {
+  if (!Number.isInteger(pid) || pid <= 1) return;
   try {
     process.kill(-pid, "SIGKILL");
   } catch {}
@@ -67,7 +69,7 @@ test.skipIf(windows)("on Unix a bounded command past its limit has its process g
   const { lock, rooms } = setup({});
   const pidFile = join(dirname(rooms), "grandchild");
   // When: it runs through --bounded's default tree killer with a 1 s limit
-  const code = await runBounded(lock, 1, ["sh", "-c", `(trap '' TERM; exec sleep 30) & echo $! > ${pidFile}; wait`]);
+  const code = await runBounded(lock, 1, ["sh", "-c", `(trap '' TERM; exec sleep 30) & echo $! > "$1"; wait`, "sh", pidFile]);
   // Then: 124, and the lock is free for the next caller once the SIGKILL has landed: the grandchild holds the inherited
   // flock fd, so a grandchild left running (it would sleep 30 s) keeps the lock past the 3 s this waits
   const grandchild = Number(readFileSync(pidFile, "utf8").trim());
