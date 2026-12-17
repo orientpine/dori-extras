@@ -1,15 +1,16 @@
 import { mkdirSync, readFileSync } from "node:fs";
+import { connect } from "node:net";
 import { basename, join } from "node:path";
 import { handoffFromEnv } from "../inbox/contract.ts";
 import type { Handoff } from "../inbox/contract.ts";
-import { faultKinds, kindToken, object, parseConfig } from "./config.ts";
+import { blipHost, faultKinds, kindToken, object, parseConfig } from "./config.ts";
 import type { BridgeConfig, Route, Source } from "./config.ts";
 import { discordFromEnv } from "./discord.ts";
 import type { DiscordPost } from "./discord.ts";
 import { openLanesFromEnv, startFromEnv } from "./start.ts";
 import type { LaneStart, OpenLanes } from "./start.ts";
 import { hash, readState, writeState } from "./state.ts";
-import type { Cursor } from "./state.ts";
+import type { BridgeState, Cursor } from "./state.ts";
 
 type Run = (argv: readonly string[]) => Promise<{ readonly code: number; readonly stdout: Buffer }>;
 type BridgeIO = {
@@ -20,6 +21,9 @@ type BridgeIO = {
   readonly start: LaneStart;
   readonly openLanes: OpenLanes;
   readonly log: (line: string) => void;
+  readonly now: () => number;
+  /** true when the host's name resolves and its port 443 accepts a connection */
+  readonly probe: (host: string) => Promise<boolean>;
 };
 type StartRoute = {
   readonly type: "start"; readonly target: string; readonly cwd: string; readonly problem: string; readonly maxLanes: number;
@@ -28,10 +32,12 @@ type StartRoute = {
 type SettleRoute = { readonly type: "settle"; readonly target: string };
 /** A fault-close tells the problem's open fix lane, which reports the cause and the fix; no status post. */
 type ClosedRoute = { readonly type: "closed"; readonly target: string };
+/** A connection-failure line about `target` (a host) at `at` ms: opens or extends that host's outage, nothing is sent. */
+type BlipRoute = { readonly type: "blip"; readonly target: string; readonly at: number };
 const FIX = "fix-";
 /** A start that waits for a free fix-lane slot: retried next pass, not a failure. */
 class Deferred extends Error {}
-type Notice = { readonly key: string; readonly text: string; readonly route?: Route | StartRoute | SettleRoute | ClosedRoute };
+type Notice = { readonly key: string; readonly text: string; readonly route?: Route | StartRoute | SettleRoute | ClosedRoute | BlipRoute };
 const EMPTY: Cursor = { offset: 0, anchorBytes: 0, anchorHash: "", discardFragment: false };
 const LF = 10;
 
@@ -189,6 +195,12 @@ function notice(row: Record<string, unknown>, source: Source, report: boolean): 
   }
   const body = source.body ? (typeof row.text === "string" ? row.text : row.content) : undefined;
   const content = typeof body === "string" ? oneLine(body) : "";
+  const host = source.blip && typeof row.text === "string" ? blipHost(row.text, source.blip) : undefined;
+  if (host) {
+    const at = typeof time === "string" ? Date.parse(time) : NaN;
+    return { key: hash(JSON.stringify([source.name, ref])), text: oneLine(String(row.text)).slice(0, 200),
+      route: { type: "blip", target: host, at: Number.isFinite(at) ? at : Infinity } };
+  }
   return { key: hash(JSON.stringify([source.name, ref])), text: `[BRIDGE ${source.name} kind=${row.kind} id=${ref}] ${content}` };
 }
 
@@ -251,6 +263,21 @@ export async function check(config: BridgeConfig, stateDir: string, io: BridgeIO
             // Upstream HELD is terminal: the pane may already have received it; do not resend.
             if (route?.type === "discord") await io.discord(route.target, entry.text);
             else if (route?.type === "settle") state.delivered.add(route.target);
+            else if (route?.type === "blip") {
+              const now = io.now();
+              const at = Math.min(route.at, now);
+              const open = state.outages.get(source.name);
+              if (open) {
+                open.sample = entry.text;
+                open.last = Math.max(open.last, at);
+                // a failure row after the probe saw the hosts again: still failing where the watcher runs
+                if (open.upAt !== null && at >= open.upAt) open.upAt = null;
+                if (!open.hosts.includes(route.target) && open.hosts.length < MAX_HOSTS) open.hosts.push(route.target);
+              } else {
+                state.outages.set(source.name, { first: at, last: at, probedAt: now, upAt: null, told: false, sample: entry.text, hosts: [route.target] });
+              }
+              io.log(`BRIDGE_BLIP_HELD ${label} ${route.target}`);
+            }
             else if (route?.type === "closed") {
               const lane = io.openLanes().filter(bridgeLane).find(open => sameProblem(open, route.target));
               if (lane) await io.lane(lane)(entry.text, `bridge:${source.name}`);
@@ -297,8 +324,73 @@ export async function check(config: BridgeConfig, stateDir: string, io: BridgeIO
       }
     }
   }
-  if (dirty) writeState(path, state);
-  return ok;
+  const settled = await settleOutages(config, state, io);
+  if (dirty || settled.changed) writeState(path, state);
+  return ok && settled.ok;
+}
+
+/** The host's name resolves and its port 443 accepts a connection within 5 s. */
+export const probe443 = (host: string): Promise<boolean> => new Promise(resolve => {
+  const socket = connect({ host, port: 443, timeout: 5_000 });
+  const done = (up: boolean) => { socket.destroy(); resolve(up); };
+  socket.once("connect", () => done(true));
+  socket.once("timeout", () => done(false));
+  socket.once("error", () => done(false));
+});
+
+const minutes = (ms: number): number => Math.max(1, Math.round(ms / 60_000));
+
+// Hosts one outage probes; failure rows naming more hosts still extend it.
+const MAX_HOSTS = 8;
+// Failure rows keep arriving at most this far apart while a watcher is still cut off (slack's backoff caps at 60 s), so
+// an outage ends only after this long without one, whatever the probe says.
+const QUIET_MS = 90_000;
+
+/**
+ * Probes each source's open outage (once per probeEvery). It ends when every host answers and no failure row came for
+ * QUIET_MS (the bridge may resolve names otherwise than the watcher). Within the hold: no word. Past it, probe failing or
+ * rows still coming: one down line, then one up line at the end; an unsent line is retried on the next probe.
+ */
+async function settleOutages(config: BridgeConfig, state: BridgeState, io: BridgeIO): Promise<{ changed: boolean; ok: boolean }> {
+  let changed = false;
+  let ok = true;
+  for (const [name, outage] of state.outages) {
+    const blip = config.sources.find(source => source.name === name)?.blip;
+    if (!blip) {
+      changed = state.outages.delete(name);
+      continue;
+    }
+    const now = io.now();
+    if (now - outage.probedAt < blip.probeEvery) continue;
+    const up = (await Promise.all(outage.hosts.map(io.probe))).every(Boolean);
+    const hosts = outage.hosts.join(", ");
+    outage.probedAt = now;
+    outage.upAt = up ? (outage.upAt ?? now) : null;
+    changed = true;
+    const span = minutes(now - outage.first);
+    const tell = async (kind: string, text: string): Promise<boolean> => {
+      try {
+        // Upstream HELD is terminal, as for every other lead line
+        await io.handoff(`[BRIDGE ${name} kind=${kind} hosts=${outage.hosts.join(",")}] ${text}`, `bridge:${name}`);
+        return true;
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        io.log(`BRIDGE_HANDOFF_FAILED ${name} ${kind}`);
+        ok = false;
+        return false;
+      }
+    };
+    if (outage.upAt !== null && now - outage.last >= QUIET_MS) {
+      const back = minutes(outage.upAt - outage.first);
+      if (!outage.told) io.log(`BRIDGE_BLIP_QUIET ${name} ${hosts} back after ${back}m`);
+      else if (!(await tell("net-up", `연결 회복: ${hosts}, ${kst.format(outage.first)}~${kst.format(outage.upAt)} KST (${back}분)`))) continue;
+      state.outages.delete(name);
+    } else if (!outage.told && now - outage.first >= blip.hold && (!up || outage.last - outage.first >= blip.hold)) {
+      outage.told = await tell("net-down",
+        `연결 끊김 ${minutes(blip.hold)}분 넘게 계속: ${hosts}, ${kst.format(outage.first)} KST부터 ${span}분째. 마지막 줄: ${outage.sample}`);
+    }
+  }
+  return { changed, ok };
 }
 
 if (import.meta.main) {
@@ -315,6 +407,8 @@ if (import.meta.main) {
       start: startFromEnv(),
       openLanes: openLanesFromEnv(),
       log: console.log,
+      now: Date.now,
+      probe: probe443,
       run: async argv => {
         const child = Bun.spawn([...argv], {
           env: process.env, stdin: "ignore", stdout: "pipe", stderr: "ignore", signal: AbortSignal.timeout(5_000),

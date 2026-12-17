@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { parseConfig } from "../src/bridge/config.ts";
 import { discordFromEnv } from "../src/bridge/discord.ts";
 import { check, fixLaneKey } from "../src/bridge/main.ts";
+import { readState } from "../src/bridge/state.ts";
 import { threadless } from "../src/discord/lane-opener.ts";
 import { shadowHandoff } from "../src/inbox/contract.ts";
 import type { Handoff, QueuedMessage } from "../src/inbox/contract.ts";
@@ -29,9 +30,13 @@ function fixture() {
   let startFails = false;
   const failStart = (fail: boolean) => { startFails = fail; };
   const otherLanes: string[] = [];
+  // the network as the probe sees it, and the clock the outages are timed by
+  const net = { up: true, down: new Set<string>(), now: Date.parse("2026-12-17T05:13:00Z"), probes: 0 };
   const checkOnce = (selected = config, handoff: Handoff = shadowHandoff(output, () => 42),
     lane: (target: string) => Handoff = () => async () => { throw new Error("no lane"); }) => check(selected, dir, {
     log: line => log.push(line),
+    now: () => net.now,
+    probe: async host => { net.probes += 1; return net.up && !net.down.has(host); },
     handoff,
     lane,
     discord: discordFromEnv({ DORI_TOOLS_SHADOW: discordOutput }),
@@ -61,7 +66,7 @@ function fixture() {
     }
   };
   const ids = () => lines().map(message => / id=([^\]]+)/.exec(message.text)?.[1]);
-  return { checkOnce, config, files, ids, lines, log, state, discordOutput, starts, failStart, otherLanes };
+  return { checkOnce, config, files, ids, lines, log, state, discordOutput, starts, failStart, otherLanes, net };
 }
 
 test("a calendar override posts a KST reminder once per event, without a lead notification", async () => {
@@ -407,6 +412,8 @@ test("an empty prefix reads source files directly: a line appended to the file i
   const delivered: string[] = [];
   const pass = () => check(config, dir, {
     log: () => {},
+    now: Date.now,
+    probe: async () => { throw new Error("no blip source to probe"); },
     handoff: async text => { delivered.push(text); return "OK"; },
     lane: () => async () => { throw new Error("no lane"); },
     discord: async () => { throw new Error("no discord"); },
@@ -432,4 +439,161 @@ test("a non-empty prefix still needs a separate {account} argument that is not f
   for (const prefix of [["node-dori-do"], ["node-dori-do", "x{account}"], ["{account}", "tail"], ["{account}"]]) {
     expect(() => parseConfig({ prefix, sources: [source] })).toThrow("{account}");
   }
+});
+
+// Network blips (dns-fallback-0a83: the router drops for 1-2 minutes a few times a day): connection failures that name a
+// host are held while a probe of that host fails; only an outage past the hold reaches the lead, as one down and one up line.
+function blipFixture() {
+  const f = fixture();
+  const config = parseConfig({
+    prefix: f.config.prefix,
+    sources: [{ name: "alerts", account: "work-account", files: [inbox], body: true,
+      blip: { holdSeconds: 180, probeSeconds: 15, markers: { SLACK_WATCH_STALE: "slack.com" } } }],
+  });
+  let n = 0;
+  const say = (kind: string, text: string) => {
+    n += 1;
+    f.files.set(inbox, (f.files.get(inbox) ?? "") + row(`${kind}-${n}`, { kind, ts: new Date(f.net.now).toISOString(), text: `${new Date(f.net.now).toISOString()} ${text}` }));
+  };
+  // the watchers' own lines while the name lookups fail: kakao's burst line, slack's backoff lines up to 60 s apart
+  const failing = (offsetMs: number) => {
+    if (offsetMs === 0) {
+      say("slack", "SLACK_WATCH_STALE no frame or pong for 30s, opening a new connection");
+      say("kakao", 'KAKAO_POLL_FAILING 3 fails in 10 minutes, last: KAKAO_POLL_FAIL 1 {"error":"getaddrinfo EAI_AGAIN booking-loco.kakao.com"}');
+    }
+    if (offsetMs % 60_000 === 0) say("slack", `SLACK_CONNECT_FAIL getaddrinfo ENOTFOUND slack.com, retry in ${Math.min(2 ** (offsetMs / 60_000), 60)}s`);
+  };
+  // every bridge pass for `downMs` of outage and `afterMs` after it, 5 s apart (the timer runs every 2 s)
+  const outage = async (downMs: number, afterMs: number) => {
+    await f.checkOnce(config);
+    const start = f.net.now;
+    for (let t = 0; t < downMs + afterMs; t += 5_000) {
+      f.net.now = start + t;
+      f.net.up = t >= downMs;
+      if (!f.net.up) failing(t);
+      await f.checkOnce(config);
+    }
+  };
+  const texts = () => f.lines().map(message => message.text);
+  return { ...f, config, outage, say, texts };
+}
+
+test("a one-minute blip reaches the lead with nothing", async () => {
+  const f = blipFixture();
+  await f.outage(60_000, 120_000);
+  expect(f.texts()).toEqual([]);
+  expect(f.log.filter(line => line.startsWith("BRIDGE_BLIP_QUIET"))).toEqual(["BRIDGE_BLIP_QUIET alerts slack.com, booking-loco.kakao.com back after 1m"]);
+  expect(JSON.parse(readFileSync(f.state, "utf8")).outages).toEqual({});
+});
+
+test("a five-minute outage of kakao and slack together sends one down line after three minutes and one up line", async () => {
+  const f = blipFixture();
+  await f.outage(300_000, 60_000);
+  const texts = f.texts();
+  expect(texts.map(text => /kind=(\S+) hosts=(\S+)\]/.exec(text)?.slice(1).join(" "))).toEqual([
+    "net-down slack.com,booking-loco.kakao.com", "net-up slack.com,booking-loco.kakao.com",
+  ]);
+  expect(texts[0]).toContain("연결 끊김 3분 넘게 계속: slack.com, booking-loco.kakao.com, 14:13 KST부터 3분째");
+  expect(texts[0]).toContain("SLACK_CONNECT_FAIL getaddrinfo ENOTFOUND slack.com");
+  expect(texts[1]).toEndWith("연결 회복: slack.com, booking-loco.kakao.com, 14:13~14:18 KST (5분)");
+});
+
+test("an outage stays open while one of its hosts is still down", async () => {
+  const f = blipFixture();
+  await f.checkOnce(f.config);
+  f.say("kakao", 'KAKAO_POLL_FAILING 3 fails in 10 minutes, last: KAKAO_POLL_FAIL 1 {"error":"getaddrinfo EAI_AGAIN booking-loco.kakao.com"}');
+  f.say("slack", "SLACK_CONNECT_FAIL getaddrinfo ENOTFOUND slack.com, retry in 1s");
+  await f.checkOnce(f.config);
+  f.net.down.add("slack.com");
+  for (let t = 0; t < 600_000; t += 15_000) {
+    f.net.now += 15_000;
+    await f.checkOnce(f.config);
+  }
+  expect(f.texts().map(text => /kind=(\S+)/.exec(text)?.[1])).toEqual(["net-down"]);
+});
+
+test("an outage that does not end keeps its down line, and other failures still go straight through", async () => {
+  const f = blipFixture();
+  await f.outage(30 * 60_000, 0);
+  f.say("kakao", 'KAKAO_POLL_FAILING 3 fails in 10 minutes, last: KAKAO_POLL_FAIL 1 {"error":"KakaoTalk LOGINLIST invalid access token (status -950)"}');
+  await f.checkOnce(f.config);
+  const texts = f.texts();
+  expect(texts.filter(text => text.includes("kind=net-down"))).toHaveLength(1);
+  expect(texts.filter(text => text.includes("kind=net-up"))).toEqual([]);
+  expect(texts.at(-1)).toContain("(status -950)");
+  expect(Object.keys(JSON.parse(readFileSync(f.state, "utf8")).outages)).toEqual(["alerts"]);
+});
+
+test("a down line that did not reach the lead is sent again on the next probe, once", async () => {
+  const f = blipFixture();
+  let refuse = true;
+  const output = join(f.state, "..", "shadow.jsonl");
+  const shadow = shadowHandoff(output, () => 42);
+  const flaky: Handoff = async (text, from) => {
+    if (refuse && text.includes("kind=net-down")) throw new Error("lead pane gone");
+    return shadow(text, from);
+  };
+  await f.checkOnce(f.config, flaky);
+  f.say("slack", "SLACK_CONNECT_FAIL getaddrinfo ENOTFOUND slack.com, retry in 1s");
+  f.net.up = false;
+  await f.checkOnce(f.config, flaky);
+  f.net.now += 200_000;
+  expect(await f.checkOnce(f.config, flaky)).toBe(false);
+  refuse = false;
+  f.net.now += 5_000;
+  await f.checkOnce(f.config, flaky);
+  f.net.now += 15_000;
+  await f.checkOnce(f.config, flaky);
+  expect(f.texts().filter(text => text.includes("kind=net-down"))).toHaveLength(1);
+  expect(f.log).toContain("BRIDGE_HANDOFF_FAILED alerts net-down");
+});
+
+test("a blip setting that is not whole seconds and named hosts is refused", () => {
+  const source = { name: "alerts", account: "a", files: [inbox], body: true };
+  expect(() => parseConfig({ prefix: [], sources: [{ ...source, blip: { holdSeconds: 0.5 } }] })).toThrow("blip");
+  expect(() => parseConfig({ prefix: [], sources: [{ ...source, blip: true }] })).toThrow("blip");
+  for (const host of ["a..com", "a.-b.com", "foo-.com"]) {
+    expect(() => parseConfig({ prefix: [], sources: [{ ...source, blip: { markers: { SLACK_WATCH_STALE: host } } }] })).toThrow("blip");
+  }
+  expect(parseConfig({ prefix: [], sources: [{ ...source, blip: { markers: { SLACK_WATCH_STALE: "Slack.COM" } } }] })
+    .sources[0]?.blip?.markers.get("SLACK_WATCH_STALE")).toBe("slack.com");
+  expect(() => parseConfig({ prefix: [], sources: [{ ...source, blip: { markers: { SLACK_WATCH_STALE: "slack com" } } }] })).toThrow("blip");
+  expect(parseConfig({ prefix: [], sources: [{ ...source, blip: {} }] }).sources[0]?.blip?.hold).toBe(180_000);
+});
+
+test("failure rows that keep coming past the hold send the down line even when the bridge's own probe gets through", async () => {
+  // the watcher may resolve names otherwise than the bridge (another account, resolver or node)
+  const f = blipFixture();
+  await f.checkOnce(f.config);
+  const start = f.net.now;
+  for (let t = 0; t <= 9 * 60_000; t += 5_000) {
+    f.net.now = start + t;
+    if (t <= 6 * 60_000 && t % 60_000 === 0) f.say("slack", "SLACK_CONNECT_FAIL getaddrinfo ENOTFOUND slack.com, retry in 60s");
+    await f.checkOnce(f.config);
+  }
+  expect(f.texts().map(text => /kind=(\S+)/.exec(text)?.[1])).toEqual(["net-down", "net-up"]);
+  expect(f.texts()[0]).toContain("14:13 KST부터 3분째");
+});
+
+test("a message that only quotes a lookup error is no failure line and goes straight through", async () => {
+  const f = blipFixture();
+  await f.checkOnce(f.config);
+  f.say("kakao", "KAKAO_MSG room 1 2: the log says getaddrinfo ENOTFOUND example.com, why?");
+  await f.checkOnce(f.config);
+  expect(f.texts()).toHaveLength(1);
+  expect(f.texts()[0]).toContain("KAKAO_MSG room");
+  expect(JSON.parse(readFileSync(f.state, "utf8")).outages).toEqual({});
+});
+
+test("a checkpoint from before outages reads as none, and a broken outage is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "dt-bridge-state-"));
+  onTestFinished(() => rmSync(dir, { force: true, recursive: true }));
+  const path = join(dir, "bridge.json");
+  writeFileSync(path, JSON.stringify({ cursors: {}, delivered: [] }));
+  expect(readState(path).outages.size).toBe(0);
+  const outage = { first: 1, last: 2, probedAt: 3, upAt: null, told: false, sample: "x", hosts: ["slack.com"] };
+  writeFileSync(path, JSON.stringify({ cursors: {}, delivered: [], outages: { alerts: outage } }));
+  expect(readState(path).outages.get("alerts")).toEqual(outage);
+  writeFileSync(path, JSON.stringify({ cursors: {}, delivered: [], outages: { alerts: { ...outage, hosts: [] } } }));
+  expect(() => readState(path)).toThrow("invalid bridge outage");
 });

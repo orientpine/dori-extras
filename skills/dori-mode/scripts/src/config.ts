@@ -10,7 +10,7 @@ import { heavyDynamicProblem, heavyQueueProblem } from "./config-heavy.ts";
 import { ConfigError } from "./config-validation.ts";
 import { configPath, expandHome } from "./config-env.ts";
 import { parseBridges } from "./config-alert-bridge.ts";
-import { followProblem, servicesProblem } from "./update-follow.ts";
+import { followProblem, servicesProblem } from "./config-update.ts";
 
 export * from "./config-heavy.ts";
 export * from "./config-discord.ts";

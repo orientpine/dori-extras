@@ -6,6 +6,7 @@ import { pidAlive } from "./heavy-slot.ts";
 import { configKeys, knownConfigKeys } from "./config-keys.ts";
 import type { Clock, Runner } from "./run.ts";
 import { followAll } from "./update-follow.ts";
+import { NET_DOWN, NET_RETRY_MS, netAlertDue, netDownRun, netUp } from "./update-net.ts";
 import { restartService } from "./update-ready.ts";
 import { watchLog } from "./watch-log.ts";
 
@@ -21,6 +22,8 @@ export type UpdateDeps = {
 };
 export type UpdateOptions = { readonly pull: boolean; readonly dryRun: boolean };
 export class UpdateError extends Error {}
+/** The pull found the network down twice, NET_RETRY_MS apart. */
+class NetDown extends UpdateError {}
 
 const readState = async (path: string): Promise<UpdateState | undefined> => {
   const file = Bun.file(path);
@@ -118,7 +121,7 @@ const applyLocked = async (deps: UpdateDeps, options: UpdateOptions, { emit, ale
       emit(`UPDATE_SKIPPED off-main ${current || "detached"} at ${(await git(["rev-parse", "HEAD"])).slice(0, 7)}: only ${config.update.branch} is applied`);
       return true;
     }
-    if (options.pull && !options.dryRun) await git(["pull", "--ff-only"]);
+    if (options.pull && !options.dryRun) await pull(deps, git, { emit, alert });
     if (options.pull && options.dryRun) deps.print("DRY_RUN git pull --ff-only (not executed)");
     const head = await git(["rev-parse", "HEAD"]);
     const path = join(config.stateDir, "update.json");
@@ -197,9 +200,49 @@ const applyLocked = async (deps: UpdateDeps, options: UpdateOptions, { emit, ale
     return failures.length === 0;
   } catch (error) {
     if (!(error instanceof Error)) throw error;
+    if (error instanceof NetDown) {
+      const { runs, since } = netDownRun(deps, "pull");
+      const line = `UPDATE_FAIL ${error.message} (network down, run ${runs} in a row since ${since})`;
+      if (!netAlertDue(runs)) {
+        // the next 10-minute run pulls again; a drop of a minute or two is over by then
+        emit(runs < 2 ? `UPDATE_NET_DEFER ${error.message}: left to the next run, the lead hears from the 2nd run in a row` : line);
+        return runs < 2;
+      }
+      emit(line);
+      await alert(line);
+      return false;
+    }
     const line = `UPDATE_FAIL ${error.message}`;
     emit(line);
     await alert(line);
     return false;
+  }
+};
+
+// git pull --ff-only, once more NET_RETRY_MS after a network failure; a lead told the network was down hears it is back
+const pull = async (deps: UpdateDeps, git: (args: readonly string[]) => Promise<string>, { emit, alert }: Report): Promise<void> => {
+  const attempt = async (): Promise<void> => {
+    try {
+      await git(["pull", "--ff-only"]);
+    } catch (error) {
+      if (error instanceof UpdateError && NET_DOWN.test(error.message)) throw new NetDown(error.message);
+      // a pull refused for another reason reached the network: the next network failure starts a new count
+      netUp(deps, "pull");
+      throw error;
+    }
+  };
+  try {
+    await attempt();
+  } catch (error) {
+    if (!(error instanceof NetDown)) throw error;
+    deps.print(`UPDATE_NET_RETRY ${error.message}: once more in ${NET_RETRY_MS / 1000}s`);
+    await deps.clock.sleep(NET_RETRY_MS);
+    await attempt();
+  }
+  const runs = netUp(deps, "pull");
+  if (runs >= 2) {
+    const line = `UPDATE_NET_BACK git pull reached the network again after ${runs} runs`;
+    emit(line);
+    await alert(line);
   }
 };
