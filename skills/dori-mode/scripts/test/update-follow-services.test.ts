@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { UpdateFollow, UpdateService } from "../src/config-types.ts";
 import { realClock, run, type Runner } from "../src/run.ts";
 import { loadConfig } from "../src/config.ts";
-import { servicesProblem } from "../src/update-follow.ts";
+import { servicesProblem } from "../src/config-update.ts";
 import { applyUpdate, type UpdateDeps } from "../src/update.ts";
 import { type FollowFixture, followFixture, git, pull } from "./follow-fixture.ts";
 

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
-import { followProblem } from "../src/update-follow.ts";
+import { followProblem } from "../src/config-update.ts";
 import { applyUpdate } from "../src/update.ts";
 import { type FollowFixture, followFixture, git, pull } from "./follow-fixture.ts";
 
@@ -204,4 +204,46 @@ test("update.follow entries get their defaults and a home-relative repo, and a b
   expect(config.update.follow).toEqual([{ repo: "/home/ana/upstream", branch: "main", check: [["bun", "run", "ci"]], checkTimeoutSec: 900, services: [{ unit: "", terminal: "dori.role=duty-loop", paths: ["src/"], log: "", ready: "" }] }]);
   expect(followProblem([{ repo: "~/x", check: ["bun run ci"] }])).toBe("update.follow[0].check must be a list of argv lists, e.g. [[\"bun\", \"run\", \"ci\"]]");
   expect(followProblem([{}])).toBe("update.follow[0].repo must be a clone path");
+});
+
+test("a fetch that cannot resolve its host waits for the next run, and the lead hears from the 2nd run in a row", async () => {
+  // Given: an upstream whose name does not resolve, as during 0a83's router drops
+  const url = await git("-C", clone, "remote", "get-url", "origin");
+  await git("-C", clone, "remote", "set-url", "origin", "https://dori-net-blip.invalid/clone.git");
+  // When
+  const first = await applyUpdate(depsWith({}), pull);
+  const firstAlerts = alerts.length;
+  const second = await applyUpdate(depsWith({}), pull);
+  await git("-C", clone, "remote", "set-url", "origin", url);
+  const back = await applyUpdate(depsWith({}), pull);
+  // Then
+  expect([first, second, back]).toEqual([true, false, true]);
+  expect(firstAlerts).toBe(0);
+  expect(lines.some((line) => line.startsWith(`FOLLOW_NET_DEFER ${clone} git fetch: fatal: unable to access`) && line.endsWith("the lead hears from the 2nd run in a row"))).toBe(true);
+  expect(lines).toContain(`FOLLOW_NET_BACK ${clone} fetched again`);
+  expect(alerts).toHaveLength(2);
+  expect(alerts[0]).toContain(`FOLLOW_FAIL ${clone} git fetch:`);
+  expect(alerts[0]).toContain("Could not resolve host");
+  expect(alerts[0]).toContain("run 2 in a row");
+  expect(alerts[1]).toContain(`FOLLOW_NET_BACK ${clone} fetched again`);
+});
+
+test("a follow failure that is not the network in between starts the network count over", async () => {
+  // Given: a drop, then a clone with tracked changes (a failure that reached the upstream), then another drop
+  const url = await git("-C", clone, "remote", "get-url", "origin");
+  const drop = () => git("-C", clone, "remote", "set-url", "origin", "https://dori-net-blip.invalid/clone.git");
+  await drop();
+  const first = await applyUpdate(depsWith({}), pull);
+  await git("-C", clone, "remote", "set-url", "origin", url);
+  await publish("two");
+  writeFileSync(join(clone, "one"), "edited");
+  const dirty = await applyUpdate(depsWith({}), pull);
+  await git("-C", clone, "checkout", "--", "one");
+  await drop();
+  const second = await applyUpdate(depsWith({}), pull);
+  // Then: only the tracked-changes failure reached the lead, and the second drop is run 1 again
+  expect([first, dirty, second]).toEqual([true, false, true]);
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]).toContain("tracked files changed in the clone");
+  expect(lines.filter((line) => line.startsWith(`FOLLOW_NET_DEFER ${clone} `))).toHaveLength(2);
 });
