@@ -12,6 +12,11 @@ export type Route = { readonly type: "discord"; readonly target: string } |
 export type Faults = { readonly cwd: string; readonly announce: string; readonly maxLanes: number };
 export const faultKinds: ReadonlySet<string> = new Set(["fault-open", "fault-stale", "fault-close"]);
 
+/** Network blips held back for `hold` ms (README "Network blips"); `markers` maps a marker to the host it is about. */
+export type Blip = { readonly hold: number; readonly probeEvery: number; readonly markers: ReadonlyMap<string, string> };
+const hostName = (value: unknown): value is string =>
+  typeof value === "string" && /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(value);
+
 export type Source = {
   readonly name: string;
   readonly account: string;
@@ -20,6 +25,7 @@ export type Source = {
   readonly kinds?: readonly string[];
   readonly routes?: ReadonlyMap<string, Route>;
   readonly faults?: Faults;
+  readonly blip?: Blip;
 };
 export type BridgeConfig = { readonly prefix: readonly string[]; readonly sources: readonly Source[] };
 
@@ -65,6 +71,35 @@ function parseFaults(raw: unknown): Faults | undefined {
   return { cwd, announce: channel, maxLanes };
 }
 
+function parseBlip(raw: unknown): Blip | undefined {
+  if (raw === undefined) return undefined;
+  const settings = object(raw);
+  if (!settings) throw new Error("bridge source blip must be an object");
+  const { holdSeconds = 180, probeSeconds = 15, markers = {} } = settings;
+  const pairs = Object.entries(object(markers) ?? { "": "" });
+  const seconds = (value: unknown, max: number): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= max;
+  const marker = (pair: [string, unknown]): pair is [string, string] => /^[A-Z][A-Z0-9_]{1,63}$/.test(pair[0]) && hostName(pair[1]);
+  const named = pairs.filter(marker);
+  if (!seconds(holdSeconds, 86_400) || !seconds(probeSeconds, 3_600) || named.length !== pairs.length) {
+    throw new Error("bridge source blip takes holdSeconds and probeSeconds (whole seconds) and markers {MARKER: host}");
+  }
+  return { hold: holdSeconds * 1000, probeEvery: probeSeconds * 1000, markers: new Map(named.map(([m, host]) => [m, host.toLowerCase()])) };
+}
+
+/**
+ * The host a watcher's connection-failure line is about: a failed name lookup quoted by a line whose marker (the word
+ * after its ISO time) is a failure (..._FAIL, ..._FAILING), else its marker's configured host. A message or mail that
+ * merely quotes a lookup error is no failure line.
+ */
+export function blipHost(text: string, blip: Blip): string | undefined {
+  const marker = /^\S+Z ([A-Z][A-Z0-9_]+)\b/.exec(text)?.[1];
+  if (!marker) return undefined;
+  const lookup = /_FAIL(?:ING)?$/.test(marker)
+    ? /getaddrinfo (?:EAI_AGAIN|EAI_FAIL|ENOTFOUND|ETIMEOUT|ETIMEDOUT) ([A-Za-z0-9.-]+)/.exec(text)?.[1] : undefined;
+  return hostName(lookup) ? lookup.toLowerCase() : blip.markers.get(marker);
+}
+
 export function parseConfig(raw: unknown): BridgeConfig {
   const { prefix, sources } = object(raw) ?? {};
   // An empty prefix is the explicit opt-in to read the files directly as the service user; `account` is then only a label.
@@ -73,7 +108,7 @@ export function parseConfig(raw: unknown): BridgeConfig {
   }
   const names = new Set<string>();
   return { prefix, sources: sources.map((entry: unknown): Source => {
-    const { name, account, files, body, kinds, routes, faults } = object(entry) ?? {};
+    const { name, account, files, body, kinds, routes, faults, blip } = object(entry) ?? {};
     if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name) || names.has(name) ||
         typeof account !== "string" || !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(account) ||
         !strings(files) || !files.length || !files.every(isAbsolute) || typeof body !== "boolean" ||
@@ -81,6 +116,7 @@ export function parseConfig(raw: unknown): BridgeConfig {
       throw new Error("bridge source requires a unique name, account, absolute file paths, boolean body, and optional kinds array");
     }
     names.add(name);
-    return { name, account, files: [...new Set(files)], body, kinds, routes: parseRoutes(routes), faults: parseFaults(faults) };
+    return { name, account, files: [...new Set(files)], body, kinds, routes: parseRoutes(routes), faults: parseFaults(faults),
+      blip: parseBlip(blip) };
   }) };
 }

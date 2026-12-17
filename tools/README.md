@@ -370,6 +370,31 @@ once; a failed lane start or post is retried alone on the next pass. The read
 command in `prefix` must be able to run `tail` as the node account (for
 `node-dori-do`, the account must be in its allowed list).
 
+### Network blips
+
+A router drop of a minute or two makes the watchers write connection failures
+(kakao's `KAKAO_POLL_FAILING ... getaddrinfo EAI_AGAIN`, slack's
+`SLACK_CONNECT_FAIL ... ENOTFOUND slack.com` per backoff step). Add `blip` to a
+source to hold them back:
+
+```json
+"blip": { "holdSeconds": 180, "probeSeconds": 15, "markers": { "SLACK_WATCH_STALE": "slack.com" } }
+```
+
+A failure row (marker `*_FAIL`/`*_FAILING`) quoting a failed name lookup
+(`getaddrinfo EAI_AGAIN|EAI_FAIL|ENOTFOUND|ETIMEOUT|ETIMEDOUT <host>`), or a
+row whose marker is in `markers`, is not sent: it opens the source's outage or
+adds its host (at most 8). A message that only quotes such an error is sent as
+usual. The outage's hosts are probed every `probeSeconds` (name resolves, port
+443 connects within 5 s). The bridge may resolve names otherwise than the
+watcher, so the outage ends only when every host is up and no failure row came
+for 90 s (slack's backoff caps at 60 s). Ended within `holdSeconds` (default
+180): nothing is sent (`BRIDGE_BLIP_QUIET`). Past it, with the probe failing or
+rows still arriving: one `kind=net-down hosts=...` line (start in KST, minutes,
+last failure line), and at the end one `kind=net-up` line. Failures that name no
+host, such as an expired token, still go straight through. Outages live in the
+checkpoint; a line that did not reach the lead is sent again on the next probe.
+
 For the two-minute systemd user timer template, put `DORI_TOOLS_BRIDGE_CONFIG`,
 `DORI_TOOLS_STATE`, `DORI_HOME=/home/oriclaw/.dori-up` and `DORI_UPSTREAM_CLI`
 (the upstream checkout's `src/cli.ts`) in `~/.config/dori-tools/bridge.env`.
