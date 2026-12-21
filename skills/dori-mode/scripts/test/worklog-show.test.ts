@@ -71,3 +71,27 @@ test("worklog show never reports an unknown or damaged record as unchanged", asy
     state.done();
   }
 });
+
+test("worklog find returns the matching titles, any case and any field, and one revision that moves with the matching set", async () => {
+  const state = withState();
+  try {
+    const log = new Worklog(state.dir);
+    const quote = log.add("Send the Quote", "discord:1", T0);
+    const other = log.add("Rotate the token", "discord:1", T0);
+    log.note(other.id, "owner sent a quote too", T0);
+    const invoke = cliIn(state.dir);
+    const find = async (...words: string[]) => JSON.parse((await invoke("worklog", "find", ...words)).out) as { evidence: { revision: string }; count: number; matches: { id: string; title: string }[] };
+    const first = await find("QUOTE");
+    expect(first.count).toBe(2);
+    expect(first.matches.map((m) => m.title).sort()).toEqual(["Rotate the token", "Send the Quote"]);
+    expect((await find("the", "quote")).matches).toEqual([{ id: quote.id, title: "Send the Quote" }]);
+    log.add("Quote B", "discord:1", T0);
+    expect((await find("quote")).evidence.revision).not.toBe(first.evidence.revision);
+    writeFileSync(log.path, '["damaged"]\n', { flag: "a" });
+    const damaged = await invoke("worklog", "find", "quote");
+    expect(damaged.code).not.toBe(0);
+    expect(damaged.err).toContain("worklog list");
+  } finally {
+    state.done();
+  }
+});

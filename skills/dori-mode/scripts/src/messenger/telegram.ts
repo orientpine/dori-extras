@@ -1,5 +1,5 @@
 import type { Clock } from "../run.ts";
-import { guardText, type Http, MessengerError, withBackoff } from "./http.ts";
+import { DEFAULT_RETRY, guardText, type Http, MessengerError, type RetryPolicy, withBackoff } from "./http.ts";
 
 export type TgTarget = { readonly chatId: number | string; readonly threadId?: number };
 
@@ -18,10 +18,16 @@ export class Telegram {
     private readonly clock: Clock,
     private readonly botToken: string,
     private readonly base = "https://api.telegram.org",
+    private readonly policy: RetryPolicy = DEFAULT_RETRY,
   ) {}
 
+  // one attempt: for a post that may have gone out even when its answer was lost or 5xx (dori send --draft)
+  once(): Telegram {
+    return new Telegram(this.http, this.clock, this.botToken, this.base, { ...this.policy, attempts: 1 });
+  }
+
   async call<T = unknown>(method: string, params: Record<string, unknown>): Promise<T> {
-    const res = await withBackoff(this.http, this.clock, { method: "POST", url: `${this.base}/bot${this.botToken}/${method}`, headers: { "Content-Type": "application/json" }, body: JSON.stringify(params) }, undefined, retryAfter);
+    const res = await withBackoff(this.http, this.clock, { method: "POST", url: `${this.base}/bot${this.botToken}/${method}`, headers: { "Content-Type": "application/json" }, body: JSON.stringify(params) }, this.policy, retryAfter);
     const body = JSON.parse(res.body || "{}") as { ok?: boolean; result?: T; description?: string; error_code?: number };
     if (!body.ok) throw new MessengerError(`telegram ${method}: ${body.description ?? res.status}`, body.error_code ?? res.status);
     return body.result as T;

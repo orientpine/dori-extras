@@ -44,8 +44,8 @@ export const EXCLUDES = [
   "# secrets: env files, tokens, passwords, keys, cookies",
   "*.env", "*.env.*", ".env", ".env.*", "*token*", "*secret*", "*password*", "*passwd*", "*credential*", "*cookie*",
   "*.pem", "*.key", "*.p12", "id_rsa*", "id_ed25519*", ".netrc",
-  "# message text and personal data: inbox, card answers, mail and session events, briefs (they quote the owner)",
-  "*inbox*.jsonl", "answers*.jsonl", "*events*.jsonl", "briefs/",
+  "# message text and personal data: inbox, card answers, mail and session events, briefs (they quote the owner), dori memory's notes",
+  "*inbox*.jsonl", "answers*.jsonl", "*events*.jsonl", "briefs/", "**/memory/notes.sqlite*",
   "# logs, locks, caches, QA evidence, trash",
   "*.log", "*.lock", "*.pid", "*.tmp", "*.swp", "*cache*", "qa/", "qa-*", "trash-*/", "gpu/",
   "# dori review's PR diffs: gh pr diff rebuilds them, and a PR's test fixtures look like tokens (the review .md and receipt .json stay)",
@@ -59,7 +59,7 @@ export const EXCLUDES = [
 ];
 
 // a staged file with one of these names is refused even when forced in (git add -f) or the excludes were edited
-export const SECRET_NAME = /(^|\.)env$|\.env\.|^\.env|token|secret|passw|credential|cookie|\.pem$|\.key$|\.p12$|^id_(rsa|ed25519)|^\.netrc$|inbox.*\.jsonl$|^answers.*\.jsonl$|events.*\.jsonl$/i;
+export const SECRET_NAME = /(^|\.)env$|\.env\.|^\.env|token|secret|passw|credential|cookie|\.pem$|\.key$|\.p12$|^id_(rsa|ed25519)|^\.netrc$|inbox.*\.jsonl$|^answers.*\.jsonl$|events.*\.jsonl$|^notes\.sqlite/i;
 
 // token shapes: a file whose staged content matches one is not committed
 export const TOKEN_SHAPES: readonly (readonly [string, RegExp])[] = [

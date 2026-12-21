@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { BACKUP_DEFAULTS } from "../src/state-backup.ts";
-import { commitDir, EXCLUDES, type StateGitDeps } from "../src/state-git.ts";
+import { commitDir, EXCLUDES, SECRET_NAME, type StateGitDeps } from "../src/state-git.ts";
 
 // A Dori directory with a clone inside it (~/.dori/extras on 2026-12-12).
 // as in state-git.test.ts: git in a real repository many times, which a loaded host slows several times over
@@ -41,6 +41,19 @@ test("a nested checkout with its own commit and changes is left out and excluded
   expect(first.lines.some((l) => l.includes("left out nested repo(s): addon"))).toBe(true);
   expect(tracked()).toEqual([".gitignore", "config.json"]);
   expect(second.lines).toContain(`STATE_GIT_NOCHANGE ${dir}`);
+});
+
+test("dori memory's notes under the state directory stay out of git; the memory's reference files still go in", async () => {
+  // Given: ~/.dori with stateDir state/, as on the host, holding the notes store and the owner-directives reference
+  put("config.json", "{}\n");
+  put("state/memory/notes.sqlite", "SQLite format 3\0private note");
+  put("state/memory/notes.sqlite-wal", "private note");
+  put("state/memory/reference/owner-directives.md", "rule\n");
+  // When
+  await commitDir(deps(), dir);
+  // Then: excluded at any depth, and refused by name if forced in
+  expect(tracked()).toEqual([".gitignore", "config.json", "state/memory/reference/owner-directives.md"]);
+  expect(["notes.sqlite", "notes.sqlite-shm"].every((n) => SECRET_NAME.test(n))).toBe(true);
 });
 
 test("the core and extras checkouts an install puts in ~/.dori are excluded by default", () => {

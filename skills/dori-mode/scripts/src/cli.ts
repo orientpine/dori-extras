@@ -42,6 +42,7 @@ import { inboundCommands } from "./cli-inbound.ts";
 import { cardsCommands } from "./cli-cards.ts";
 import { threadCommands } from "./cli-thread.ts";
 import { journalCommands } from "./cli-journal.ts";
+import { memoryCommands } from "./cli-memory.ts";
 import { imageCommands } from "./image.ts";
 
 await resolveInstance(process.cwd());
@@ -137,6 +138,7 @@ const options = {
   "wall-minutes": { type: "string" }, "token-limit": { type: "string" }, "cost-limit": { type: "string" }, "activity-path": { type: "string", multiple: true },
   "delete-branch": { type: "boolean" }, "no-test": { type: "string" }, "install-task": { type: "boolean" }, only: { type: "string", multiple: true }, log: { type: "string" }, priority: { type: "string" }, ask: { type: "string" }, "read-only": { type: "boolean" }, "owner-link": { type: "string" }, hash: { type: "string" }, question: { type: "string" },
   source: { type: "string" }, days: { type: "string" }, json: { type: "boolean" }, "no-send": { type: "boolean" }, fixed: { type: "boolean" }, "ack-promise": { type: "boolean" }, "if-changed": { type: "string" },
+  changes: { type: "string" }, revision: { type: "string" }, draft: { type: "string" },
   account: { type: "string" }, via: { type: "string" },
 } as const;
 const flags = parseArgs({ args: rest, allowPositionals: true, strict: false, options });
@@ -190,12 +192,22 @@ const commands: Readonly<Record<string, Command>> = {
   ...cardsCommands,
   ...threadCommands,
   ...journalCommands,
+  ...memoryCommands,
   ...imageCommands,
 };
 const handler = Object.hasOwn(commands, command) ? commands[command] : undefined;
 
 try {
-  if (handler) await handler(cli);
+  // the command names (the core's ones too), or one command's usage blocks: helpFor as --help, a core command's from
+  // the core (upstream https://github.com/sisyphuslabs/dori-superagent/pull/354)
+  if (command === "catalog") {
+    const name = flags.positionals[0];
+    if (!name) console.log([...new Set([...Object.keys(commands), "catalog", ...CORE_COMMANDS])].sort().join("\n"));
+    else if (CORE_COMMANDS.has(name)) {
+      const core = coreCli(process.env, import.meta.path);
+      process.exit(core ? await toCore(core, [name, "--help"]) : die(`CORE_MISSING dori ${name} is a core command; set DORI_CORE_CLI to the core's src/cli.ts`, 2));
+    } else console.log(Object.hasOwn(commands, name) || name === "catalog" ? helpFor(name) : die("unknown command"));
+  } else if (handler) await handler(cli);
   else {
     console.log(USAGE);
     process.exit(command ? 1 : 0);

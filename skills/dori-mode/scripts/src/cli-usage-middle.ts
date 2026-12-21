@@ -31,6 +31,15 @@ export const USAGE_MIDDLE = `  review <owner/repo#N> [--dir CHECKOUT] [--model M
   worklog list [--open]                items as JSON; <stateDir>/worklog.md holds the same for reading
   worklog show <id> [--if-changed REV] one open or closed item and its revision; that revision again prints only
                                        {id, revision, unchanged: true} (upstream dori-superagent#353)
+  worklog find <literal>               titles of up to 32 items holding it (any case) and one revision of the matching set
+  catalog [command]                    the command names, or one command's usage (as dori <command> --help)
+  memory list <platform> --to TARGET [--thread ID]    titles of this destination's notes (upstream dori-superagent#354)
+  memory show|history <platform> --to TARGET [--thread ID] --title KEY [--revision N]
+                                       a note with its evidence check (aligned|changed|incomplete), or its last 8 revisions
+  memory stage <platform> --to TARGET [--thread ID] --text REPLY|--text-file FILE --changes JSON
+                                       array of {key,base,note,inputs?:[{key,revision}],sources?:[{id or query,revision}]};
+                                       publish it with send --draft; notes are plaintext in <stateDir>/memory/notes.sqlite
+  memory status|discard|recover <platform> --to TARGET [--thread ID] --draft ID
   close  <key> [--note TEXT] [--posted ID|LINK] [--lesson TEXT [--evidence PATH]]... [--force]
                                        close now (Done signals must read back live); a lane still in its turn (writing its
                                        last answer, a tool call running) is waited for, up to 2 min (CLOSE_WAITED), and one
@@ -110,7 +119,7 @@ export const USAGE_MIDDLE = `  review <owner/repo#N> [--dir CHECKOUT] [--model M
                                        commit only when something changed, never env/inbox/briefs/logs or token-shaped
                                        content; restore "yesterday 21:00" (stateGit.timeZone) commits first, so it can
                                        be undone; loop is what dori-lanes runs every stateGit.everyMin minutes
-  send <slack|telegram|discord> --to TARGET --text TEXT | --text-file FILE [--thread ID] [--edit ID] [--status working|done] [--no-typing] [--ping USER_ID] [--reply ID] [--again]
+  send <slack|telegram|discord> --to TARGET --text TEXT | --text-file FILE [--thread ID] [--edit ID] [--status working|done] [--no-typing] [--ping USER_ID] [--reply ID] [--again] [--draft ID]
   send slack --to CHANNEL --file PATH [--file PATH ...] [--text TEXT | --text-file FILE] [--thread TS]
   send discord --to CHANNEL --file PATH [--file PATH ...] [--text TEXT | --text-file FILE] [--thread ID] [--reply ID]
                                        post or edit a message (tokens from DORI_SLACK_TOKEN or DORI_SLACK_TOKEN_FILE, DORI_TELEGRAM_TOKEN, DORI_DISCORD_TOKEN);
@@ -125,4 +134,7 @@ export const USAGE_MIDDLE = `  review <owner/repo#N> [--dir CHECKOUT] [--model M
                                        --file (discord, up to 10, 20 MiB each, 25 MiB a message; also thread reply|wait|done) posts the text
                                        and the files as one message (SENT <id>; same refusals before anything is sent); a
                                        repeat needs the same files too (sha256), --again sends it anyway
+                                       --draft ID (a new text message only) publishes the memory draft staged for this exact
+                                       destination and text once the service returns a receipt (MEMORY <id> committed|conflict);
+                                       no receipt leaves it sending: check the destination, never send again (upstream #354)
 `;
