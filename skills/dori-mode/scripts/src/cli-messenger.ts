@@ -17,13 +17,14 @@ import { guardOwnerCommand } from "./cli-deps-frozen.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
 import { textRefusal } from "./owner-text-warning.ts";
 import { kakaoRelayProblem } from "../../setups/discord-aoe/kakao-proof.ts";
+import { deliverDraft } from "./cli-memory.ts";
 
 const sendCommand: Command = async (context) => {
   const { key, onlyOptions, need, opt, flags, postable, textOrFile, config } = context;
   const { checkedDiscordToken, discordApi, ownerSpeech, ownerPlace, notePost, withFileNames } = makeDiscordDeps(context);
   await guardOwnerCommand(context);
   const platform = key ?? die("send needs slack, telegram or discord");
-  onlyOptions("send", ["to", "text", "text-file", "thread", "edit", "status", "no-typing", "ping", "reply", "again", "file"], 1);
+  onlyOptions("send", ["to", "text", "text-file", "thread", "edit", "status", "no-typing", "ping", "reply", "again", "file", "draft"], 1);
   const to = need("to");
   const status = opt("status");
   if (status !== undefined && (platform !== "discord" || (status !== "working" && status !== "done"))) die("--status takes working or done, with discord");
@@ -38,6 +39,9 @@ const sendCommand: Command = async (context) => {
   if (filePaths.some((p) => !p)) die("SEND_FILE_REFUSED --file takes a path; nothing was sent", 2);
   if (filePaths.length && platform !== "slack" && platform !== "discord") die(`SEND_FILE_REFUSED --file is only supported for slack and discord, not ${platform}; nothing was sent`, 2);
   if (filePaths.length && edit) die("SEND_FILE_REFUSED --file is for a new message, not --edit; nothing was sent", 2);
+  // a draft's post goes out in one request: a lost or 5xx answer is an uncertain delivery, never retried
+  const drafted = flags.values.draft !== undefined && Boolean(need("draft"));
+  if (drafted && (edit || filePaths.length)) die("SEND_DRAFT_REFUSED --draft publishes with a new text message, not --edit or --file; nothing was sent", 2);
   if (filePaths.length && platform === "slack" && flags.values.again) die("SEND_FILE_REFUSED --again is for a text post; a slack --file send is never checked for repeats; nothing was sent", 2);
   let uploads: UploadFile[] = [];
   // discord: the files go in the message's own request and their sha256 into its repeat check
@@ -71,8 +75,10 @@ const sendCommand: Command = async (context) => {
   // review 8 of #338; thread links named; underscores escaped, review 6 of #358) and posted as prepared
   const dedupeKey = (keyText: string) => sendKey([platform, platform === "discord" ? (thread ?? to) : `${to}/${thread ?? ""}`, reply, ping, keyText, ...filesKey(discordFiles)]);
   // an edit is never checked and does not move the place's last-post record (docs/follow-ups.md)
+  // --draft: the memory draft staged for this text is published by this post (cli-memory.ts deliverDraft), and SENT is
+  // printed only once its receipt was checked
   const once = async (post: () => Promise<Sent>, keyText = text) => {
-    const r = await sendOnce(sentDir, place, dedupeKey(keyText), post, { again: Boolean(flags.values.again), replyTo: reply });
+    const r = await deliverDraft(context, platform, to, thread, body, (claimed) => sendOnce(sentDir, place, dedupeKey(keyText), claimed(post), { again: Boolean(flags.values.again), replyTo: reply }));
     console.log(r.duplicate ? duplicateLine(place, r) : sentLine("SENT", r));
     if (r.duplicate) process.exitCode = SEND_DUPLICATE_EXIT;
     return r;
@@ -94,7 +100,7 @@ const sendCommand: Command = async (context) => {
         posted = { channel: to, ts: "" };
       } else
         await once(async () => {
-          const p = await slack.post(to, text, thread);
+          const p = await slack.post(to, text, thread, drafted);
           posted = p;
           return { id: p.ts, content: p.text };
         });
@@ -119,7 +125,7 @@ const sendCommand: Command = async (context) => {
     if (messageId !== undefined) await tg.edit(target, messageId, text);
     else
       await once(async () => {
-        const m = await tg.post(target, text);
+        const m = await (drafted ? tg.once() : tg).post(target, text);
         return { id: String(m.id), content: m.text };
       });
   } else if (platform === "discord") {
@@ -140,7 +146,7 @@ const sendCommand: Command = async (context) => {
     } else {
       const prepared = await dc.prepare(text, ping);
       relay(prepared);
-      const r = await once(() => dc.post(thread ?? to, prepared, !flags.values["no-typing"], ping, reply, discordFiles, true), prepared);
+      const r = await once(() => (drafted ? dc.once() : dc).post(thread ?? to, prepared, !flags.values["no-typing"], ping, reply, discordFiles, true), prepared);
       if (!r.duplicate) await notePost(thread ?? to, r.id, withFileNames(body, discordFiles));
     }
   } else die(`unknown platform ${platform}`);

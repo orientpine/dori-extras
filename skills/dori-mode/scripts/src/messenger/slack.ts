@@ -47,8 +47,9 @@ export class Slack {
     return body;
   }
 
-  async post(channel: string, text: string, threadTs?: string): Promise<Posted> {
-    const r = await this.call("chat.postMessage", { channel, text: guardText(text), ...(threadTs ? { thread_ts: threadTs } : {}) });
+  // once: a single request (dori send --draft), since a post may have gone out even when its answer was lost or 5xx
+  async post(channel: string, text: string, threadTs?: string, once = false): Promise<Posted> {
+    const r = await this.call("chat.postMessage", { channel, text: guardText(text), ...(threadTs ? { thread_ts: threadTs } : {}) }, once ? ONCE : undefined);
     const said = (r["message"] as { text?: unknown } | undefined)?.text;
     return { channel: String(r["channel"]), ts: String(r["ts"]), ...(typeof said === "string" ? { text: said } : {}) };
   }

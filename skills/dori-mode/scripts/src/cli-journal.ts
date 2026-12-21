@@ -1,4 +1,5 @@
 import { currentTmuxSession } from "./aoe.ts";
+import { digest, search } from "./memory-evidence.ts";
 import { isLessonOutcome, Lessons } from "./lessons.ts";
 import { Worklog } from "./worklog.ts";
 import { isReportKind, reportLine, Reports } from "./reports.ts";
@@ -86,6 +87,28 @@ const worklogCommand: Command = async (context) => {
     case "close":
       console.log(JSON.stringify(worklog.close(id(), need("result"), now, { ackPromise: Boolean(flags.values["ack-promise"]) })));
       break;
+    // titles of the items whose text holds the literal (case-insensitive, up to 32) and one revision of the whole
+    // matching set, usable as a memory note's source (upstream https://github.com/sisyphuslabs/dori-superagent/pull/354)
+    case "find": {
+      const read = worklog.read();
+      if (read.problems.length) die("worklog has damaged records; run worklog list for details");
+      console.log(JSON.stringify(search(read.items, flags.positionals.slice(1).join(" "))));
+      break;
+    }
+    // one item and its revision; the same revision again prints only that it is unchanged, so a recheck after a
+    // compaction does not replay the whole worklog (upstream https://github.com/sisyphuslabs/dori-superagent/pull/353)
+    case "show": {
+      const target = id();
+      if (flags.positionals.length !== 2 || flags.values.open) die("worklog show needs one item id and no --open");
+      const previous = flags.values["if-changed"];
+      if (previous !== undefined && (typeof previous !== "string" || !/^[0-9a-f]{64}$/.test(previous))) die("--if-changed needs a revision from worklog show");
+      const read = worklog.read();
+      if (read.problems.length) die("worklog has damaged records; run worklog list for details");
+      const item = read.items.find((entry) => entry.id === target) ?? die("worklog item not found");
+      const revision = digest(item);
+      console.log(JSON.stringify(previous === revision ? { id: target, revision, unchanged: true } : { item, revision }));
+      break;
+    }
     case "list": {
       const read = worklog.read();
       for (const problem of [...read.problems, ...read.warnings]) console.error(`WORKLOG_WARNING ${problem}`);
@@ -93,7 +116,7 @@ const worklogCommand: Command = async (context) => {
       break;
     }
     default:
-      die("worklog needs add, next, note, close or list");
+      die("worklog needs add, next, note, close, find, show or list");
   }
   return;
 };
