@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { currentTmuxSession } from "./aoe.ts";
 import { isLessonOutcome, Lessons } from "./lessons.ts";
 import { Worklog } from "./worklog.ts";
@@ -86,6 +87,20 @@ const worklogCommand: Command = async (context) => {
     case "close":
       console.log(JSON.stringify(worklog.close(id(), need("result"), now, { ackPromise: Boolean(flags.values["ack-promise"]) })));
       break;
+    // one item and its revision; the same revision again prints only that it is unchanged, so a recheck after a
+    // compaction does not replay the whole worklog (upstream https://github.com/sisyphuslabs/dori-superagent/pull/353)
+    case "show": {
+      const target = id();
+      if (flags.positionals.length !== 2 || flags.values.open) die("worklog show needs one item id and no --open");
+      const previous = flags.values["if-changed"];
+      if (previous !== undefined && (typeof previous !== "string" || !/^[0-9a-f]{64}$/.test(previous))) die("--if-changed needs a revision from worklog show");
+      const read = worklog.read();
+      if (read.problems.length) die("worklog has damaged records; run worklog list for details");
+      const item = read.items.find((entry) => entry.id === target) ?? die("worklog item not found");
+      const revision = createHash("sha256").update(JSON.stringify(item)).digest("hex");
+      console.log(JSON.stringify(previous === revision ? { id: target, revision, unchanged: true } : { item, revision }));
+      break;
+    }
     case "list": {
       const read = worklog.read();
       for (const problem of [...read.problems, ...read.warnings]) console.error(`WORKLOG_WARNING ${problem}`);
@@ -93,7 +108,7 @@ const worklogCommand: Command = async (context) => {
       break;
     }
     default:
-      die("worklog needs add, next, note, close or list");
+      die("worklog needs add, next, note, close, show or list");
   }
   return;
 };

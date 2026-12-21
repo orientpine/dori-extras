@@ -29,6 +29,8 @@ export const USAGE_MIDDLE = `  review <owner/repo#N> [--dir CHECKOUT] [--model M
   worklog close <id> --result TEXT     close the item with what came of it; a note or Next line that reads as a promise
     [--ack-promise]                    (after, will, 뒤, 약속, ...) prints WORKLOG_CLOSE_PROMISE and refuses without --ack-promise
   worklog list [--open]                items as JSON; <stateDir>/worklog.md holds the same for reading
+  worklog show <id> [--if-changed REV] one open or closed item and its revision; that revision again prints only
+                                       {id, revision, unchanged: true} (upstream dori-superagent#353)
   close  <key> [--note TEXT] [--posted ID|LINK] [--lesson TEXT [--evidence PATH]]... [--force]
                                        close now (Done signals must read back live); a lane still in its turn (writing its
                                        last answer, a tool call running) is waited for, up to 2 min (CLOSE_WAITED), and one
