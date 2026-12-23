@@ -34,6 +34,7 @@ const typedInto = (pane: string) => world.calls.filter((c) => c[0] === "tmux" &&
 const core = (record: object) => {
   mkdirSync(join(state.dir, "core", "lanes"), { recursive: true });
   writeFileSync(join(state.dir, "core", "lanes", "fix-a.json"), JSON.stringify({ key: "fix-a", cwd: "/repo", status: "working", sessionRef: { runtime: "aoe", id: PANE }, log: [{ kind: "report", text: "halfway" }, { kind: "nudge", text: "idle 10 min" }], ...record }));
+  writeFileSync(join(state.dir, "core", "roles.json"), JSON.stringify({ lead: LEAD }));
   return join(state.dir, "core");
 };
 
@@ -114,6 +115,7 @@ test("a core lanes folder that cannot be listed is warned about and this registr
   goal("blocked", CAP);
   const coreHome = join(state.dir, "broken");
   mkdirSync(coreHome);
+  writeFileSync(join(coreHome, "roles.json"), JSON.stringify({ lead: LEAD }));
   writeFileSync(join(coreHome, "lanes"), "");
   const [warn, ...rest] = await capLines(at(T0, { coreHome }));
   expect(warn).toStartWith("LANE_WATCH_WARN goal cap check core lanes: ");
@@ -164,14 +166,25 @@ test("after /clear the goal of the session the pane shows now is read, not the o
   expect(await capLines(at(T0))).toEqual([]);
 });
 
-test("a lead that could not be told is said in the log, once", async () => {
+test("a lead that is down is told once it is back", async () => {
   goal("blocked", CAP);
   world.tmuxGone = [LEAD];
   world.tmux = [PANE];
   expect(await capLines(at(T0))).toEqual([told()[0], expect.stringMatching(/^LANE_GOAL_CAP_NOT_TOLD fix-a: /)]);
   world.tmuxGone = [];
   world.tmux = [PANE, LEAD];
-  expect(await capLines(at(T0 + TICK))).toEqual([]);
+  expect(await capLines(at(T0 + TICK))).toEqual(told());
+  expect(await capLines(at(T0 + 2 * TICK))).toEqual([]);
+  expect(sent(world)).toHaveLength(1);
+});
+
+test("another Dori on the account that reads the same core home is not told about the first one's core lanes", async () => {
+  await at(T0).registry.write({ ...lane, closedAt: new Date(T0).toISOString() });
+  goal("blocked", CAP);
+  const coreHome = core({});
+  world.tmux.push("aoe_Other_99999999");
+  expect(await capLines(at(T0, { coreHome, leadPaneNow: () => "aoe_Other_99999999" }))).toEqual([]);
+  expect(await capLines(at(T0, { coreHome }))).toEqual(told());
 });
 
 test("core records: an hc terminal is named hc:<id>, a lane being migrated is left out", () => {

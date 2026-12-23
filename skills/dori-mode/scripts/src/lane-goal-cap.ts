@@ -45,6 +45,20 @@ export const coreTargets = (home: string, warn: (line: string) => void): Target[
   });
 };
 
+// the lead the core works for (<core home>/roles.json): another Dori on the account may watch the same home, and its lead
+// is not told about lanes that are not its own
+const coreLead = (home: string): string | undefined => {
+  try {
+    return (JSON.parse(readFileSync(join(home, "roles.json"), "utf8")) as { lead?: string }).lead?.replace(/^herdr:/, "");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw e;
+  }
+};
+
+// submitToPane's reasons that say for certain the text did not reach the pane (panes.ts, hc-pane.ts)
+const UNTYPED = /nothing was typed|it was not typed|no ❯ prompt/;
+
 const ownTarget = (deps: FlowDeps, lane: Lane): Target => ({
   key: lane.key, mark: lane.key, pane: lane.pane ?? "", cwd: lane.cwd, status: statusOf(lane),
   report: () => (lane.reportProtocol === "jsonl-v1" ? new Reports(deps.config.stateDir).read(lane.key)?.lastReport?.text : undefined),
@@ -98,7 +112,7 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
   const own = (await deps.registry.open()).filter((l) => l.pane);
   // a pane this registry holds is its lane alone, whatever the core's record says
   const held = new Set(own.map((l) => l.pane));
-  const core = deps.coreHome ? coreTargets(deps.coreHome, (line) => out.push(line)).filter((t) => !held.has(t.pane)) : [];
+  const core = deps.coreHome && lead && coreLead(deps.coreHome) === lead ? coreTargets(deps.coreHome, (line) => out.push(line)).filter((t) => !held.has(t.pane)) : [];
   const targets = [...own.filter((l) => ["working", "not-done"].includes(statusOf(l))).map((l) => ownTarget(deps, l)), ...core].filter((t) => t.pane !== lead && !ignorePanes.includes(t.pane));
   if (!targets.length) return out;
   const [sessions, table] = await Promise.all([liveSessions(deps.run), procTable(deps.run)]);
@@ -106,6 +120,11 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
   // is ready or unreadable for a while may come back with the same stop
   const path = join(stateDir, "goal-cap.json");
   let marks = readMarks(path);
+  const save = (next: Record<string, string>): void => {
+    writeFileSync(`${path}.tmp`, `${JSON.stringify(next)}\n`);
+    renameSync(`${path}.tmp`, path);
+    marks = next;
+  };
   for (const t of targets) {
     try {
       const session = sessionFor(sessions, t.pane);
@@ -121,11 +140,12 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
       if (t.stands && !(await t.stands())) continue;
       const text = `[GOAL_CAP ${t.key}] ${t.pane} (${t.status}) 자동 진행 상한(8/60) 걸림 — 마지막 보고: ${quote(t.report)} / 지금 하던 일: ${quote(() => lastSaid(readFileSync(transcript, "utf8")))}`;
       // marked before it is typed, so a state file that cannot be written does not tell the lead on every pass
-      marks = { ...marks, [t.mark]: blocked.stop };
-      writeFileSync(`${path}.tmp`, `${JSON.stringify(marks)}\n`);
-      renameSync(`${path}.tmp`, path);
+      const before = marks;
+      save({ ...marks, [t.mark]: blocked.stop });
       out.push(`LANE_GOAL_CAP ${t.key} ${t.pane} ${t.status}: ${blocked.reason}`);
       const sent = lead ? await submitToPane(deps.run, deps.clock, deps.config, lead, text) : { status: "NOT_SUBMITTED", reason: "no leadPane" };
+      // a lead that is down or restarting is told on a later pass; a line that may have arrived is not typed twice
+      if (sent.status !== "SUBMITTED" && UNTYPED.test(sent.reason)) save(before);
       out.push(sent.status === "SUBMITTED" ? `LANE_GOAL_CAP_TOLD ${t.key} ${lead}` : `LANE_GOAL_CAP_NOT_TOLD ${t.key}: ${sent.reason}`);
     } catch (e) {
       out.push(`LANE_WATCH_WARN goal cap check ${t.key}: ${String(e).slice(0, 160)}`);
