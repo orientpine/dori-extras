@@ -39,9 +39,9 @@ export const readGoalFile = (file: string): GoalRead => {
     return (e as NodeJS.ErrnoException).code === "ENOENT" ? "none" : "unknown";
   }
   try {
-    const goal = (JSON.parse(text) as { goal?: { id?: unknown; status?: unknown; blockedReason?: unknown; updatedAt?: unknown } }).goal;
+    const goal = (JSON.parse(text) as { goal?: { id?: unknown; status?: unknown; blockedReason?: unknown; blockedAt?: unknown } }).goal;
     if (typeof goal?.status !== "string") return "none";
-    return goal.status === "blocked" && typeof goal.blockedReason === "string" ? { status: goal.status, blocked: { reason: goal.blockedReason, stop: `${goal.id}|${goal.updatedAt}` } } : { status: goal.status };
+    return goal.status === "blocked" && typeof goal.blockedReason === "string" ? { status: goal.status, blocked: { reason: goal.blockedReason, stop: `${goal.id}|${goal.blockedAt}` } } : { status: goal.status };
   } catch {
     return "unknown";
   }
