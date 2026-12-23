@@ -1,6 +1,6 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 // The commands only the upstream core (sisyphuslabs/dori-superagent src/cli.ts) has: dori hands them to it unchanged,
 // so one dori runs both. Every other command stays here.
@@ -31,5 +31,24 @@ export const toCore = async (cli: string, args: readonly string[], bun = process
     return await child.exited;
   } finally {
     for (const [signal, handler] of handlers) process.off(signal, handler);
+  }
+};
+
+/**
+ * What a refusal for want of a receipt adds when the core holds a CLEAR one at this head: the core's own merge command.
+ * `review` and `merge` exist in both layers, each with its own receipts and rules, so a PR reviewed with the core CLI
+ * has no receipt here. The core's are in DORI_HOME, else beside its checkout (~/.dori-up for ~/.dori-up/src).
+ */
+export const coreReceiptNote = (core: string | undefined, doriHome: string | undefined, pr: string, sha: string): string => {
+  if (!core) return "";
+  const name = `${pr.replaceAll("/", "__").replace("#", "_")}@${sha}.json`;
+  const home = [doriHome, dirname(dirname(dirname(core)))].find((dir) => dir && clear(join(dir, "receipts", name)));
+  return home ? `; the core gate has a CLEAR receipt at this head, merge there: DORI_HOME=${home} bun ${core} merge ${pr}` : "";
+};
+const clear = (path: string): boolean => {
+  try {
+    return (JSON.parse(readFileSync(path, "utf8")) as { readonly verdict?: unknown }).verdict === "CLEAR";
+  } catch {
+    return false; // no receipt, or one being written: nothing to point at
   }
 };
