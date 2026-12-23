@@ -230,10 +230,26 @@ Run one Discord intake per state directory. Intake passes interactions to
 `handleInteraction`; it accepts only the configured owner's choice on the posted
 message. For text replies, intake must verify the author is the owner, use
 `findCardIdByMessage(channel, repliedToMessageId)`, then call
-`answerFromText(cardId, text)`. The first accepted answer wins; replies in text
-close the local record without editing Discord. Both routes send an `[ANSWER …]`
-line through the inbox handoff. The saved answer line remains available for
-manual recovery if the handoff fails.
+`answerFromText(cardId, text)`. The first accepted answer wins. Both routes send
+an `[ANSWER …]` line through the inbox handoff. The saved answer line remains
+available for manual recovery if the handoff fails.
+
+An answered card shows the choice: every button is locked, the chosen one turns
+green with a ✅ (the write-my-own button for an answer in words), and the last
+line reads `형 선택: <choice> · <MM-DD HH:MM, KST>`. The bot edits the card
+itself, so a refused interaction callback does not leave it looking open; an
+edit Discord fails (no answer, 429 or 5xx) is tried again for about 2.5 minutes.
+The answer is recorded and handed off first, whatever the edit does.
+
+To redraw cards answered earlier, or one whose edit never got through:
+
+```sh
+bun src/cards/main.ts refold --since 2026-12-23T00:00:00Z [--id Q1080] [--apply]
+```
+
+Without `--apply` it only lists them: `still-open` (looks unanswered),
+`text-only` (the older folded form) or `shown`. Recorded answers do not change.
+Cards of the egress gate (`QG…`) are another bot's messages and are left out.
 
 For cutover, set `DORI_TOOLS_FORK_CARDS` to the fork's card directory. Owner
 picks and “other” modal answers still work on open fork cards, and the same

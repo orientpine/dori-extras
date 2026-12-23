@@ -1,6 +1,7 @@
-import { handoffFromEnv, type Handoff } from "../inbox/contract.ts";
+import { handoffFromEnv, isShadow, type Handoff } from "../inbox/contract.ts";
+import { answeredCard, editCard, pickLine, textLine, type Choice } from "./answered.ts";
 import { discordRequest } from "./rest.ts";
-import { CardError, cardIdPattern, forkIdPattern, readCard, readForkCard, saveCard, type Card } from "./store.ts";
+import { CardError, cardIdPattern, forkIdPattern, readCard, readForkCard, saveCard } from "./store.ts";
 
 export { findCardIdByMessage } from "./store.ts";
 
@@ -12,13 +13,15 @@ export type CardDeps = {
   readonly shadow: boolean;
   readonly owner: string;
   readonly callbackStatus?: (status: number) => void;
+  /** Waits between tries of the answered card's edit, and the signal that ends them. */
+  readonly editRetryMs?: readonly number[];
+  readonly signal?: AbortSignal;
 };
 
 const button = new RegExp(`^dori-card:(${cardIdPattern}):([1-9]|other)$`);
 const nativeModal = new RegExp(`^dori-card:(${cardIdPattern})$`);
 const forkButton = new RegExp(`^q:(${forkIdPattern}):([0-8]|other)$`);
 const forkModal = new RegExp(`^m:(${forkIdPattern})$`);
-const IS_COMPONENTS_V2 = 1 << 15;
 // One intake process owns a state directory; text replies and button events can overlap in that process.
 const answering = new Set<string>();
 
@@ -40,6 +43,7 @@ async function accept(
   record: NonNullable<ReturnType<typeof readCard>>,
   answer: {
     readonly line: string;
+    readonly at: Date;
     readonly handoff: Handoff;
     readonly ack?: () => Promise<void>;
     readonly update?: () => Promise<void>;
@@ -51,7 +55,7 @@ async function accept(
     const ackFailure = await answer.ack?.().then(() => undefined, (cause: unknown) =>
       new AnswerError("interaction ACK failed", cause));
     try {
-      saveCard({ ...record.card, answer: answer.line }, record.path);
+      saveCard({ ...record.card, answer: answer.line, answeredAt: answer.at.toISOString() }, record.path);
     } catch (cause) {
       throw new AnswerError("answer receipt write failed", cause);
     }
@@ -64,12 +68,13 @@ async function accept(
       throw new AnswerError("answer handoff failed", cause);
     }
     if (status === "HELD") throw new CardError("answer handoff held for review");
-    if (ackFailure) throw ackFailure;
+    // A refused callback leaves the card open on screen, so the edit is due all the more.
     try {
       await answer.update?.();
     } catch (cause) {
       throw new AnswerError("Discord answer edit failed", cause);
     }
+    if (ackFailure) throw ackFailure;
     return true;
   } finally {
     answering.delete(record.path);
@@ -90,11 +95,6 @@ export function cardFailure(error: unknown): string {
   return `${name}: ${code ?? exit ?? (safe.test(error.message) ? error.message : "unknown card failure")}`;
 }
 
-function pickAnswer(card: NonNullable<ReturnType<typeof readCard>>["card"], pick: number, label: string): string {
-  const question = [...card.question].slice(0, 80).join("");
-  return `[ANSWER card=${card.id} q=${question} pick=${pick} ${label} by=owner msg=${card.messageId}]`;
-}
-
 function modalAnswer(components: readonly unknown[] = []): string {
   for (const input of components) {
     if (!input || typeof input !== "object") continue;
@@ -112,30 +112,20 @@ function notice(content: string): object {
   return { type: 4, data: { content, flags: 64 } };
 }
 
-function fold(card: Card, answer: string, fork: boolean): object {
-  const limit = fork ? 3000 : 2000;
-  const head = `✅ **${card.id}** `;
-  const tail = `\n→ **${answer}**`;
-  const text = `${head}${card.question.slice(0, Math.max(0, limit - head.length - tail.length))}${tail}`.slice(0, limit);
+function interactionAnswer(ev: Interaction, deps: CardDeps, record: NonNullable<ReturnType<typeof readCard>>, choice: Choice, fork: boolean) {
+  const at = new Date();
   return {
-    ...(fork ? {
-      flags: IS_COMPONENTS_V2,
-      components: [{ type: 17, components: [{ type: 10, content: text }] }],
-    } : { content: text, components: [] }),
-    allowed_mentions: { parse: [] },
-  };
-}
-
-function interactionAnswer(ev: Interaction, deps: CardDeps, body: object) {
-  return {
+    at,
     handoff: deps.handoff,
     ack: () => respond(ev, ev.message ? { type: 6 } : { type: 5, data: { flags: 64 } }, deps),
     update: async () => {
       if (deps.shadow) return;
+      await editCard(record.card, answeredCard(record.card, choice, at, fork), { retryMs: deps.editRetryMs, signal: deps.signal });
+      if (ev.message) return;
       if (!ev.application_id) throw new CardError("missing interaction application ID");
       await discordRequest(
         `/webhooks/${encodeURIComponent(ev.application_id)}/${encodeURIComponent(ev.token)}/messages/@original`,
-        { body, method: "PATCH", authenticated: false },
+        { body: { content: "Answer received." }, method: "PATCH", authenticated: false },
       );
     },
   };
@@ -182,20 +172,17 @@ export async function handleInteraction(ev: Interaction, deps: CardDeps): Promis
       return true;
     }
     await accept(record, {
-      line: `[ANSWER card=${id} text=${value}]`,
-      ...interactionAnswer(ev, deps, ev.message ? fold(card, value, fork) : { content: "Answer received." }),
+      line: textLine(id, value), ...interactionAnswer(ev, deps, record, { text: value }, fork),
     });
     return true;
   }
   const pick = Number(choice) + (fork ? 1 : 0);
-  const label = card.options[pick - 1];
-  if (label === undefined) {
+  if (card.options[pick - 1] === undefined) {
     await respond(ev, notice("This option is no longer available."), deps);
     return true;
   }
   await accept(record, {
-    line: pickAnswer(card, pick, label),
-    ...interactionAnswer(ev, deps, fold(card, `${pick}. ${label}`, fork)),
+    line: pickLine(card, pick), ...interactionAnswer(ev, deps, record, { pick }, fork),
   });
   return true;
 }
@@ -203,9 +190,15 @@ export async function handleInteraction(ev: Interaction, deps: CardDeps): Promis
 /** Intake must verify the owner and resolve the replied-to message before calling this. */
 export async function answerFromText(cardId: string, text: string): Promise<boolean> {
   const value = text.trim();
-  const record = value ? readCard(cardId) ?? readForkCard(cardId) : undefined;
+  if (!value) return false;
+  const native = readCard(cardId);
+  const record = native ?? readForkCard(cardId);
   if (!record) return false;
+  const at = new Date();
   return accept(record, {
-    line: `[ANSWER card=${cardId} text=${value}]`, handoff: (line, from) => handoffFromEnv()(line, from),
+    line: textLine(cardId, value), at, handoff: (line, from) => handoffFromEnv()(line, from),
+    update: async () => {
+      if (!isShadow()) await editCard(record.card, answeredCard(record.card, { text: value }, at, !native));
+    },
   });
 }

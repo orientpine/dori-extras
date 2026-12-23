@@ -1,9 +1,11 @@
 import { parseArgs } from "node:util";
 import { isShadow } from "../inbox/contract.ts";
 import { discordRequest } from "./rest.ts";
+import { refold } from "./refold.ts";
 import { CardError, prepareCardStore, saveCard } from "./store.ts";
 
-const usage = "bun src/cards/main.ts ask --channel <id> --question <text> --option <label> ... [--recommended <n>]";
+const usage = "bun src/cards/main.ts ask --channel <id> --question <text> --option <label> ... [--recommended <n>]\n" +
+  "bun src/cards/main.ts refold --since <ISO time> [--id <card>]... [--apply]";
 
 function guildId(value: unknown): string | undefined {
   if (value && typeof value === "object" && "guild_id" in value &&
@@ -12,6 +14,15 @@ function guildId(value: unknown): string | undefined {
 
 export async function runCards(args: readonly string[]): Promise<string> {
   if (args.length === 1 && args[0] === "--help") return usage;
+  if (args[0] === "refold") {
+    const { values } = parseArgs({ args: args.slice(1), options: {
+      since: { type: "string" }, id: { type: "string", multiple: true }, apply: { type: "boolean", default: false },
+    } });
+    const since = new Date(values.since ?? "");
+    if (Number.isNaN(since.getTime())) throw new CardError(usage);
+    if (values.apply && isShadow()) throw new CardError("refold refuses to edit in shadow mode");
+    return refold(since, values.apply, values.id);
+  }
   if (args[0] !== "ask") throw new CardError(usage);
   if (isShadow()) throw new CardError("ask refuses to post in shadow mode");
   const { values } = parseArgs({

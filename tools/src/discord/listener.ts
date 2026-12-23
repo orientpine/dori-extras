@@ -80,7 +80,7 @@ export async function listen(options: ListenerOptions): Promise<void> {
             break;
           case "INTERACTION_CREATE":
             track(Promise.resolve().then(() => cards(event.d, {
-              handoff, shadow, owner: config.owner,
+              handoff, shadow, owner: config.owner, signal: options.signal,
               callbackStatus: status => warn(`Discord card callback HTTP ${status}`),
             })).catch((error: unknown) => warn(`Discord card handling failed: ${cardFailure(error)}`)),
             "Discord card failure logging failed");

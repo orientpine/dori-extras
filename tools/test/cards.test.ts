@@ -23,9 +23,10 @@ type Payload = {
 type Request = { readonly method: string; readonly url: string; readonly auth: string | null; readonly body: Payload };
 
 let state: string;
+let shown: Payload;
 const requests: Request[] = [];
 const delivered: { text: string; from: string }[] = [];
-const deps: CardDeps = { owner, shadow: false, handoff: async (text, from) => {
+const deps: CardDeps = { owner, shadow: false, editRetryMs: [], handoff: async (text, from) => {
   delivered.push({ text, from });
   return "QUEUED";
 } };
@@ -41,6 +42,7 @@ beforeEach(() => {
   delete process.env.DORI_TOOLS_SHADOW;
   requests.length = 0;
   delivered.length = 0;
+  shown = {};
   const fakeFetch = async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const request = {
       method: init?.method ?? "GET",
@@ -57,8 +59,10 @@ beforeEach(() => {
     }
     if (/^https:\/\/discord\.com\/api\/v10\/interactions\/\d+\/fake-interaction\/callback$/.test(request.url) &&
         request.method === "POST") return new Response(null, { status: 204 });
-    if (request.url === "https://discord.com/api/v10/webhooks/111/fake-interaction/messages/@original" &&
-        request.method === "PATCH") return new Response(null, { status: 200 });
+    if (request.url === `https://discord.com/api/v10/channels/${channel}/messages/${message}`) {
+      if (request.method === "PATCH") shown = request.body;
+      return Response.json(shown);
+    }
     return new Response(null, { status: 404 });
   };
   const fake = spyOn(globalThis, "fetch").mockImplementation(Object.assign(fakeFetch, {
@@ -114,9 +118,11 @@ test("owner click edits the card once and hands off the numbered choice", async 
     text: `[ANSWER card=${cardId} q=${"x".repeat(80)} pick=2 Plan B by=owner msg=${message}]`, from: "discord",
   }]);
   expect(requests).toMatchObject([
-    { body: { type: 6 } }, { method: "PATCH", body: { components: [] } },
+    { body: { type: 6 } }, { method: "PATCH", auth: "Bot fake-token", body: { components: [{ components: [
+      { label: "1", style: 2, disabled: true }, { label: "✅ 2", style: 3, disabled: true },
+    ] }] } },
   ]);
-  expect(requests[1]?.body.content).toContain("→ **2. Plan B**");
+  expect(requests[1]?.body.content).toMatch(/\n형 선택: \*\*2\. Plan B\*\* · \d\d-\d\d \d\d:\d\d$/);
   const saved = JSON.parse(readFileSync(join(state, "cards", `${cardId}.json`), "utf8"));
   expect(saved.answer).toContain("pick=2 Plan B");
 });
@@ -206,4 +212,23 @@ test("an owner text reply closes the card and uses the configured handoff", asyn
   ]);
   expect(delivered).toEqual([]);
   expect(requests).toMatchObject([{ body: { type: 4, data: { flags: 64 } } }]);
+});
+
+test("refold lists an answered card that still looks open, and redraws it only with --apply", async () => {
+  const { cardId, click } = await postedCard();
+  await handleInteraction(click, deps);
+  const record = join(state, "cards", `${cardId}.json`);
+  const saved = readFileSync(record, "utf8");
+  const answered = shown;
+  shown = requests[0]?.body ?? {};
+  const args = ["refold", "--since", "2000-01-01T00:00:00Z"];
+  requests.length = 0;
+
+  expect(await runCards(args)).toBe(`WOULD ${cardId} ${channel}/${message} still-open pick=2 Plan B`);
+  expect(requests.map(({ method }) => method)).toEqual(["GET"]);
+
+  expect(await runCards([...args, "--apply"])).toStartWith(`REFOLDED ${cardId}`);
+  expect(shown).toEqual(answered);
+  expect(await runCards([...args, "--apply"])).toStartWith(`SKIP ${cardId}`);
+  expect(readFileSync(record, "utf8")).toBe(saved);
 });
