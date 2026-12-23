@@ -65,10 +65,13 @@ test("an answered round trip through the relay to itself is up and clears a reco
 });
 
 test("a first failed round trip is a drop being timed, not a restart", async () => {
+  const before = now();
   const r = await watch({ probe: "offline" });
   expect(r.code).toBe(0);
   expect(r.out).toMatch(/^RELAY_WATCH_DOWN since \S+Z \(0 s\): doriface-host connect: ori0a83 is offline/);
-  expect(r.state).toContain(`down_since=${now()}`.slice(0, -1));
+  const since = Number(/^down_since=(\d+)$/m.exec(r.state)?.[1]);
+  expect(since).toBeGreaterThanOrEqual(before);
+  expect(since).toBeLessThanOrEqual(now());
   expect(restarted(r.calls)).toEqual([]);
 });
 
