@@ -6,9 +6,9 @@ import { powershellData as data } from "./powershell.ts";
 import type { Clock } from "./run.ts";
 
 // dori serve: one process that keeps a Dori's long-running loops up where there is no systemd and no bash (native
-// Windows, where the owner wants a Dori without WSL): the sweeps dori-lanes.sh runs (watch, freshness, dead-panes, guard,
-// state-git), the Discord listener (dori-inbound.service) and the session watcher (dori-session-watch.service). Each loop
-// is a child; its output lines go to the log stamped and tagged as dori-lanes.sh does it, and a child that exits is
+// Windows, where the owner wants a Dori without WSL): the sweeps dori-lanes.sh runs (watch, freshness, guard, state-git)
+// and dead-panes, the Discord listener (dori-inbound.service) and the session watcher (dori-session-watch.service). Each
+// loop is a child; its output lines go to the log stamped and tagged as dori-lanes.sh does it, and a child that exits is
 // started again after a pause that doubles while it keeps failing (2 s up to 5 min, back to 2 s once it ran 10 min).
 export type Loop = { readonly tag: string; readonly argv: readonly string[] };
 
