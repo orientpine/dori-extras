@@ -11,10 +11,10 @@ const question = {
 };
 const line = `[ANSWER card=Q42 q=${"x".repeat(80)} pick=1 First by=owner msg=456]`;
 const owner = "789";
-const keys = ["DORI_TOOLS_STATE", "DORI_TOOLS_FORK_CARDS", "DORI_TOOLS_SHADOW"] as const;
+const keys = ["DORI_TOOLS_STATE", "DORI_TOOLS_FORK_CARDS", "DORI_TOOLS_SHADOW", "DORI_DISCORD_TOKEN"] as const;
 const delivered: { text: string; from: string }[] = [];
 const requests: { method: string; path: string; body: unknown }[] = [];
-const deps: CardDeps = { owner, shadow: false, handoff: async (text, from) => {
+const deps: CardDeps = { owner, shadow: false, editRetryMs: [], handoff: async (text, from) => {
   delivered.push({ text, from });
   return "QUEUED";
 } };
@@ -25,7 +25,8 @@ let originals: Readonly<Record<string, string>>;
 let previous: readonly (string | undefined)[];
 let restoreFetch: () => void;
 let callbackStatus: number | undefined;
-let editStatus: number | undefined;
+let editStatuses: number[];
+let archived: boolean;
 let gateFault: "down" | "refusing" | "slow" | undefined;
 
 function seed(records: unknown) {
@@ -44,13 +45,15 @@ beforeEach(() => {
   previous = keys.map((key) => process.env[key]);
   process.env.DORI_TOOLS_STATE = state;
   process.env.DORI_TOOLS_FORK_CARDS = fork;
+  process.env.DORI_DISCORD_TOKEN = "fake-token";
   delete process.env.DORI_TOOLS_SHADOW;
   seed({ seq: 42, questions: [question] });
   requests.length = 0;
   delivered.length = 0;
   gateFault = undefined;
   callbackStatus = undefined;
-  editStatus = undefined;
+  editStatuses = [];
+  archived = false;
   const fakeFetch = async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const path = String(url);
     const method = init?.method ?? "GET";
@@ -61,7 +64,13 @@ beforeEach(() => {
       if (gateFault === "slow") await Bun.sleep(3_100);
       return new Response(null, { status: 403 });
     }
-    if (path === original && method === "PATCH") return new Response(null, { status: editStatus ?? 200 });
+    if (path === threadPath && method === "PATCH") {
+      archived = (body as { archived: boolean }).archived;
+      return new Response(null, { status: 200 });
+    }
+    if (path === cardPath && archived) return Response.json({ message: "Thread is archived", code: 50083 }, { status: 400 });
+    if (path === cardPath && method === "PATCH") return new Response(null, { status: editStatuses.shift() ?? 200 });
+    if (path === original && method === "PATCH") return new Response(null, { status: 200 });
     if (path !== callback || method !== "POST") return new Response(null, { status: 404 });
     // Model the documented response forms; do not accept any arbitrary callback as a 204.
     const { type, data } = JSON.parse(String(init?.body));
@@ -95,6 +104,8 @@ afterEach(() => {
 });
 
 const callback = "https://discord.com/api/v10/interactions/555/fake-interaction/callback";
+const threadPath = "https://discord.com/api/v10/channels/123";
+const cardPath = `${threadPath}/messages/456`;
 const original = "https://discord.com/api/v10/webhooks/111/fake-interaction/messages/@original";
 const click = {
   id: "555", application_id: "111", token: "fake-interaction", type: 3, data: { custom_id: "q:Q42:0" },
@@ -114,13 +125,23 @@ const labelModal = { ...modal, data: { ...modal.data, components: [{ type: 18, i
 }] } };
 const receipt = () => join(state, "fork-answers", "Q42.json");
 
-test("fork button answer folds the card without posting another Discord message", async () => {
+type Drawn = { readonly components: readonly [{ readonly components: readonly {
+  readonly type: number; readonly content?: string; readonly accessory?: object; readonly components?: readonly object[];
+}[] }] };
+const drawn = (request = requests.at(-1)) => (request?.body as Drawn).components[0].components;
+const lock = (label: string, custom_id: string, style = 2) => ({ type: 2, style, label, custom_id, disabled: true });
+
+test("fork button answer shows the pick on the card without posting another Discord message", async () => {
   expect(await handleInteraction(click, deps)).toBe(true);
   expect(delivered).toEqual([{ text: line, from: "discord" }]);
   expect(requests).toEqual([{ method: "POST", path: callback, body: { type: 6 } },
-    { method: "PATCH", path: original, body: {
-    flags: 32768, components: [{ type: 17, components: [
-      { type: 10, content: expect.stringContaining("→ **1. First**") },
+    { method: "PATCH", path: cardPath, body: {
+    flags: 32768, components: [{ type: 17, accent_color: expect.any(Number), components: [
+      { type: 10, content: `✅ **Q42** ${question.text}` },
+      { type: 9, components: [{ type: 10, content: "**1.** First" }], accessory: lock("✅ 1", "q:Q42:0", 3) },
+      { type: 9, components: [{ type: 10, content: "**2.** Second" }], accessory: lock("2", "q:Q42:1") },
+      { type: 1, components: [lock("직접 입력", "q:Q42:other")] },
+      { type: 10, content: expect.stringMatching(/^형 선택: \*\*1\. First\*\* · \d\d-\d\d \d\d:\d\d$/) },
     ] }], allowed_mentions: { parse: [] },
   } }]);
   expect(JSON.parse(readFileSync(receipt(), "utf8")).answer).toBe(line);
@@ -190,6 +211,7 @@ test("owner modal submission reads the answer input and shares the pick deduplic
   expect(delivered).toEqual([{ text: "[ANSWER card=Q42 text=A custom answer]", from: "discord" }]);
   expect(requests.map(({ body }) => body)).toMatchObject([
     { type: 5, data: { flags: 64 } },
+    { flags: 32768 },
     { content: "Answer received." },
     { type: 4, data: { content: expect.stringContaining("already been recorded"), flags: 64 } },
   ]);
@@ -208,19 +230,56 @@ test.each([["legacy", modal], ["label", labelModal]] as const)("fork %s modal de
     statuses.push(status);
   } });
   expect(delivered).toEqual([{ text: "[ANSWER card=Q42 text=A custom answer]", from: "discord" }]);
-  expect(requests[1]).toMatchObject({ method: "PATCH", path: original, body: { flags: 32768, components: [
-    { type: 17, components: [{ type: 10, content: expect.stringContaining("→ **A custom answer**") }] },
-  ] } });
+  expect(requests[1]).toMatchObject({ method: "PATCH", path: cardPath });
+  expect(drawn().at(-2)?.components).toEqual([lock("✅ 직접 입력", "q:Q42:other", 3)]);
+  expect(drawn().at(-1)?.content).toStartWith("형 선택: **A custom answer** · ");
 });
 
 test.each(["ACK", "edit"])("fork modal saves and hands off despite Discord %s failure", async (stage) => {
   if (stage === "ACK") callbackStatus = 400;
-  else editStatus = 500;
+  else editStatuses = [500];
   const event = { ...modal, message: click.message };
   await expect(handleInteraction(event, deps)).rejects.toThrow(`Discord request failed (HTTP ${stage === "ACK" ? 400 : 500})`);
   expect(delivered).toEqual([{ text: "[ANSWER card=Q42 text=A custom answer]", from: "discord" }]);
   expect(JSON.parse(readFileSync(receipt(), "utf8")).answer).toBe(delivered[0]?.text);
-  expect(requests.filter(({ method }) => method === "PATCH")).toHaveLength(stage === "ACK" ? 0 : 1);
+  expect(requests.filter(({ method }) => method === "PATCH")).toHaveLength(1);
+});
+
+test("a refused callback still leaves the pick on the card once Discord takes edits again", async () => {
+  callbackStatus = 503;
+  editStatuses = [503, 503];
+  await expect(handleInteraction(click, { ...deps, editRetryMs: [0, 0] })).rejects.toThrow("interaction ACK failed");
+  expect(delivered).toEqual([{ text: line, from: "discord" }]);
+  expect(requests.filter(({ path }) => path === cardPath)).toHaveLength(3);
+  expect(drawn().at(-1)?.content).toStartWith("형 선택: **1. First** · ");
+});
+
+test("an edit Discord rejects for good is not repeated", async () => {
+  editStatuses = [404];
+  await expect(handleInteraction(click, { ...deps, editRetryMs: [0, 0] })).rejects.toThrow("Discord answer edit failed");
+  expect(requests.filter(({ path }) => path === cardPath)).toHaveLength(1);
+});
+
+test("a card in an archived thread shows the pick once the thread is opened", async () => {
+  archived = true;
+  expect(await handleInteraction(click, deps)).toBe(true);
+  expect(requests.map(({ path }) => path)).toEqual([callback, cardPath, threadPath, cardPath]);
+  expect(drawn().at(-1)?.content).toStartWith("형 선택: **1. First** · ");
+  expect(archived).toBe(false);
+});
+
+test("a stopping intake gives up a waiting edit", async () => {
+  const stop = new AbortController();
+  editStatuses = [503];
+  const handled = handleInteraction(click, { ...deps, editRetryMs: [3_600_000], signal: stop.signal });
+  stop.abort();
+  await expect(handled).rejects.toThrow("Discord answer edit failed");
+});
+
+test("options too long to redraw fold into the answer alone", async () => {
+  seed([{ ...question, options: ["First", ...Array.from({ length: 4 }, () => "y".repeat(990))] }]);
+  await handleInteraction(click, deps);
+  expect(drawn()).toEqual([{ type: 10, content: expect.stringMatching(/^✅ \*\*Q42\*\* [^]*\n→ \*\*1\. First\*\*$/) }]);
 });
 
 test("fork modal keeps the receipt but never folds when handoff fails", async () => {
@@ -286,7 +345,7 @@ for (const fault of ["down", "refusing", "slow"] as const) {
     } })).toBe(true);
     expect(acknowledgments).toHaveLength(1);
     expect(acknowledgments[0]!).toBeLessThan(3_000);
-    expect(requests.map(r => r.path)).toEqual(answer ? [callback, original] : [callback]);
+    expect(requests.map(r => r.path)).toEqual(answer ? [callback, cardPath] : [callback]);
     expect(requests[0]?.body).toMatchObject({ type });
     expect(delivered.map(r => r.text)).toEqual(answer ? [answer] : []);
     if (answer) expect(JSON.parse(readFileSync(receipt(), "utf8")).answer).toBe(answer);

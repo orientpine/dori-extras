@@ -41,9 +41,9 @@ export type DiscordWords = {
   readonly cardPosting: string;
   readonly byButton: string;
   readonly byText: string;
-  // a card folded by dori resolve: the owner answered in a message; repliedInText is the answer shown without --answer
+  // a card folded by dori resolve: the owner answered in a message (--answer), or closed: nobody answered
   readonly byReply: string;
-  readonly repliedInText: string;
+  readonly closed: string;
   readonly locale: string;
   readonly timeZone: string;
   readonly ownerSpeech: OwnerSpeech;
@@ -79,7 +79,7 @@ export const defaultDiscordWords: DiscordWords = {
   byButton: "button",
   byText: "typed",
   byReply: "reply",
-  repliedInText: "answered in text",
+  closed: "closed (no answer)",
   locale: "en-US",
   timeZone: "UTC",
   ownerSpeech: "",

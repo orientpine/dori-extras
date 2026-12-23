@@ -66,6 +66,7 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
     delete raw["directives"];
     warnings.push("CONFIG_OLD_KEY directives is no longer read: the directive ledger and the code that read it were removed, and omo's own agreements and memory keep the owner's standing instructions (owner Q745, Q1075); remove it from the config");
   }
+  drop("discord", "repliedInText", "a card resolved without --answer now reads discord.closed, since nobody answered it");
   drop("discord", "leadCompactionStuckText", "lead and lane rollover was removed (owner Q740)");
   drop("handover", "proposalOptions", "lead and lane rollover was removed (owner Q740)");
   move("explore", "challengeModels", "reviewers", "models");

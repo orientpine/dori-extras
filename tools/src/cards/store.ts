@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 export class CardError extends Error {}
@@ -10,6 +10,7 @@ export type Card = {
   readonly channel: string;
   readonly messageId: string;
   readonly answer?: string;
+  readonly answeredAt?: string;
 };
 
 export const cardIdPattern = "Q-[0-9a-f]{32}";
@@ -108,6 +109,19 @@ export function saveCard(card: Card, path = join(directory(), `${card.id}.json`)
   } finally {
     rmSync(tmp, { force: true });
   }
+}
+
+/** Every card with a recorded answer. Fork receipts of the egress gate's own cards (QG…) are another bot's messages. */
+export function answeredCards(): readonly { readonly card: Card; readonly at: Date; readonly fork: boolean }[] {
+  return [{ store: "cards", id: validId, fork: false }, { store: "fork-answers", id: /^Q\d+$/, fork: true }].flatMap(({ store, id, fork }) => {
+    const dir = directory(store);
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir).filter((file) => file.endsWith(".json") && id.test(file.slice(0, -5))).flatMap((file) => {
+      const card: Card = JSON.parse(readFileSync(join(dir, file), "utf8"));
+      // Receipts written before answeredAt existed were written once, at the answer.
+      return card.answer === undefined ? [] : [{ card, at: new Date(card.answeredAt ?? statSync(join(dir, file)).mtime), fork }];
+    });
+  }).sort((a, b) => a.at.getTime() - b.at.getTime());
 }
 
 // Check storage configuration before posting anything.
