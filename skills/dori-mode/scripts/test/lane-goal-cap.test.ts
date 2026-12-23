@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type FlowDeps, watchTick } from "../src/done-flow.ts";
-import { coreLanes, GOAL_CAP_RESUME_TEXT, GOAL_CAP_RESUMES_PER_DAY } from "../src/lane-goal-cap.ts";
+import { coreLane, GOAL_CAP_RESUME_TEXT, GOAL_CAP_RESUMES_PER_DAY } from "../src/lane-goal-cap.ts";
 import type { Lane } from "../src/registry.ts";
 import { Reports } from "../src/reports.ts";
 import { depsFor, fakeClock, newWorld, RUNNING, sent, withState, type World } from "./fakes.ts";
@@ -132,8 +132,50 @@ test("a lane of the core's registry is resumed too; one that waits is only named
   expect(await capLines(at(T0, { coreHome }))).toEqual([resumed(1)]);
 });
 
-test("core lanes: an hc terminal is named hc:<id>, a lane being migrated is left out, no core home is no lanes", () => {
-  expect(coreLanes(core({ sessionRef: { runtime: "hc", id: "t195" } }))).toEqual([{ key: "fix-a", pane: "hc:t195", cwd: "/repo" }]);
-  expect(coreLanes(core({ migration: true }))).toEqual([]);
-  expect(coreLanes(join(state.dir, "none"))).toEqual([]);
+test("a pane both registries hold is judged by this one: paused or waiting here is not resumed because the core says working", async () => {
+  goal("blocked", CAP);
+  const coreHome = core({});
+  await at(T0).registry.write({ ...lane, status: "paused" });
+  expect(await capLines(at(T0, { coreHome }))).toEqual([]);
+  await at(T0).registry.write(lane);
+  expect(await capLines(at(T0 + TICK, { coreHome, openCards: () => ["Q1"] }))).toEqual(WAITING);
+  expect(sent(world)).toEqual([WAITING_TOLD]);
+});
+
+test("a lane paused after the watch read its goal is not resumed, and an ignored pane never is", async () => {
+  const stopped = { status: "blocked", blocked: { reason: CAP, stop: "g1|1" } };
+  const paused: FlowDeps["readGoal"] = async () => {
+    await at(T0).registry.write({ ...lane, status: "paused" });
+    return stopped;
+  };
+  expect(await capLines(at(T0, { readGoal: paused }))).toEqual([]);
+  await at(T0).registry.write(lane);
+  const deps = at(T0, { readGoal: async () => stopped });
+  expect(await capLines({ ...deps, config: { ...deps.config, ignorePanes: [PANE] } })).toEqual([]);
+  expect(sent(world)).toEqual([]);
+});
+
+test("a core lane file that cannot be read is named and the other lanes are still resumed", async () => {
+  goal("blocked", CAP);
+  const coreHome = core({ status: "done" });
+  writeFileSync(join(coreHome, "lanes", "bad.json"), "{");
+  const out = await capLines(at(T0, { coreHome }));
+  expect(out[0]).toStartWith("LANE_WATCH_WARN goal cap check core lane bad.json: ");
+  expect(out.slice(1)).toEqual([resumed(1)]);
+});
+
+test("after /clear the goal of the session the pane shows now is read, not the one its command line names", async () => {
+  const next = "11111111-1111-1111-1111-111111111111";
+  const dir = join(state.dir, "sessions", "--repo--");
+  writeFileSync(join(dir, `2026-01-01T11-00-00-000Z_${next}.jsonl`), `${JSON.stringify({ type: "session", id: next })}\n${JSON.stringify({ type: "session_info", name: "fix-a" })}\n`);
+  goal("blocked", CAP);
+  writeFileSync(join(dir, "extensions", "goal", `${next}.json`), JSON.stringify({ goal: { id: "g2", status: "active" } }));
+  expect(await capLines(at(T0))).toEqual([]);
+  expect(sent(world)).toEqual([]);
+});
+
+test("core records: an hc terminal is named hc:<id>, a lane being migrated is left out", () => {
+  const file = (record: object) => join(core(record), "lanes", "fix-a.json");
+  expect(coreLane(file({ sessionRef: { runtime: "hc", id: "t195" } }))).toEqual({ key: "fix-a", pane: "hc:t195", cwd: "/repo", state: "working" });
+  expect(coreLane(file({ migration: true }))).toBeUndefined();
 });

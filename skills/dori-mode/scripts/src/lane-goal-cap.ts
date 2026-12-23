@@ -3,7 +3,9 @@ import { join } from "node:path";
 
 import { liveSessions, paneActivity, sessionFor } from "./aoe.ts";
 import { sessionFile } from "./background.ts";
+import { currentTranscriptPath } from "./current-transcript.ts";
 import type { FlowDeps } from "./done-flow.ts";
+import { withLaneLifecycle } from "./lane-lifecycle.ts";
 import { namedWait } from "./lane-stuck.ts";
 import { goalFileOf, type GoalRead, readGoalFile } from "./goal.ts";
 import { sendVerified, submitToPane } from "./panes.ts";
@@ -23,12 +25,22 @@ export const GOAL_CAP_RESUMES_PER_DAY = 20;
 const CAP_REASONS = ["continuation cap reached", "no progress across repeated automatic continuations"];
 const KST_MS = 9 * 60 * 60_000;
 
-type Target = { readonly key: string; readonly pane: string; readonly cwd?: string | undefined; readonly waits?: () => boolean };
+// now: what the lane's record says at that moment (undefined: neither working nor waiting in this pane any more)
+type Target = { readonly key: string; readonly core: boolean; readonly pane: string; readonly cwd?: string | undefined; readonly now: () => Promise<"working" | "waiting" | undefined> };
 // stop: the stop last answered; waiting: the stop last named as a waiting lane's (it is still resumed once the lane works again)
 type Mark = { readonly day: string; readonly count: number; readonly stop: string; readonly waiting?: string };
 
-// the core's working and waiting lanes (<core home>/lanes/<key>.json), its panes named as this CLI names them (hc:<id>)
-export const coreLanes = (home: string): Target[] => {
+type CoreLane = { readonly key: string; readonly pane: string; readonly cwd?: string | undefined; readonly state: "working" | "waiting" };
+// one lane record of the core (<core home>/lanes/<key>.json), its pane named as this CLI names it (hc:<id>); undefined
+// when it is neither working nor waiting, or is being migrated
+export const coreLane = (file: string): CoreLane | undefined => {
+  const lane = JSON.parse(readFileSync(file, "utf8")) as { key?: string; status?: string; cwd?: string; migration?: boolean; sessionRef?: { runtime?: string; id?: string } };
+  const { runtime, id } = lane.sessionRef ?? {};
+  if (!lane.key || !id || lane.migration || (lane.status !== "working" && lane.status !== "waiting")) return undefined;
+  return { key: lane.key, pane: runtime === "hc" ? `hc:${id}` : id, cwd: lane.cwd, state: lane.status };
+};
+
+const coreTargets = (home: string, warn: (line: string) => void): Target[] => {
   let names: string[];
   try {
     names = readdirSync(join(home, "lanes")).filter((n) => n.endsWith(".json"));
@@ -37,10 +49,26 @@ export const coreLanes = (home: string): Target[] => {
     throw e;
   }
   return names.flatMap((name) => {
-    const lane = JSON.parse(readFileSync(join(home, "lanes", name), "utf8")) as { key?: string; status?: string; cwd?: string; migration?: boolean; sessionRef?: { runtime?: string; id?: string } };
-    const { runtime, id } = lane.sessionRef ?? {};
-    return lane.key && id && (lane.status === "working" || lane.status === "waiting") && !lane.migration ? [{ key: lane.key, pane: runtime === "hc" ? `hc:${id}` : id, cwd: lane.cwd, ...(lane.status === "waiting" ? { waits: () => true } : {}) }] : [];
+    const file = join(home, "lanes", name);
+    try {
+      const lane = coreLane(file);
+      if (!lane) return [];
+      const now = async () => { const fresh = coreLane(file); return fresh?.pane === lane.pane ? fresh.state : undefined; };
+      return [{ key: lane.key, core: true, pane: lane.pane, cwd: lane.cwd, now }];
+    } catch (e) {
+      warn(`LANE_WATCH_WARN goal cap check core lane ${name}: ${String(e).slice(0, 160)}`);
+      return [];
+    }
   });
+};
+
+const ownTarget = (deps: FlowDeps, listed: Lane): Target => {
+  const pane = listed.pane ?? "";
+  return { key: listed.key, core: false, pane, cwd: listed.cwd, now: async () => {
+    const lane = await deps.registry.read(listed.key);
+    if (!lane || lane.pane !== pane || !["working", "not-done"].includes(statusOf(lane))) return undefined;
+    return namedWait(deps.config.stateDir, lane) || (lane.thread && deps.openCards?.(lane.thread).length) ? "waiting" : "working";
+  } };
 };
 
 const readMarks = (path: string): Record<string, Mark> => {
@@ -53,15 +81,18 @@ const readMarks = (path: string): Record<string, Mark> => {
 };
 
 export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
-  const own = (await deps.registry.open()).filter((l) => l.pane && ["working", "not-done"].includes(statusOf(l)));
-  const waits = (l: Lane): boolean => namedWait(deps.config.stateDir, l) || Boolean(l.thread && deps.openCards?.(l.thread).length);
-  const lanes = new Map<string, Target>();
-  for (const l of [...own.map((l) => ({ key: l.key, pane: l.pane ?? "", cwd: l.cwd, waits: () => waits(l) })), ...(deps.coreHome ? coreLanes(deps.coreHome) : [])]) if (l.pane !== deps.config.leadPane) lanes.set(l.pane, l);
-  if (!lanes.size) return [];
+  const out: string[] = [];
+  const own = (await deps.registry.open()).filter((l) => l.pane);
+  // a pane this registry holds is judged by its record alone: one paused or claimed done here stays so, whatever the core says
+  const held = new Set(own.map((l) => l.pane));
+  const core = deps.coreHome ? coreTargets(deps.coreHome, (line) => out.push(line)).filter((t) => !held.has(t.pane)) : [];
+  const lanes = [...own.map((l) => ownTarget(deps, l)), ...core].filter((t) => t.pane !== deps.config.leadPane && !deps.config.ignorePanes.includes(t.pane));
+  if (!lanes.length) return out;
   const [sessions, table] = await Promise.all([liveSessions(deps.run), procTable(deps.run)]);
   const path = join(deps.config.stateDir, "goal-cap-resume.json");
   const day = new Date(deps.clock.now() + KST_MS).toISOString().slice(0, 10);
-  const keys = new Set([...lanes.values()].map((t) => t.key));
+  const markOf = (t: Target): string => (t.core ? `core:${t.key}` : t.key);
+  const keys = new Set(lanes.map(markOf));
   // an earlier day's mark only keeps a waiting lane's stop from being named again
   let marks = Object.fromEntries(Object.entries(readMarks(path)).filter(([key, m]) => m.day === day || keys.has(key)));
   const save = (next: Record<string, Mark>): void => {
@@ -73,47 +104,51 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
     const session = sessionFor(sessions, t.pane);
     const cwd = t.cwd ?? session?.path;
     const file = session && cwd ? await sessionFile(deps.run, deps.config.sessionsDir, t.pane, cwd, table, deps.config.stateDir) : undefined;
-    const goal = file ? goalFileOf(file.path) : undefined;
+    // after a /clear the agent's command line still names the old session (current-transcript.ts)
+    const goal = file ? goalFileOf(currentTranscriptPath(file, session?.title ?? "")) : undefined;
     return goal ? readGoalFile(goal) : "unknown";
   };
-  const out: string[] = [];
   // a stop left standing is told to the lead once, as LANE_STUCK is; the caller marks the stop first
   const tellLead = async (t: Target, what: string): Promise<void> => {
     const lead = deps.config.leadPane;
     const sent = lead ? await submitToPane(deps.run, deps.clock, deps.config, lead, `[GOAL_CAP ${t.key}] ${t.pane} ${what}`) : { status: "NOT_SUBMITTED", reason: "no leadPane" };
     out.push(sent.status === "SUBMITTED" ? `LANE_GOAL_CAP_TOLD ${t.key} ${lead}` : `LANE_GOAL_CAP_NOT_TOLD ${t.key}: ${sent.reason}`);
   };
-  for (const t of lanes.values()) {
+  // on the lane's record as it is now, so a pause or a wait since the listing wins
+  const settle = async (t: Target, blocked: { readonly reason: string; readonly stop: string }): Promise<void> => {
+    const state = await t.now();
+    const key = markOf(t);
+    const mark = marks[key];
+    const today = mark?.day === day ? mark : undefined;
+    if (!state || today?.stop === blocked.stop) return;
+    const count = today?.count ?? 0;
+    if (state === "waiting") {
+      if (mark?.waiting === blocked.stop) return;
+      save({ ...marks, [key]: { day, count, stop: today?.stop ?? "", waiting: blocked.stop } });
+      out.push(`LANE_GOAL_CAP_WAITING ${t.key} ${t.pane} waits, so nothing was typed: ${blocked.reason}`);
+      return tellLead(t, `waits and its goal stopped (${blocked.reason}); nothing was typed into it`);
+    }
+    if (count >= GOAL_CAP_RESUMES_PER_DAY) {
+      save({ ...marks, [key]: { day, count, stop: blocked.stop } });
+      out.push(`LANE_GOAL_CAP_LIMIT ${t.key} ${t.pane} resumed ${count} times today, left stopped for the lead: ${blocked.reason}`);
+      return tellLead(t, `was resumed ${count} times today and its goal stopped again (${blocked.reason}); it is left to you`);
+    }
+    // a running turn (a monitor's wake) is let finish, and an open question is not answered by this line
+    const activity = (await paneActivity(deps.run, [t.pane])).get(t.pane);
+    if (activity !== "idle" && activity !== "running") return;
+    // counted before it is typed, so a state file that cannot be written stops the resumes instead of the count
+    const before = marks;
+    save({ ...marks, [key]: { day, count: count + 1, stop: blocked.stop } });
+    const ok = await sendVerified(deps.run, deps.clock, deps.config, t.pane, GOAL_CAP_RESUME_TEXT);
+    if (!ok) save(before);
+    out.push(`LANE_GOAL_CAP_RESUME ${t.key} ${t.pane} ${count + 1}/${GOAL_CAP_RESUMES_PER_DAY} today (${blocked.reason}); ${ok ? "SUBMITTED" : "NOT_SUBMITTED: the line did not reach the pane, tried again next tick"}`);
+  };
+  for (const t of lanes) {
     try {
       const goal = await readGoal(t);
       const blocked = typeof goal === "object" ? goal.blocked : undefined;
       if (!blocked || !CAP_REASONS.some((r) => blocked.reason.startsWith(r))) continue;
-      const mark = marks[t.key];
-      const today = mark?.day === day ? mark : undefined;
-      if (today?.stop === blocked.stop) continue;
-      const count = today?.count ?? 0;
-      if (t.waits?.()) {
-        if (mark?.waiting === blocked.stop) continue;
-        save({ ...marks, [t.key]: { day, count, stop: today?.stop ?? "", waiting: blocked.stop } });
-        out.push(`LANE_GOAL_CAP_WAITING ${t.key} ${t.pane} waits, so nothing was typed: ${blocked.reason}`);
-        await tellLead(t, `waits and its goal stopped (${blocked.reason}); nothing was typed into it`);
-        continue;
-      }
-      if (count >= GOAL_CAP_RESUMES_PER_DAY) {
-        save({ ...marks, [t.key]: { day, count, stop: blocked.stop } });
-        out.push(`LANE_GOAL_CAP_LIMIT ${t.key} ${t.pane} resumed ${count} times today, left stopped for the lead: ${blocked.reason}`);
-        await tellLead(t, `was resumed ${count} times today and its goal stopped again (${blocked.reason}); it is left to you`);
-        continue;
-      }
-      // a running turn (a monitor's wake) is let finish, and an open question is not answered by this line
-      const activity = (await paneActivity(deps.run, [t.pane])).get(t.pane);
-      if (activity !== "idle" && activity !== "running") continue;
-      // counted before it is typed, so a state file that cannot be written stops the resumes instead of the count
-      const before = marks;
-      save({ ...marks, [t.key]: { day, count: count + 1, stop: blocked.stop } });
-      const ok = await sendVerified(deps.run, deps.clock, deps.config, t.pane, GOAL_CAP_RESUME_TEXT);
-      if (!ok) save(before);
-      out.push(`LANE_GOAL_CAP_RESUME ${t.key} ${t.pane} ${count + 1}/${GOAL_CAP_RESUMES_PER_DAY} today (${blocked.reason}); ${ok ? "SUBMITTED" : "NOT_SUBMITTED: the line did not reach the pane, tried again next tick"}`);
+      await (t.core ? settle(t, blocked) : withLaneLifecycle(deps, t.key, () => settle(t, blocked)));
     } catch (e) {
       out.push(`LANE_WATCH_WARN goal cap check ${t.key}: ${String(e).slice(0, 160)}`);
     }
