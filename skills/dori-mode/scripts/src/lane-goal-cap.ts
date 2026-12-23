@@ -8,7 +8,7 @@ import type { FlowDeps } from "./done-flow.ts";
 import { withLaneLifecycle } from "./lane-lifecycle.ts";
 import { namedWait } from "./lane-stuck.ts";
 import { goalFileOf, type GoalRead, readGoalFile } from "./goal.ts";
-import { sendVerified, submitToPane } from "./panes.ts";
+import { submitToPane } from "./panes.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import { procTable } from "./session-id.ts";
 
@@ -17,18 +17,24 @@ import { procTable } from "./session-id.ts";
 // local patch that raised it ended with the compiled omo 5.1.183, 2026-12-23). LANE_GOAL_CAP_RESUME: a working lane whose goal store says omo stopped it at that cap gets one line, which
 // makes the goal active again and its count 0. A lane that waits is only named, LANE_GOAL_CAP_WAITING: the line could send it
 // on without the owner's answer, and a job's result reaches it as a message of its own. The lead, an open question, and a goal that is complete, paused, interrupted or blocked for another reason get nothing.
-export const GOAL_CAP_RESUME_TEXT = "[DORI] 계속 — 자동 진행 상한에서 멈춘 목표를 이어가. omo stopped your goal at its automatic-continuation cap; continue the work. If you only wait on something outside this pane, report that with --status waiting instead.";
+// A wait is reported with the command of the CLI that holds the lane: the core's has a waiting status, this one's a kind.
+export const goalCapText = (core: boolean): string =>
+  `[DORI] 계속 — 자동 진행 상한에서 멈춘 목표를 이어가. omo stopped your goal at its automatic-continuation cap; continue the work. If you only wait on something outside this pane, report that with ${core ? "--status waiting" : "--kind blocker (or question)"} instead.`;
 
 // a lane that keeps stopping is not going anywhere on its own: past this many a day it is left to the lead
 export const GOAL_CAP_RESUMES_PER_DAY = 20;
+
+// a line that was not seen to arrive may still have, so the same stop is tried again only this much later
+export const GOAL_CAP_RETRY_MS = 10 * 60_000;
 
 const CAP_REASONS = ["continuation cap reached", "no progress across repeated automatic continuations"];
 const KST_MS = 9 * 60 * 60_000;
 
 // now: what the lane's record says at that moment (undefined: neither working nor waiting in this pane any more)
 type Target = { readonly key: string; readonly core: boolean; readonly pane: string; readonly cwd?: string | undefined; readonly now: () => Promise<"working" | "waiting" | undefined> };
-// stop: the stop last answered; waiting: the stop last named as a waiting lane's (it is still resumed once the lane works again)
-type Mark = { readonly day: string; readonly count: number; readonly stop: string; readonly waiting?: string };
+// stop: the stop last answered; waiting: the stop last named as a waiting lane's (it is still resumed once the lane works again);
+// retryAt: when the stop may be answered once more, its line not seen to arrive
+type Mark = { readonly day: string; readonly count: number; readonly stop: string; readonly waiting?: string; readonly retryAt?: number };
 
 type CoreLane = { readonly key: string; readonly pane: string; readonly cwd?: string | undefined; readonly state: "working" | "waiting" };
 // one lane record of the core (<core home>/lanes/<key>.json), its pane named as this CLI names it (hc:<id>); undefined
@@ -40,7 +46,20 @@ export const coreLane = (file: string): CoreLane | undefined => {
   return { key: lane.key, pane: runtime === "hc" ? `hc:${id}` : id, cwd: lane.cwd, state: lane.status };
 };
 
-const coreTargets = (home: string, warn: (line: string) => void): Target[] => {
+// the lane's work thread, where the lane threads tool bound one (<core home>/lane-thread-map.json)
+const coreThread = (home: string, key: string): string | undefined => {
+  let text: string;
+  try {
+    text = readFileSync(join(home, "lane-thread-map.json"), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw e;
+  }
+  const id = (JSON.parse(text) as Record<string, { threadId?: string } | undefined>)[key]?.threadId;
+  return id ? `discord:${id}` : undefined;
+};
+
+const coreTargets = (deps: FlowDeps, home: string, warn: (line: string) => void): Target[] => {
   let names: string[];
   try {
     names = readdirSync(join(home, "lanes")).filter((n) => n.endsWith(".json"));
@@ -53,7 +72,7 @@ const coreTargets = (home: string, warn: (line: string) => void): Target[] => {
     try {
       const lane = coreLane(file);
       if (!lane) return [];
-      const now = async () => { const fresh = coreLane(file); return fresh?.pane === lane.pane ? fresh.state : undefined; };
+      const now = async () => { const fresh = coreLane(file); if (fresh?.pane !== lane.pane) return undefined; const thread = coreThread(home, lane.key); return thread && deps.openCards?.(thread).length ? "waiting" : fresh.state; };
       return [{ key: lane.key, core: true, pane: lane.pane, cwd: lane.cwd, now }];
     } catch (e) {
       warn(`LANE_WATCH_WARN goal cap check core lane ${name}: ${String(e).slice(0, 160)}`);
@@ -85,7 +104,7 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
   const own = (await deps.registry.open()).filter((l) => l.pane);
   // a pane this registry holds is judged by its record alone: one paused or claimed done here stays so, whatever the core says
   const held = new Set(own.map((l) => l.pane));
-  const core = deps.coreHome ? coreTargets(deps.coreHome, (line) => out.push(line)).filter((t) => !held.has(t.pane)) : [];
+  const core = deps.coreHome ? coreTargets(deps, deps.coreHome, (line) => out.push(line)).filter((t) => !held.has(t.pane)) : [];
   const lanes = [...own.map((l) => ownTarget(deps, l)), ...core].filter((t) => t.pane !== deps.config.leadPane && !deps.config.ignorePanes.includes(t.pane));
   if (!lanes.length) return out;
   const [sessions, table] = await Promise.all([liveSessions(deps.run), procTable(deps.run)]);
@@ -120,7 +139,7 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
     const key = markOf(t);
     const mark = marks[key];
     const today = mark?.day === day ? mark : undefined;
-    if (!state || today?.stop === blocked.stop) return;
+    if (!state || (today?.stop === blocked.stop && !(today.retryAt !== undefined && deps.clock.now() >= today.retryAt))) return;
     const count = today?.count ?? 0;
     if (state === "waiting") {
       if (mark?.waiting === blocked.stop) return;
@@ -136,12 +155,13 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
     // a running turn (a monitor's wake) is let finish, and an open question is not answered by this line
     const activity = (await paneActivity(deps.run, [t.pane])).get(t.pane);
     if (activity !== "idle" && activity !== "running") return;
-    // counted before it is typed, so a state file that cannot be written stops the resumes instead of the count
-    const before = marks;
-    save({ ...marks, [key]: { day, count: count + 1, stop: blocked.stop } });
-    const ok = await sendVerified(deps.run, deps.clock, deps.config, t.pane, GOAL_CAP_RESUME_TEXT);
-    if (!ok) save(before);
-    out.push(`LANE_GOAL_CAP_RESUME ${t.key} ${t.pane} ${count + 1}/${GOAL_CAP_RESUMES_PER_DAY} today (${blocked.reason}); ${ok ? "SUBMITTED" : "NOT_SUBMITTED: the line did not reach the pane, tried again next tick"}`);
+    // counted before it is typed, so a state file that cannot be written stops the resumes instead of the count; a line not
+    // seen to arrive stays counted, since it may have (submit.ts)
+    const marked = { day, count: count + 1, stop: blocked.stop };
+    save({ ...marks, [key]: marked });
+    const sent = await submitToPane(deps.run, deps.clock, deps.config, t.pane, goalCapText(t.core));
+    if (sent.status !== "SUBMITTED") save({ ...marks, [key]: { ...marked, retryAt: deps.clock.now() + GOAL_CAP_RETRY_MS } });
+    out.push(`LANE_GOAL_CAP_RESUME ${t.key} ${t.pane} ${count + 1}/${GOAL_CAP_RESUMES_PER_DAY} today (${blocked.reason}); ${sent.status === "SUBMITTED" ? "SUBMITTED" : `NOT_SUBMITTED, tried again in ${GOAL_CAP_RETRY_MS / 60_000} min if it still stands: ${sent.reason}`}`);
   };
   for (const t of lanes) {
     try {

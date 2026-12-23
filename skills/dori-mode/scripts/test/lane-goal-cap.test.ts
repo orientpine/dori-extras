@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type FlowDeps, watchTick } from "../src/done-flow.ts";
-import { coreLane, GOAL_CAP_RESUME_TEXT, GOAL_CAP_RESUMES_PER_DAY } from "../src/lane-goal-cap.ts";
+import { coreLane, GOAL_CAP_RESUMES_PER_DAY, GOAL_CAP_RETRY_MS, goalCapText } from "../src/lane-goal-cap.ts";
 import type { Lane } from "../src/registry.ts";
 import { Reports } from "../src/reports.ts";
 import { depsFor, fakeClock, newWorld, RUNNING, sent, withState, type World } from "./fakes.ts";
@@ -51,7 +51,7 @@ afterEach(() => state.done());
 test("a working lane omo stopped at the continuation cap is told to go on once per stop, and again at its next stop", async () => {
   goal("blocked", CAP);
   expect(await capLines(at(T0))).toEqual([resumed(1)]);
-  expect(sent(world)).toEqual([GOAL_CAP_RESUME_TEXT]);
+  expect(sent(world)).toEqual([goalCapText(false)]);
   // the same stop, not taken up yet: nothing more
   expect(await capLines(at(T0 + TICK))).toEqual([]);
   goal("active", undefined, 2);
@@ -130,6 +130,28 @@ test("a lane of the core's registry is resumed too; one that waits is only named
   expect(await capLines(at(T0, { coreHome, leadPaneNow: () => PANE }))).toEqual([]);
   expect(sent(world)).toHaveLength(1);
   expect(await capLines(at(T0, { coreHome }))).toEqual([resumed(1)]);
+  expect(sent(world).at(-1)).toBe(goalCapText(true));
+});
+
+test("a core lane still marked working whose thread has an open owner card is only named", async () => {
+  await at(T0).registry.write({ ...lane, closedAt: new Date(T0).toISOString() });
+  goal("blocked", CAP);
+  const coreHome = core({});
+  writeFileSync(join(coreHome, "lane-thread-map.json"), JSON.stringify({ "fix-a": { threadId: "42" } }));
+  expect(await capLines(at(T0, { coreHome, openCards: (ref) => (ref === "discord:42" ? ["Q1"] : []) }))).toEqual(WAITING);
+  expect(sent(world)).toEqual([WAITING_TOLD]);
+});
+
+test("a line not seen to arrive stays counted, and the same stop is tried again only after the retry time", async () => {
+  goal("blocked", CAP);
+  world.screen = "no prompt here\n";
+  const [first = ""] = await capLines(at(T0));
+  expect(first).toStartWith(`LANE_GOAL_CAP_RESUME fix-a ${PANE} 1/${GOAL_CAP_RESUMES_PER_DAY} today (${CAP}); NOT_SUBMITTED, tried again in 10 min if it still stands: `);
+  world.screen = "❯ \n";
+  expect(await capLines(at(T0 + TICK))).toEqual([]);
+  expect(sent(world)).toEqual([]);
+  expect(await capLines(at(T0 + GOAL_CAP_RETRY_MS + TICK))).toEqual([resumed(2)]);
+  expect(await capLines(at(T0 + 3 * GOAL_CAP_RETRY_MS))).toEqual([]);
 });
 
 test("a pane both registries hold is judged by this one: paused or waiting here is not resumed because the core says working", async () => {
