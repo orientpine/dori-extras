@@ -1,5 +1,5 @@
 [Unit]
-Description=Dori lane sweeps (watch, freshness, dead-panes, guard) for aoe/tmux lanes
+Description=Dori lane sweeps (watch, freshness, guard) for aoe/tmux lanes
 After=network-online.target
 
 [Service]

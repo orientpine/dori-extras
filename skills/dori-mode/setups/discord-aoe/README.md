@@ -11,7 +11,7 @@ What you get:
 | `dori thread open\|set\|map\|list` | Open work threads, set their status through the shared queue, and keep non-lane session mappings in `<cardDir>/threads.json`. Standalone threads require `--first`. |
 | `dori lead` | Print the lead's aoe id and tmux name (` stopped` when its tmux is not running yet); used by no-argument `self-restart.sh` and `dori-lead.service`. |
 | `dori thread reply\|wait\|done` | The thread hooks: posts lane reports into the work thread and sets its status mark (🔄, 🔔, ✅ with this setup's emoji style); `done` archives the thread. |
-| `dori-lanes.sh` (unit `dori-lanes`) | `dori watch`, `freshness`, `dead-panes` and `guard` in one unit and one log, each line stamped and tagged. With `backlog.enabled` in this Dori's config the `freshness` loop also runs the `dori backlog` pass (`BACKLOG_` lines), reading `backlog.feedCommand` at each sweep. |
+| `dori-lanes.sh` (unit `dori-lanes`) | `dori watch`, `freshness`, `guard` and `state-git` in one unit and one log, each line stamped and tagged. `dori watch` reports a dead lane (`LANE_DIED`) on aoe, or when the lanes' agent is omo; a herdr or hc Dori with another agent runs `dori dead-panes --loop 3` as its own monitor (`references/setup.md`). With `backlog.enabled` in this Dori's config the `freshness` loop also runs the `dori backlog` pass (`BACKLOG_` lines), reading `backlog.feedCommand` at each sweep. |
 | `session-watch.ts` (unit `dori-session-watch`) | Notices when another aoe session stops for a human (waiting, error, idle after a turn, a new `MILESTONE` line) and writes the event with the pane's tail, the lane's thread and what the session last said. |
 | `self-restart.sh` | The one safe way to restart an aoe session, the Dori's own included, e.g. after an agent update. A lane restarts with `launchEnv` unless it uses the GPU (`dori launch-env`). |
 | `google-watch.ts` (unit `dori-google-watch`) | Read-only zele polling for new unread mail and upcoming calendar events; writes JSONL and remembers notified ids. |
@@ -613,7 +613,7 @@ In the Dori's own session, arm these as persistent monitors (`references/setup.m
 |---|---|---|
 | owner messages and answers | `tail -n 0 -F ~/.dori/state/discord/inbox.jsonl` | `^\{` |
 | sessions waiting on a human | `tail -n 0 -F ~/.dori/state/session-events.jsonl` | `^\{` |
-| lane sweeps | `tail -n 0 -F ~/.dori/dori-lanes.log` | `LANE_\|DEAD_PANE\|HOST_GUARD ALERT\|HOST_GUARD HEAVY_OUTSIDE\|NUDGED\|NO-REPORT\|FAIL\|NOT_SUBMITTED` |
+| lane sweeps | `tail -n 0 -F ~/.dori/dori-lanes.log` | `LANE_\|HOST_GUARD ALERT\|HOST_GUARD HEAVY_OUTSIDE\|NUDGED\|NO-REPORT\|FAIL\|NOT_SUBMITTED` |
 | listener health | `tail -n 0 -F ~/.dori/inbound.log ~/.dori/session-watch.log` | `FATAL\|_FAIL\|SESSION-WATCH-FAIL` |
 | KakaoTalk (only with `DORI_KAKAO_SELF_ID`) | `PATH=/absolute/node/bin:$PATH bun <fork>/skills/dori-mode/setups/discord-aoe/kakao-watch.ts` | `KAKAO_(MSG\|NEW_ROOM\|WATCH_OFF\|AUTH_EXPIRED\|[A-Z_]*FAIL)` |
 | Slack as a bot (only with `DORI_SLACK_APP_TOKEN`, or `--wait` until it is set) | `bun <fork>/skills/dori-mode/setups/discord-aoe/slack-watch.ts --wait` | `SLACK_(MSG\|WATCH_OFF\|WATCH_READY\|[A-Z_]*FAIL)` |
