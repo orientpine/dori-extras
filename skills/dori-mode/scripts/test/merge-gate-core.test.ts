@@ -27,7 +27,7 @@ test("a PR only the core gate reviewed is refused with the core's own merge comm
   receipt(state.dir, A, "BLOCK");
   await expect(merge()).rejects.toThrow(/in a checkout of that head$/);
   receipt(state.dir, A, "CLEAR");
-  await expect(merge()).rejects.toThrow(`merge there: DORI_HOME=${state.dir} bun /c/cli.ts merge 'acme/app#7'`);
+  await expect(merge()).rejects.toThrow(`its merge skips this gate's local tests and commit checks: DORI_TELEMETRY=0 DO_NOT_TRACK=1 DORI_HOME=${state.dir} bun /c/cli.ts merge 'acme/app#7'`);
 
   // this gate reviewed A, the core reviewed the commit pushed after it
   await reviewPr(d, PR, { dir: DIR });
@@ -45,7 +45,15 @@ test("the receipt is found in any home the core uses, whatever the PR id's case,
   expect(coreHomes(core, "/set", home)).toEqual(["/set", join(home, ".dori"), join(home, ".dori-up"), join(home, ".dori")]);
 });
 
-test("dori merge itself names the core's command", () => {
+test("a BLOCK the core holds for the same head anywhere keeps its CLEAR from being suggested", () => {
+  const [one, two] = [join(state.dir, "one"), join(state.dir, "two")];
+  receipt(one, A, "CLEAR");
+  receipt(two, A, "BLOCK", "Acme/App#7");
+  expect(coreReceiptNote("/c/cli.ts", [one, two], "acme/app#7", A)).toBe("");
+  expect(coreReceiptNote("/c/cli.ts", [one], "acme/app#7", A)).toContain("CLEAR receipt");
+});
+
+test("dori merge itself names the core's command, but not for a repo that merges only through this gate", () => {
   const home = join(state.dir, "home");
   const core = join(home, ".dori-up", "src", "src", "cli.ts");
   mkdirSync(join(core, ".."), { recursive: true });
@@ -56,8 +64,15 @@ test("dori merge itself names the core's command", () => {
   const view = JSON.stringify({ state: "OPEN", headRefOid: A, mergedAt: null, mergeCommit: null, title: "demo", statusCheckRollup: [], autoMergeRequest: null });
   writeFileSync(join(bin, "gh"), `#!/bin/sh\ncase "$1 $2" in "pr view") echo '${view}';; "api "*) echo '{"total_count":0,"workflow_runs":[]}';; *) echo "unexpected gh $*" >&2; exit 9;; esac\n`, { mode: 0o755 });
   const { DORI_HOME: _h, DORI_CORE_CLI: _c, DORI_CONFIG: _f, ...env } = process.env;
-  const p = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/cli.ts"), "merge", "acme/app#7", "--dry-run"],
+  const merge = () => Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/cli.ts"), "merge", "acme/app#7", "--dry-run"],
     { env: { ...env, HOME: home, PATH: `${bin}:${process.env["PATH"]}` }, cwd: state.dir });
-  expect(p.stderr.toString()).toContain(`merge there: DORI_HOME=${join(home, ".dori-up")} bun ${core} merge 'acme/app#7'`);
-  expect(p.exitCode).toBe(1);
+  const open = merge();
+  expect(open.stderr.toString()).toContain(`DORI_HOME=${join(home, ".dori-up")} bun ${core} merge 'acme/app#7'`);
+  expect(open.exitCode).toBe(1);
+
+  mkdirSync(join(home, ".dori"), { recursive: true });
+  writeFileSync(join(home, ".dori", "config.json"), JSON.stringify({ mergeGate: { repos: { "Acme/App": "2026-11-02T08:00:00Z" } } }));
+  const gated = merge();
+  expect(gated.stderr.toString()).toMatch(/has no review receipt: run dori review acme\/app#7 in a checkout of that head\s*$/);
+  expect(gated.exitCode).toBe(1);
 });
