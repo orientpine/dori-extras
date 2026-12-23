@@ -197,7 +197,7 @@ On 10-17 at 21:56 KST the owner asked for the Dori's state files to be kept in g
 
 ## 30. The owner's long work opens with a thread
 
-On 10-19 at 08:40 KST the owner asked why there was no thread for work he had asked for, and then for one to be opened: two lanes he had requested through other Doris had been launched without `--thread`, so their progress had nowhere to go but the lead's console. `dori launch` took a missing thread silently, and only the next day's directive audit would have listed it. A minute later he made it a standing rule: "앞으로 내가 요청한 긴 업무에 대해서는 스레드 열어" (directive long-work-thread).
+On 10-19 at 08:40 KST the owner asked why there was no thread for work he had asked for, and then for one to be opened: two lanes he had requested through other Doris had been launched without `--thread`, so their progress had nowhere to go but the lead's console. `dori launch` took a missing thread silently, and nothing listed it. A minute later he made it a standing rule: "앞으로 내가 요청한 긴 업무에 대해서는 스레드 열어".
 
 - **Pick the thread at launch.** (Until owner Q740, 2026-12-04, `dori launch` refused a lane with no `--thread` as `LAUNCH_NO_THREAD`; now such a lane opens without a thread, as upstream does.) Pick one: `--thread <ref>` for the open thread the work continues (#17); `--thread new` to have launch open one named for `--title` in this Dori's own channel (`THREAD_OPENED`, then the lane's first message); or `--no-thread "<reason>"` for a lane the owner did not ask for (an internal check, a scratch test). The reason goes into the registry and the watch log (`LAUNCH_THREADLESS`).
 - **In the channel of the Dori that runs it.** A request relayed by another Dori through the pair channel still gets its thread in the channel of the Dori that runs the lane, where the owner reads it. A channel id as `--thread` is refused (`LAUNCH_THREAD_IS_CHANNEL`): status marks only go on threads (#11).
@@ -206,7 +206,7 @@ On 10-19 at 08:40 KST the owner asked why there was no thread for work he had as
 
 ## 31. Related lanes stay in one thread: launch shows the open ones first
 
-On 10-19 the owner's long work all had threads (#30), but related lanes were spread over them: three install guides for one product (mac, then Linux, then Windows, an hour apart) each opened a thread of its own, and the first step of a migration opened a new thread instead of going to the work thread where its plan was written. Only the girder lanes, launched with `--thread <ref>` by hand, stayed together. #17 asked the lead to look for an open thread first, but nothing made that look happen. At 11:38 KST he asked: "지금 스레드를 내 요청 때마다 만드는 건 좋은데 관련 있는 레인들은 하나의 스레드에서 관리하는 것도 지금 적용이 돼 있을까?" (directive related-thread).
+On 10-19 the owner's long work all had threads (#30), but related lanes were spread over them: three install guides for one product (mac, then Linux, then Windows, an hour apart) each opened a thread of its own, and the first step of a migration opened a new thread instead of going to the work thread where its plan was written. Only the girder lanes, launched with `--thread <ref>` by hand, stayed together. #17 asked the lead to look for an open thread first, but nothing made that look happen. At 11:38 KST he asked: "지금 스레드를 내 요청 때마다 만드는 건 좋은데 관련 있는 레인들은 하나의 스레드에서 관리하는 것도 지금 적용이 돼 있을까?".
 
 - **`--thread new` looks first.** Before it opens a thread, `dori launch` reads the registry for open work threads (a lane open there, or closed less than `related.recentH` hours ago) related to the new brief, and prints each as a `LAUNCH_RELATED_THREAD` line with its evidence: an owner message the brief links that is in that thread (first), the same link in one of its lanes' briefs, the brief using its lane's `~/.dori/qa/<key>/`, the rare title and brief words they share. It exits 4 with nothing opened.
 - **Continue, or say why not.** Pass `--thread <ref>` of the first one (or another one listed) to keep the work there. When it is other work, `--thread new --why-new "<reason>"` opens the new thread and keeps the reason (`LAUNCH_NEW_THREAD_WHY`, registry `whyNew`). With no related thread nothing changes: `--thread new` opens at once.
@@ -225,7 +225,7 @@ Owner 2026-10-21 07:19 KST "지금 왜 두번씩 답변하는지 별도로 이 �
 
 On 2026-11-02 a review found what a long-running Dori builds up in five places: the fork's ledger, the host's ledger, these lessons, the lead's memory and the lane reports, with the same owner message in more than one. In one lead's memory, 28 of the 59 owner instructions that carried a message link quoted a message the ledger already cites. Two copies drift: one gets corrected and the other is the one read. The places are now fixed by kind:
 
-- the owner's standing instructions: `reference/owner-directives.md` in each Dori's own omo memory, word for word (owner Q745, 2026-12-05, replaced the directive ledger); the lead copies the items a lane needs into its brief;
+- the owner's standing instructions: omo's own agreements (`system/agreements.md`) and memory (owner Q1075, 2026-12-24: the separate list of his directives is no longer kept; an old one stays for reading); the lead puts what a lane needs into its brief;
 - lessons, facts, people, how a piece of work went: the Dori's own omo memory (notes/, people/, a repeated procedure as a skill); a lesson every Dori shares is summed up here as well, a lesson of one Dori or one host stays in its memory;
 - lane reports: the record in ~/.dori/qa; memory keeps their gist and path.
 
@@ -245,16 +245,6 @@ On 2026-11-03 the owner asked for every Dori's thread titles to be checked and m
 - **The mark follows the truth, not the last event.** A lane working in the thread keeps 🔄. Otherwise an open card, or our own reply (`dori thread reply` with no lane working there), makes it 🔔. Done is ✅ unless Autophagy recorded how the request ended (⛔, 💤, ❗), and then that mark stays, so a failure never shows ✅.
 - **Every name has exactly one mark.** Any leading mark of either side, the old ⏸️ and ⌛, and an orphaned closing word ("🔄 완료 · x") are stripped before the one mark is put on. The kind icon (✉️, 🔐, 📬) stays after it.
 - **A mark's meaning comes from the code path that sets it.** The proposal first called 💤 "folded with no answer". In fact an Autophagy mail card expires when a newer draft replaces it, it is withdrawn, its approval surface is retired or its Drive folder moved, never because the owner was silent. He asked what it meant before choosing.
-
-## 36. An every-lane directive is narrowed only where lanes' own records say nothing falls out
-
-On 2026-11-04 the owner chose to keep the ledger and narrow the 14 directives every lane got (Q480). His directives must not fall out of a lane that needs them, so each narrowing was replayed with the real picker on 432 lane briefs and checked against what those lanes did, from their session records.
-
-- **Recall is measured on behaviour, not on what the brief seemed to be about.** Narrowing the pair rules to wording about handing work over kept 21 of the 27 lanes that posted in the pair channel. Narrowing them to any Dori's name kept all 37 that did. Narrowing docs-same-pr missed lanes that edited code and docs with no matching word, so it stays for every lane.
-- **The template is in every brief.** Its words (구현, 코드, 외부 문서) would put a keyword scope back on every lane, so no narrowed scope may hit the eight steps by themselves (a test checks this).
-- **The lead's surfaces do not change with a lane's scope.** A keyword scope also enters the owner rows' hints. On a replay of 2,060 owner messages that doubled the hints and pushed out ones his words called in 26 rows. `briefOnly` keeps the owner rows and opened threads as they were.
-
-- **A small model reads a brief better than the words do, and no shorter.** The owner then chose to have a small model pick the non-fixed entries at launch (Q482). On 20 briefs, against what two other models said each lane needed, the scope rules caught 55 of 97 and haiku 68 to 77, each sending about as many unneeded ones. It chose differently between runs (agreement 0.51) and left out repo entries most, so those stay fixed, which brought it to 80 to 85. He saw the wide swing between runs as room to gain and chose three runs at once, all merged (Q483): 88 of 92 with the repo entries, about 12 seconds of waiting at launch. A lane reads more than before (a median of 28 entries against 19.5). He chose fewer missed directives over a shorter brief.
 
 ## 37. A child that stops to wait is not a child that failed
 

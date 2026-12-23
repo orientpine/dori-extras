@@ -32,7 +32,7 @@ test("freshness succeeds and warns on stderr and watch log once per lane/pid acr
     expect(await freshnessTick(f.deps, f.state.dir)).toEqual([]);
     const line = String(stderr.mock.calls[0]?.[0]);
     expect(line).toContain("HEAVY_BYPASS training: pid 4200");
-    expect(line).toContain("(directive spread-load; a warning for now, refusal to be reviewed on 2026-12-01)");
+    expect(line).toContain("(a warning for now, refusal to be reviewed on 2026-12-01)");
     expect(readFileSync(f.deps.config.watchLog, "utf8")).toContain(`freshness ${line}`);
     expect(await freshnessTick(f.deps, f.state.dir)).toEqual([]);
     expect(stderr).toHaveBeenCalledTimes(1);

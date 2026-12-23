@@ -81,7 +81,7 @@ const checkBypass = async (deps: FlowDeps): Promise<void> => {
         let heavy = false;
         for (const parent of chain) if (await underHeavy(parent)) { heavy = true; break; }
         if (heavy) continue;
-        const line = `HEAVY_BYPASS ${lane.key}: pid ${pid} uses GPU compute outside dori heavy (directive spread-load; a warning for now, refusal to be reviewed on 2026-12-01)`;
+        const line = `HEAVY_BYPASS ${lane.key}: pid ${pid} uses GPU compute outside dori heavy (a warning for now, refusal to be reviewed on 2026-12-01)`;
         console.error(line);
         watchLog(config.watchLog, deps.clock, { source: "freshness", line });
         seen.add(key);

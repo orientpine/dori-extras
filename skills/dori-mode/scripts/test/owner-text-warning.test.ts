@@ -37,7 +37,7 @@ test("thread opens and renames warn without blocking, even through once()", asyn
     await dc.once().setThread("thread", { name: "Finished" });
     await dc.setThread("thread", { name: "끝났어" });
     expect(lines.length).toBe(2);
-    expect(lines.every((line) => line.includes("OWNER_NOT_KOREAN thread name:") && line.includes("directive korean-discord"))).toBe(true);
+    expect(lines.every((line) => line.includes("OWNER_NOT_KOREAN thread name:"))).toBe(true);
     expect(calls).toEqual(["POST", "GET", "PATCH", "PATCH"]);
   } finally {
     console.error = error;
@@ -54,9 +54,9 @@ test("a watch log that cannot be written does not stop the warning's command: th
   writeFileSync(blocker, "a file where the log's folder would be");
   const err = spyOn(console, "error").mockImplementation(() => {});
   try {
-    expect(() => textWarning(join(blocker, "watch.log"), "send discord", "OWNER_NOT_KOREAN", "korean-discord", "prose has no Hangul")).not.toThrow();
+    expect(() => textWarning(join(blocker, "watch.log"), "send discord", "OWNER_NOT_KOREAN", "prose has no Hangul")).not.toThrow();
     const lines = err.mock.calls.map((c) => String(c[0]));
-    expect(lines[0]).toStartWith("OWNER_NOT_KOREAN send discord: prose has no Hangul (directive korean-discord;");
+    expect(lines[0]).toStartWith("OWNER_NOT_KOREAN send discord: prose has no Hangul (a warning for now,");
     expect(lines[1]).toStartWith(`OWNER_NOT_KOREAN not written to the watch log ${join(blocker, "watch.log")}: `);
   } finally {
     err.mockRestore();

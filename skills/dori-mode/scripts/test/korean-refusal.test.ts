@@ -115,9 +115,9 @@ for (const [text, locale, pair, refuse] of [["Finished", "ko-KR", false, true], 
         "send", "discord", "--to", pair ? "pair" : "owner", "--text", text, "--no-typing"]));
       expect(r.code).toBe(refuse ? 2 : 0);
       expect(r.out.includes("SENT 900")).toBe(!refuse);
-      expect(r.err.includes("OWNER_NOT_KOREAN send: prose has no Hangul (directive korean-discord; refused)")).toBe(refuse);
+      expect(r.err.includes("OWNER_NOT_KOREAN send: prose has no Hangul (refused)")).toBe(refuse);
       expect(r.err.includes("한국어로 고쳐 다시 보내")).toBe(refuse);
-      expect(existsSync(watch) ? readFileSync(watch, "utf8").includes("send OWNER_NOT_KOREAN send: prose has no Hangul (directive korean-discord; refused)") : false).toBe(refuse);
+      expect(existsSync(watch) ? readFileSync(watch, "utf8").includes("send OWNER_NOT_KOREAN send: prose has no Hangul (refused)") : false).toBe(refuse);
       const posted = existsSync(http) ? JSON.parse(readFileSync(http, "utf8")).calls.filter((c: { method: string }) => c.method === "POST") : [];
       expect(posted.map((c: { body: { content?: string } }) => c.body.content)).toEqual(refuse ? [] : [text]);
     } finally { state.done(); }

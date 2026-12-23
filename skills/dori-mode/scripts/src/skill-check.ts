@@ -82,7 +82,7 @@ export const warnClaimSkills = async (deps: Pick<FlowDeps, "config" | "clock">, 
     }));
   } catch { return; } // unavailable brief/session files: preserve claim-done's behavior
   for (const skill of missing) {
-    const line = `SKILL_NOT_READ ${lane.key}: ${skill} has no SKILL.md read or attached skill pointer in the lane's sessions (directive skill-check; a warning for now, refusal to be reviewed on 2026-12-01)`;
+    const line = `SKILL_NOT_READ ${lane.key}: ${skill} has no SKILL.md read or attached skill pointer in the lane's sessions (a warning for now, refusal to be reviewed on 2026-12-01)`;
     console.error(line);
     try { watchLog(deps.config.watchLog, deps.clock, { source: "claim-done", line }); }
     catch { /* A warning must not fail a recorded claim when the log is unavailable. */ }

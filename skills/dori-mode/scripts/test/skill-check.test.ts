@@ -44,7 +44,7 @@ test("missing named skill warns on stderr and watch log while the real claim suc
   expect(result.code).toBe(0);
   expect(result.out.trim()).toBe("LANE_DONE_CLAIMED qa-skills - isolated proof");
   expect(result.err).toContain("SKILL_NOT_READ qa-skills: bun");
-  expect(result.err).toContain("(directive skill-check; a warning for now, refusal to be reviewed on 2026-12-01)");
+  expect(result.err).toContain("(a warning for now, refusal to be reviewed on 2026-12-01)");
   expect(await log()).toContain(` claim-done ${result.err.trim()}`);
   expect((await new Registry(state.dir).read(lane.key))?.status).toBe("done-claimed");
 }, 40_000);
