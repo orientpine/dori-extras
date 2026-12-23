@@ -373,7 +373,7 @@ export const reviewPr = async (deps: FlowDeps, pr: PrRef, opts: ReviewOptions): 
 
 // dori merge <pr>: MERGE_REFUSED <reason> unless the head has a CLEAR review receipt, a passing local test receipt, only
 // green GitHub checks and pull_request runs (if any) and no auto-merge; then merges with --match-head-commit at that head.
-export const mergePr = async (deps: FlowDeps, pr: PrRef, opts: { readonly dryRun?: boolean; readonly deleteBranch?: boolean } = {}): Promise<string> => {
+export const mergePr = async (deps: FlowDeps, pr: PrRef, opts: { readonly dryRun?: boolean; readonly deleteBranch?: boolean; readonly coreNote?: (pr: string, sha: string) => string } = {}): Promise<string> => {
   const v = await viewPr(deps, pr);
   if (v.state !== "OPEN") throw new GateRefusal(`MERGE_REFUSED ${pr.id} is ${v.state}, not open`);
   const sha = v.headRefOid;
@@ -382,8 +382,8 @@ export const mergePr = async (deps: FlowDeps, pr: PrRef, opts: { readonly dryRun
   if (!review) {
     const last = (await receiptsOf(deps.config.stateDir, pr, "review"))[0];
     throw new GateRefusal(last
-      ? `MERGE_REFUSED ${pr.id} head ${short(sha)} has no review receipt; the last review was at ${short(last.sha)} (${last.at}), so commits came after it: run dori review ${pr.id} at the new head`
-      : `MERGE_REFUSED ${pr.id} head ${short(sha)} has no review receipt: run dori review ${pr.id} in a checkout of that head`);
+      ? `MERGE_REFUSED ${pr.id} head ${short(sha)} has no review receipt; the last review was at ${short(last.sha)} (${last.at}), so commits came after it: run dori review ${pr.id} at the new head${opts.coreNote?.(pr.id, sha) ?? ""}`
+      : `MERGE_REFUSED ${pr.id} head ${short(sha)} has no review receipt: run dori review ${pr.id} in a checkout of that head${opts.coreNote?.(pr.id, sha) ?? ""}`);
   }
   if (review.verdict !== "CLEAR") throw new GateRefusal(`MERGE_REFUSED ${pr.id} review at ${short(sha)} is ${review.verdict} (${review.file ?? "-"}): fix the findings, push, and review again`);
   const tests = await readReceipt(deps.config.stateDir, pr, sha, "tests");

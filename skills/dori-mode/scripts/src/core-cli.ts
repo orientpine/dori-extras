@@ -1,6 +1,7 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { shellQuote } from "./herdr.ts";
 
 // The commands only the upstream core (sisyphuslabs/dori-superagent src/cli.ts) has: dori hands them to it unchanged,
 // so one dori runs both. Every other command stays here.
@@ -32,4 +33,40 @@ export const toCore = async (cli: string, args: readonly string[], bun = process
   } finally {
     for (const [signal, handler] of handlers) process.off(signal, handler);
   }
+};
+
+/**
+ * Where a core run by hand or by a Dori keeps its receipts: DORI_HOME, the directory its checkout is in (~/.dori-up for
+ * ~/.dori-up/src), the home this repository gives the core (~/.dori-up), and the core's own default (~/.dori).
+ */
+export const coreHomes = (core: string, doriHome: string | undefined, home = homedir()): readonly string[] =>
+  [...(doriHome ? [doriHome] : []), dirname(dirname(dirname(core))), join(home, ".dori-up"), join(home, ".dori")];
+
+/**
+ * What a refusal for want of a receipt adds when the core holds a CLEAR one at this head: the core's own merge command.
+ * `review` and `merge` exist in both layers, each with its own receipts and rules, so a PR reviewed with the core CLI
+ * has no receipt here. The core names a receipt with the PR id as it was typed, so the case may differ from this one's.
+ */
+export const coreReceiptNote = (core: string, homes: readonly string[], pr: string, sha: string): string => {
+  const name = `${pr.replaceAll("/", "__").replace("#", "_")}@${sha}.json`.toLowerCase();
+  const found = [...new Set(homes)].flatMap((home) => receiptsIn(join(home, "receipts"), name).map((r) => ({ ...r, home })));
+  const clear = found.find((r) => r.verdict === "CLEAR");
+  if (!clear || found.some((r) => r.verdict === "BLOCK")) return "";
+  return `; the core gate has a CLEAR receipt at this head, and its merge skips this gate's local tests and commit checks: DORI_TELEMETRY=0 DO_NOT_TRACK=1 DORI_HOME=${shellQuote(clear.home)} bun ${shellQuote(core)} merge ${shellQuote(clear.pr)}`;
+};
+const receiptsIn = (dir: string, name: string): { readonly verdict: unknown; readonly pr: string }[] => {
+  let files: string[];
+  try {
+    files = readdirSync(dir).filter((n) => n.toLowerCase() === name);
+  } catch {
+    return []; // this home has no receipts
+  }
+  return files.flatMap((file) => {
+    try {
+      const { verdict, pr } = JSON.parse(readFileSync(join(dir, file), "utf8")) as { readonly verdict?: unknown; readonly pr?: unknown };
+      return typeof pr === "string" ? [{ verdict, pr }] : [];
+    } catch {
+      return []; // a receipt being written or taken back
+    }
+  });
 };
