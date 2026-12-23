@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { reviveTarget } from "./lane-revive.ts";
@@ -64,9 +65,10 @@ const bootCommand: Command = async (context) => {
 
 const watchCommand: Command = async (context) => {
   const { deps } = context;
+  const coreHome = process.env["DORI_HOME"] || join(homedir(), ".dori-up");
   console.log("LANE_WATCH_READY");
   for (;;) {
-    for (const line of await watchTick({ ...deps, leadPaneNow: () => leadNow(configPath()) }).catch((e: unknown) => [`LANE_WATCH_WARN ${String(e).slice(0, 200)}`])) console.log(line);
+    for (const line of await watchTick({ ...deps, coreHome, leadPaneNow: () => leadNow(configPath()) }).catch((e: unknown) => [`LANE_WATCH_WARN ${String(e).slice(0, 200)}`])) console.log(line);
     await Bun.sleep(30_000);
   }
 };

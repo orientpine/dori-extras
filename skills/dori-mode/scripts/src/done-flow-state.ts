@@ -57,6 +57,8 @@ export type FlowDeps = {
   // the lead pane the config names now (cli: DORI_LEAD_PANE, else config.json leadPane, read again on each watch pass);
   // "" when unreadable keeps config.leadPane
   readonly leadPaneNow?: () => string;
+  // the core's DORI_HOME, whose lanes the goal cap check covers too (cli wires it for dori watch); unset: this registry only
+  readonly coreHome?: string;
 };
 
 export class LaneStateError extends Error {}
