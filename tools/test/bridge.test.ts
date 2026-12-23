@@ -402,6 +402,86 @@ test("names that only share a normalized or truncated slug get different fix-lan
   for (const key of keys) expect(key).toMatch(/^[a-z][a-z0-9-]{1,40}$/);
 });
 
+const ledgerRow = (kind: "fault-open" | "fault-close", origin: "cron" | "doctor", name: string, ts: string,
+  summary = "정기 작업 실패: 오류로 끝났어요", first = ts) => JSON.stringify({
+  kind, id: `${origin}:${name}@${first}:${kind}`, ts, source: origin, name, summary, first, last: ts, count: 2, action: "x", text: "t",
+}) + "\n";
+
+/** Feeds ledger rows one pass at a time; `sent` is what each fix lane was told. */
+async function ledger(f: ReturnType<typeof fixture>) {
+  const config = faultConfig(f);
+  await f.checkOnce(config);
+  const sent: { lane: string; text: string }[] = [];
+  const feed = async (line: string) => {
+    f.files.set(inbox, `${f.files.get(inbox) ?? ""}${line}`);
+    expect(await f.checkOnce(config, undefined, lane => async text => { sent.push({ lane, text }); return "TYPED"; })).toBe(true);
+  };
+  return { feed, sent };
+}
+const RELAY = "정기 작업 실패: 호출 실패: omo relay failed";
+
+test("the doctor check that repeats an open job fault goes to that job's lane, and so does its close", async () => {
+  const f = fixture();
+  const { feed, sent } = await ledger(f);
+  // the node ledger of 2026-12-23
+  await feed(ledgerRow("fault-open", "cron", "mail-daily-digest", "2026-12-23T10:00:21+00:00", RELAY, "2026-12-23T04:00:41+00:00"));
+  await feed(ledgerRow("fault-open", "doctor", "scheduled-jobs", "2026-12-23T10:17:05+00:00", "agent 확인 · 정기 작업(워처)"));
+  expect(f.starts.map(s => s.key)).toEqual(["fix-mail-daily-digest-12231300"]);
+  expect(sent.map(s => s.lane)).toEqual(["fix-mail-daily-digest-12231300"]);
+  expect(sent[0].text).toContain("id=doctor:scheduled-jobs@2026-12-23T10:17:05+00:00:fault-open");
+  expect(f.log).toContain(`BRIDGE_LANE_JOINED retired ${inbox} fix-mail-daily-digest-12231300`);
+
+  // the job's own close first: the doctor's close still finds the lane that took it
+  await feed(ledgerRow("fault-close", "cron", "mail-daily-digest", "2026-12-23T11:00:00+00:00", RELAY, "2026-12-23T04:00:41+00:00"));
+  await feed(ledgerRow("fault-close", "doctor", "scheduled-jobs", "2026-12-23T11:17:00+00:00", "", "2026-12-23T10:17:05+00:00"));
+  expect(sent.slice(1).map(s => s.lane)).toEqual(["fix-mail-daily-digest-12231300", "fix-mail-daily-digest-12231300"]);
+  expect(readState(f.state).faults.size).toBe(0);
+});
+
+test("a job fault that comes after the doctor check joins the check's lane", async () => {
+  const f = fixture();
+  const { feed, sent } = await ledger(f);
+  await feed(ledgerRow("fault-open", "doctor", "scheduled-jobs", "2026-12-23T04:17:00+00:00"));
+  await feed(ledgerRow("fault-open", "cron", "mail-sync-watch", "2026-12-23T04:30:00+00:00"));
+  expect(f.starts.map(s => s.key)).toEqual(["fix-scheduled-jobs-12231317"]);
+  expect(sent.map(s => s.lane)).toEqual(["fix-scheduled-jobs-12231317"]);
+});
+
+test("two jobs with the same named cause share a lane even when the lane cap is full", async () => {
+  const f = fixture();
+  f.otherLanes.push("fix-other-12230900");
+  const { feed, sent } = await ledger(f);
+  await feed(ledgerRow("fault-open", "cron", "mail-daily-digest", "2026-12-23T04:00:00+00:00", RELAY));
+  await feed(ledgerRow("fault-open", "cron", "project-board-analyze", "2026-12-23T04:30:00+00:00", RELAY));
+  expect(f.starts).toHaveLength(1);
+  expect(sent.map(s => s.lane)).toEqual(["fix-mail-daily-digest-12231300"]);
+});
+
+test.each([
+  ["another doctor check", ledgerRow("fault-open", "doctor", "discord-bot", "2026-12-23T04:17:00+00:00")],
+  ["a job that only shares the no-cause text", ledgerRow("fault-open", "cron", "plaud-sync", "2026-12-23T04:17:00+00:00")],
+  ["the doctor check more than two hours later", ledgerRow("fault-open", "doctor", "scheduled-jobs", "2026-12-23T06:00:01+00:00")],
+])("%s still opens its own lane", async (_, line) => {
+  const f = fixture();
+  const { feed, sent } = await ledger(f);
+  await feed(ledgerRow("fault-open", "cron", "mail-sync-watch", "2026-12-23T04:00:00+00:00"));
+  await feed(line);
+  expect(f.starts).toHaveLength(2);
+  expect(sent).toEqual([]);
+});
+
+test("a fault that closed, or whose lane closed, takes no new fault", async () => {
+  const f = fixture();
+  const { feed } = await ledger(f);
+  await feed(ledgerRow("fault-open", "cron", "mail-sync-watch", "2026-12-23T04:00:00+00:00"));
+  await feed(ledgerRow("fault-close", "cron", "mail-sync-watch", "2026-12-23T04:10:00+00:00", "", "2026-12-23T04:00:00+00:00"));
+  await feed(ledgerRow("fault-open", "doctor", "scheduled-jobs", "2026-12-23T04:17:00+00:00"));
+  expect(f.starts).toHaveLength(2);
+  f.starts.length = 0; // both lanes closed, the doctor fault is still open on the node
+  await feed(ledgerRow("fault-open", "cron", "plaud-sync", "2026-12-23T04:30:00+00:00"));
+  expect(f.starts.map(s => s.key)).toEqual(["fix-plaud-sync-12231330"]);
+});
+
 test("an empty prefix reads source files directly: a line appended to the file is forwarded with no prefix command", async () => {
   const dir = mkdtempSync(join(tmpdir(), "dt-bridge-direct-"));
   onTestFinished(() => rmSync(dir, { force: true, recursive: true }));

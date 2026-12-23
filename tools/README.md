@@ -352,7 +352,14 @@ counts as started. A name that is not already its own short lowercase slug
 keeps 19 slug characters plus a 4-hex hash of the name, so two problems never
 share a prefix. One problem gets one lane: while a `fix-<name>-<8 digits>` lane
 of exactly that problem is open, a new `fault-open` reuses it and its brief is
-sent to that lane (`BRIDGE_LANE_REUSED`). At most `maxLanes` (default 2) `fix-`
+sent to that lane (`BRIDGE_LANE_REUSED`). A new fault that most likely has the
+cause an open lane already works on goes to that lane too, with a line asking it
+to check the cause first (`BRIDGE_LANE_JOINED`): both `fault-open` rows were
+written within 2 hours, the earlier fault has not closed, its lane is open, and
+either one is the doctor's `scheduled-jobs` check and the other a scheduled job
+(the check reports failing jobs), or both are jobs with the same `summary` that
+names a cause ("오류로 끝났어요" names none). Everything else opens its own lane.
+The lane that took a fault also gets its `fault-close`. Joining needs no slot. At most `maxLanes` (default 2) `fix-`
 lanes are open at once; a start over the cap waits (`BRIDGE_LANE_DEFERRED`, not
 a failure) and is retried each pass until a slot frees, holding that file's
 cursor meanwhile (later rows still go out, delivered ones are not resent). A
