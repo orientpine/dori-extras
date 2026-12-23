@@ -26,6 +26,8 @@ const at = (ms: number, patch: Partial<FlowDeps> = {}): FlowDeps => {
 const goal = (status: string, blockedReason?: string, updatedAt = 1) => writeFileSync(join(state.dir, "sessions", "--repo--", "extensions", "goal", `${SESSION}.json`), JSON.stringify({ version: 1, goal: { id: "g1", status, updatedAt, ...(blockedReason ? { blockedReason } : {}) } }));
 const capLines = async (deps: FlowDeps) => (await watchTick(deps)).filter((l) => l.includes("GOAL_CAP") || l.includes("goal cap"));
 const resumed = (n: number, reason = CAP) => `LANE_GOAL_CAP_RESUME fix-a ${PANE} ${n}/${GOAL_CAP_RESUMES_PER_DAY} today (${reason}); SUBMITTED`;
+const WAITING = [`LANE_GOAL_CAP_WAITING fix-a ${PANE} waits, so nothing was typed: ${CAP}`, `LANE_GOAL_CAP_TOLD fix-a ${LEAD}`];
+const WAITING_TOLD = `[GOAL_CAP fix-a] ${PANE} waits and its goal stopped (${CAP}); nothing was typed into it`;
 const core = (record: object) => {
   mkdirSync(join(state.dir, "core", "lanes"), { recursive: true });
   writeFileSync(join(state.dir, "core", "lanes", "fix-a.json"), JSON.stringify({ key: "fix-a", cwd: "/repo", status: "working", sessionRef: { runtime: "aoe", id: PANE }, ...record }));
@@ -35,9 +37,9 @@ const core = (record: object) => {
 beforeEach(async () => {
   state = withState();
   world = newWorld();
-  world.aoe = [{ id: "abcdef1200112233", title: "fix-a", path: "/repo", tool: "omo", profile: "main" }];
-  world.aoePs = [{ session: "abcdef1200112233", state: "idle" }];
-  world.tmux = [PANE];
+  world.aoe = [{ id: "abcdef1200112233", title: "fix-a", path: "/repo", tool: "omo", profile: "main" }, { id: "0a1b2c3d4e5f6a7b", title: "Dori", path: "/home/test/dori", tool: "omo", profile: "main" }];
+  world.aoePs = [{ session: "abcdef1200112233", state: "idle" }, { session: "0a1b2c3d4e5f6a7b", state: "idle" }];
+  world.tmux = [PANE, LEAD];
   world.screen = "❯ \n";
   world.ps = `10 1 /bin/bash /tmp/aoe-pane-env\n11 10 /x/senpi/dist/bundle/cli.js --session-id ${SESSION}\n`;
   mkdirSync(join(state.dir, "sessions", "--repo--", "extensions", "goal"), { recursive: true });
@@ -80,14 +82,14 @@ test("an open question, a running turn, an open owner card and a lane that repor
   world.screen = `${"─".repeat(20)}${RUNNING}\n❯ \n${"─".repeat(20)}\n`;
   expect(await capLines(at(T0 + TICK))).toEqual([]);
   world.screen = "❯ \n";
-  const waiting = `LANE_GOAL_CAP_WAITING fix-a ${PANE} waits, so nothing was typed: ${CAP}`;
   const openCards = (ref: string) => (ref === lane.thread ? ["Q1"] : []);
-  expect(await capLines(at(T0 + 2 * TICK, { openCards }))).toEqual([waiting]);
+  expect(await capLines(at(T0 + 2 * TICK, { openCards }))).toEqual(WAITING);
+  expect(sent(world)).toEqual([WAITING_TOLD]);
   await at(T0).registry.write({ ...lane, reportProtocol: "jsonl-v1" });
   new Reports(state.dir).report("fix-a", "question", "which one?", T0);
   // the same stop is named once, whatever it waits on
   expect(await capLines(at(T0 + 3 * TICK))).toEqual([]);
-  expect(sent(world)).toEqual([]);
+  expect(sent(world)).toEqual([WAITING_TOLD]);
   await at(T0).registry.write(lane);
   expect(await capLines(at(T0 + 4 * TICK))).toEqual([resumed(1)]);
 });
@@ -98,9 +100,10 @@ test("past the day's limit the lane is left to the lead, named once per stop, an
     expect(await capLines(at(T0 + i * TICK))).toEqual([resumed(i)]);
   }
   goal("blocked", CAP, 100);
-  expect(await capLines(at(T0 + 100 * TICK))).toEqual([`LANE_GOAL_CAP_LIMIT fix-a ${PANE} resumed ${GOAL_CAP_RESUMES_PER_DAY} times today, left stopped for the lead: ${CAP}`]);
+  expect(await capLines(at(T0 + 100 * TICK))).toEqual([`LANE_GOAL_CAP_LIMIT fix-a ${PANE} resumed ${GOAL_CAP_RESUMES_PER_DAY} times today, left stopped for the lead: ${CAP}`, `LANE_GOAL_CAP_TOLD fix-a ${LEAD}`]);
   expect(await capLines(at(T0 + 101 * TICK))).toEqual([]);
-  expect(sent(world)).toHaveLength(GOAL_CAP_RESUMES_PER_DAY);
+  expect(sent(world)).toHaveLength(GOAL_CAP_RESUMES_PER_DAY + 1);
+  expect(sent(world).at(-1)).toBe(`[GOAL_CAP fix-a] ${PANE} was resumed ${GOAL_CAP_RESUMES_PER_DAY} times today and its goal stopped again (${CAP}); it is left to you`);
   expect(await capLines(at(Date.parse("2026-01-01T15:00:00.000Z")))).toEqual([resumed(1)]);
 });
 
@@ -119,11 +122,13 @@ test("a lane of the core's registry is resumed too; one that waits is only named
   await at(T0).registry.write({ ...lane, closedAt: new Date(T0).toISOString() });
   goal("blocked", CAP);
   for (const status of ["ready", "done"]) expect(await capLines(at(T0, { coreHome: core({ status }) }))).toEqual([]);
-  expect(await capLines(at(T0, { coreHome: core({ status: "waiting" }) }))).toEqual([`LANE_GOAL_CAP_WAITING fix-a ${PANE} waits, so nothing was typed: ${CAP}`]);
-  expect(await capLines(at(T0 + TICK, { coreHome: core({ status: "waiting" }) }))).toEqual([]);
+  expect(await capLines(at(T0, { coreHome: core({ status: "waiting" }) }))).toEqual(WAITING);
+  // the same stop is not told again, the next day neither
+  for (const later of [TICK, 24 * 60 * 60_000]) expect(await capLines(at(T0 + later, { coreHome: core({ status: "waiting" }) }))).toEqual([]);
+  expect(sent(world)).toEqual([WAITING_TOLD]);
   const coreHome = core({});
   expect(await capLines(at(T0, { coreHome, leadPaneNow: () => PANE }))).toEqual([]);
-  expect(sent(world)).toEqual([]);
+  expect(sent(world)).toHaveLength(1);
   expect(await capLines(at(T0, { coreHome }))).toEqual([resumed(1)]);
 });
 

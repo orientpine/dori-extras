@@ -6,7 +6,7 @@ import { sessionFile } from "./background.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { namedWait } from "./lane-stuck.ts";
 import { goalFileOf, type GoalRead, readGoalFile } from "./goal.ts";
-import { sendVerified } from "./panes.ts";
+import { sendVerified, submitToPane } from "./panes.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import { procTable } from "./session-id.ts";
 
@@ -61,7 +61,9 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
   const [sessions, table] = await Promise.all([liveSessions(deps.run), procTable(deps.run)]);
   const path = join(deps.config.stateDir, "goal-cap-resume.json");
   const day = new Date(deps.clock.now() + KST_MS).toISOString().slice(0, 10);
-  let marks = Object.fromEntries(Object.entries(readMarks(path)).filter(([, m]) => m.day === day));
+  const keys = new Set([...lanes.values()].map((t) => t.key));
+  // an earlier day's mark only keeps a waiting lane's stop from being named again
+  let marks = Object.fromEntries(Object.entries(readMarks(path)).filter(([key, m]) => m.day === day || keys.has(key)));
   const save = (next: Record<string, Mark>): void => {
     writeFileSync(path, `${JSON.stringify(next)}\n`);
     marks = next;
@@ -75,23 +77,32 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
     return goal ? readGoalFile(goal) : "unknown";
   };
   const out: string[] = [];
+  // a stop left standing is told to the lead once, as LANE_STUCK is; the caller marks the stop first
+  const tellLead = async (t: Target, what: string): Promise<void> => {
+    const lead = deps.config.leadPane;
+    const sent = lead ? await submitToPane(deps.run, deps.clock, deps.config, lead, `[GOAL_CAP ${t.key}] ${t.pane} ${what}`) : { status: "NOT_SUBMITTED", reason: "no leadPane" };
+    out.push(sent.status === "SUBMITTED" ? `LANE_GOAL_CAP_TOLD ${t.key} ${lead}` : `LANE_GOAL_CAP_NOT_TOLD ${t.key}: ${sent.reason}`);
+  };
   for (const t of lanes.values()) {
     try {
       const goal = await readGoal(t);
       const blocked = typeof goal === "object" ? goal.blocked : undefined;
       if (!blocked || !CAP_REASONS.some((r) => blocked.reason.startsWith(r))) continue;
       const mark = marks[t.key];
-      if (mark?.stop === blocked.stop) continue;
-      const count = mark?.count ?? 0;
+      const today = mark?.day === day ? mark : undefined;
+      if (today?.stop === blocked.stop) continue;
+      const count = today?.count ?? 0;
       if (t.waits?.()) {
         if (mark?.waiting === blocked.stop) continue;
-        save({ ...marks, [t.key]: { day, count, stop: mark?.stop ?? "", waiting: blocked.stop } });
+        save({ ...marks, [t.key]: { day, count, stop: today?.stop ?? "", waiting: blocked.stop } });
         out.push(`LANE_GOAL_CAP_WAITING ${t.key} ${t.pane} waits, so nothing was typed: ${blocked.reason}`);
+        await tellLead(t, `waits and its goal stopped (${blocked.reason}); nothing was typed into it`);
         continue;
       }
       if (count >= GOAL_CAP_RESUMES_PER_DAY) {
         save({ ...marks, [t.key]: { day, count, stop: blocked.stop } });
         out.push(`LANE_GOAL_CAP_LIMIT ${t.key} ${t.pane} resumed ${count} times today, left stopped for the lead: ${blocked.reason}`);
+        await tellLead(t, `was resumed ${count} times today and its goal stopped again (${blocked.reason}); it is left to you`);
         continue;
       }
       // a running turn (a monitor's wake) is let finish, and an open question is not answered by this line
