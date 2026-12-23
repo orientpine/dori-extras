@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 
 import { CheckpointError, takeLock } from "../checkpoints.ts";
 import type { DiscordWords } from "../config.ts";
+import { answeredOnDiscord, modalValue } from "./card-components.ts";
+export { modalValue } from "./card-components.ts";
 import type { Discord } from "./discord.ts";
 import type { ThreadStatus } from "./discord-thread.ts";
 import { fitEscaped } from "./discord-markdown.ts";
@@ -14,6 +16,7 @@ export const SUPPRESS_NOTIFICATIONS = 1 << 12;
 export const EPHEMERAL = 1 << 6;
 const OPEN_ACCENT = 0xf2a65a;
 const DONE_ACCENT = 0x57a773;
+const CLOSED_ACCENT = 0x80848e;
 export const MAX_OPTIONS = 9;
 
 // interaction types and callback types, from the Discord interactions API
@@ -25,8 +28,9 @@ const UPDATE_MESSAGE = 7;
 const OPEN_MODAL = 9;
 const THREAD_TYPES = [10, 11, 12]; // announcement, public and private thread channel types
 
-// button: a pick tap; text: the write-my-own box; reply: the owner answered in a message and the lead resolved the card
-export type AnswerKind = "button" | "text" | "reply";
+// button: a pick tap; text: the write-my-own box; reply: the owner answered in a message and the lead resolved the card;
+// closed: resolved with no answer
+export type AnswerKind = "button" | "text" | "reply" | "closed";
 
 // channelWhy: why a card with no work thread is in the channel (dori ask --channel); replyTo: the owner's message it answers
 export type QuestionMeta = { readonly thread?: string | null; readonly session?: string | null; readonly tmux?: string | null; readonly channelWhy?: string; readonly replyTo?: string; readonly releaseAsk?: boolean; readonly meanings?: readonly string[] };
@@ -336,8 +340,9 @@ const shownOption = (q: Question, ownerId: string, w: DiscordWords): string | un
   return content.startsWith(prefix) ? content.slice(prefix.length) : undefined;
 };
 const doneText = (q: Question, w: DiscordWords, cut: boolean, shown?: string) => (md: (part: string) => string): string => {
-  const head = `${w.statusStyle === "emoji" ? "✅" : `[${w.answered}]`} **${q.id}** ${marked(q)}`;
-  const tail = `\n→ **${shown ?? md(q.answer ?? "")}**\n-# ${q.answerKind === "text" ? w.byText : q.answerKind === "reply" ? w.byReply : w.byButton} · ${stamp(q.answeredAt, w)}`;
+  const closed = q.answerKind === "closed";
+  const head = closed ? `${w.statusStyle === "emoji" ? "🔒 " : ""}**${q.id}** ${marked(q)}` : `${w.statusStyle === "emoji" ? "✅" : `[${w.answered}]`} **${q.id}** ${marked(q)}`;
+  const tail = closed ? `\n**${w.closed}** · ${stamp(q.answeredAt, w)}` : `\n→ **${shown ?? md(q.answer ?? "")}**\n-# ${q.answerKind === "text" ? w.byText : q.answerKind === "reply" ? w.byReply : w.byButton} · ${stamp(q.answeredAt, w)}`;
   const question = `${md(q.text)}${where(q)}`;
   const room = DONE_TEXT_MAX - head.length - tail.length;
   return head + (!cut || question.length <= room ? question : `${question.slice(0, Math.max(0, room - 1))}…`) + tail;
@@ -345,7 +350,7 @@ const doneText = (q: Question, w: DiscordWords, cut: boolean, shown?: string) =>
 export const doneCard = (q: Question, w: DiscordWords, ownerId = ""): object[] => {
   const shown = ownerId ? shownOption(q, ownerId, w) : undefined;
   const whole = fitEscaped(doneText(q, w, false, shown), DONE_TEXT_MAX);
-  return [{ type: 17, accent_color: DONE_ACCENT, components: [{ type: 10, content: whole.length <= DONE_TEXT_MAX ? whole : escapedFit(doneText(q, w, true, shown), DONE_TEXT_MAX) }] }];
+  return [{ type: 17, accent_color: q.answerKind === "closed" ? CLOSED_ACCENT : DONE_ACCENT, components: [{ type: 10, content: whole.length <= DONE_TEXT_MAX ? whole : escapedFit(doneText(q, w, true, shown), DONE_TEXT_MAX) }] }];
 };
 
 export type Interaction = {
@@ -366,16 +371,6 @@ export type CardOutcome =
   | { readonly kind: "modal"; readonly qid: string }
   | { readonly kind: "stale"; readonly qid: string }
   | { readonly kind: "answered"; readonly question: Question };
-
-// a modal submit nests the text input in action rows (type 1) or labels (type 18)
-export const modalValue = (components: readonly unknown[] = []): string => {
-  for (const c of components as { value?: unknown; components?: unknown[]; component?: unknown }[]) {
-    if (typeof c.value === "string") return c.value;
-    const inner = modalValue([...(c.components ?? []), ...(c.component ? [c.component] : [])]);
-    if (inner) return inner;
-  }
-  return "";
-};
 
 // folded: an open card was edited into its record now; kept: already folded (or never posted), only forgotten;
 // already: resolved before, nothing to do
@@ -488,9 +483,10 @@ export class QuestionCards {
   }
 
   // A card still open when it is resolved (the owner answered in a message) folds into the same record a tap leaves,
-  // with the given answer or words.repliedInText: the edit goes first, so a failed edit keeps the question for another
-  // try, then the answer is logged and the question forgotten. Its thread is re-checked: working once none of its
+  // with the given answer, or reads words.closed when there is none: the edit goes first, so a failed edit keeps the
+  // question for another try, then the answer is logged and the question forgotten. Its thread is re-checked: working once none of its
   // questions is open. A card already folded by a tap is not edited again; a question resolved before changes nothing.
+  // dori-tools intake answers cards without writing this store, so the posted card says whether the owner picked.
   async resolve(id: string, answer?: string): Promise<Resolved | null> {
     const release = await this.claimed(id);
     try {
@@ -503,14 +499,17 @@ export class QuestionCards {
   private async resolveClaimed(id: string, answer?: string): Promise<Resolved | null> {
     const q = this.store.get(id);
     if (!q) return this.store.logged(id) ? "already" : null;
-    if (q.status !== "open") {
+    if (q.status !== "open" || (q.message && (await answeredOnDiscord(this.dc, q.channel, q.message)))) {
       this.store.resolve(id);
+      if (q.status === "open" && q.thread) await this.mark(q.thread, "working");
       return "kept";
     }
-    const value = guardText(answer ?? "").trim() || this.settings.words.repliedInText;
+    const given = guardText(answer ?? "").trim();
+    const value = given || this.settings.words.closed;
+    const kind: AnswerKind = given ? "reply" : "closed";
     const at = this.at();
-    if (q.message) await this.edit(q.channel, q.message, { components: this.card({ ...q, status: "answered", answer: value, answerKind: "reply", answeredAt: at }) });
-    this.store.answer(id, value, "reply", at);
+    if (q.message) await this.edit(q.channel, q.message, { components: this.card({ ...q, status: "answered", answer: value, answerKind: kind, answeredAt: at }) });
+    this.store.answer(id, value, kind, at);
     this.store.resolve(id);
     if (q.thread) await this.mark(q.thread, "working");
     return q.message ? "folded" : "kept";

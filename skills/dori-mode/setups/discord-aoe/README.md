@@ -712,7 +712,7 @@ dori ask --text "Lane fix-login asks: keep the old session cookie for 30 days?" 
 - If a typed answer is not really an answer, `dori reopen Q4` puts the buttons back and marks its thread 🔔 again. When the follow-up is done, `dori resolve Q4` forgets the question; the folded card stays in the chat as the record. If the owner answered in a message instead of a tap, `dori resolve Q4 --answer "Yes, 30 days"` folds the card into the same record first.
 - `dori questions --open` lists what is still waiting.
 
-Card and thread wording is in the `discord` section of `config.json` (`statusStyle`, `autoUnEye`, `working`, `waiting`, `done`, `other`, `pick`, `recommended`, `answered`, `ownerOnly`, `cardPosting` (a tap on a card Discord shows before its post answered, past the 2 s a tap waits for it), `byButton`, `byText`, `byReply`, `repliedInText`, `locale`, `timeZone`), so a Dori that talks to its owner in another language can use that language's words and the owner's time zone.
+Card and thread wording is in the `discord` section of `config.json` (`statusStyle`, `autoUnEye`, `working`, `waiting`, `done`, `other`, `pick`, `recommended`, `answered`, `ownerOnly`, `cardPosting` (a tap on a card Discord shows before its post answered, past the 2 s a tap waits for it), `byButton`, `byText`, `byReply`, `closed`, `locale`, `timeZone`), so a Dori that talks to its owner in another language can use that language's words and the owner's time zone.
 
 ## Operating rules for this setup
 

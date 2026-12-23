@@ -590,25 +590,25 @@ test("resolving a card the owner answered in text folds it into the record a tap
   const { cards, store, calls, json } = setup();
   await cards.ask("Ship?", ["Yes", "No"]);
   expect(await cards.resolve("Q1", "  ship it monday  ")).toBe("folded");
-  expect(calls()).toEqual([`POST /channels/${CHANNEL}/messages`, `PATCH /channels/${CHANNEL}/messages/900`]);
-  expect(parts(json(1).components)).toHaveLength(1);
-  expect(content(json(1).components)).toBe("[answered] **Q1** Ship?\n→ **ship it monday**\n-# reply · 1/2, 03:04");
+  expect(calls()).toEqual([`POST /channels/${CHANNEL}/messages`, `GET /channels/${CHANNEL}/messages/900`, `PATCH /channels/${CHANNEL}/messages/900`]);
+  expect(parts(json(2).components)).toHaveLength(1);
+  expect(content(json(2).components)).toBe("[answered] **Q1** Ship?\n→ **ship it monday**\n-# reply · 1/2, 03:04");
   const logged = readFileSync(store.answersFile, "utf8").trim().split("\n");
   expect(logged).toHaveLength(1);
   expect(JSON.parse(logged[0] ?? "")).toMatchObject({ id: "Q1", status: "answered", answer: "ship it monday", answerKind: "reply" });
   expect(store.all()).toEqual([]);
   expect(await cards.resolve("Q1", "ship it monday")).toBe("already");
-  expect(calls()).toHaveLength(2);
+  expect(calls()).toHaveLength(3);
   expect(readFileSync(store.answersFile, "utf8").trim().split("\n")).toHaveLength(1);
 });
 
-test("without --answer the folded card reads the repliedInText word, marked byReply", async () => {
+test("without --answer the card reads the closed word and no answer", async () => {
   const { dc, store, json } = setup();
-  const words = { ...defaultDiscordWords, statusStyle: "emoji", byReply: "글", repliedInText: "형 글로 답함" } as const;
+  const words = { ...defaultDiscordWords, statusStyle: "emoji", closed: "닫힘(답 없음)" } as const;
   const cards = new QuestionCards(dc, store, { channel: CHANNEL, owner: OWNER, words }, () => Date.parse("2026-01-02T03:04:00Z"));
   await cards.ask("Ship?", ["Yes"]);
   expect(await cards.resolve("Q1")).toBe("folded");
-  expect(content(json(1).components)).toBe("✅ **Q1** Ship?\n→ **형 글로 답함**\n-# 글 · 1/2, 03:04");
+  expect(content(json(2).components)).toBe("🔒 **Q1** Ship?\n**닫힘(답 없음)** · 1/2, 03:04");
 });
 
 test("resolving a card inside its thread folds it there, then marks the thread 🔄", async () => {
@@ -616,8 +616,8 @@ test("resolving a card inside its thread folds it there, then marks the thread �
   await cards.ask("Ship?", ["Yes"], { thread: "300" });
   const before = calls().length;
   expect(await cards.resolve("Q1", "yes, today")).toBe("folded");
-  expect(calls().slice(before)).toEqual(["PATCH /channels/300/messages/900", "GET /channels/300", "PATCH /channels/300"]);
-  expect(content(json(before).components)).toBe("✅ **Q1** Ship?\n→ **yes, today**\n-# reply · 1/2, 03:04");
+  expect(calls().slice(before)).toEqual(["GET /channels/300/messages/900", "PATCH /channels/300/messages/900", "GET /channels/300", "PATCH /channels/300"]);
+  expect(content(json(before + 1).components)).toBe("✅ **Q1** Ship?\n→ **yes, today**\n-# reply · 1/2, 03:04");
   expect(thread.name).toBe("🔄 fix login");
 });
 
@@ -631,7 +631,7 @@ test("a card in a thread that archived itself is folded by opening the thread an
   });
   await cards.ask("Ship?", ["Yes"], { thread: "300" });
   thread.archived = true;
-  const before = calls().length;
+  const before = calls().length + 1; // after the read of the card
   expect(await cards.resolve("Q1", "yes")).toBe("folded");
   expect(calls().slice(before, before + 3)).toEqual(["PATCH /channels/300/messages/900", "PATCH /channels/300", "PATCH /channels/300/messages/900"]);
   expect(json(before + 1)).toEqual({ archived: false });
