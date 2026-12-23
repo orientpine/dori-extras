@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type FlowDeps, watchTick } from "../src/done-flow.ts";
-import { coreTargets } from "../src/lane-goal-cap.ts";
+import { coreTargets, goalCapTick } from "../src/lane-goal-cap.ts";
 import type { Lane } from "../src/registry.ts";
 import { Reports } from "../src/reports.ts";
 import { depsFor, fakeClock, newWorld, sent, withState, type World } from "./fakes.ts";
@@ -98,6 +98,37 @@ test("the quoted report and words reach the lead whatever they hold: backticks, 
   goal("blocked", CAP);
   expect(await capLines(at(T0))).toEqual(told());
   expect(sent(world)).toEqual([text("pushed 'feat/x' with $ (git push)", "run 'bun test' now")]);
+});
+
+test("a report journal that cannot be read does not keep the stop from the lead", async () => {
+  const reports = new Reports(state.dir);
+  reports.report("fix-a", "milestone", "half", T0);
+  appendFileSync(reports.path("fix-a"), '{"torn');
+  goal("blocked", CAP);
+  expect(await capLines(at(T0))).toEqual(told());
+  expect(sent(world)).toEqual([text("읽지 못함", "building the parser")]);
+  expect(await capLines(at(T0 + TICK))).toEqual([]);
+});
+
+test("a core lanes folder that cannot be listed is warned about and this registry's lanes are still checked", async () => {
+  goal("blocked", CAP);
+  const coreHome = join(state.dir, "broken");
+  mkdirSync(coreHome);
+  writeFileSync(join(coreHome, "lanes"), "");
+  const [warn, ...rest] = await capLines(at(T0, { coreHome }));
+  expect(warn).toStartWith("LANE_WATCH_WARN goal cap check core lanes: ");
+  expect(rest).toEqual(told());
+});
+
+test("a lane paused while the pass runs is not told", async () => {
+  goal("blocked", CAP);
+  const deps = at(T0);
+  const run: FlowDeps["run"] = async (argv, opts) => {
+    if (argv[0] === "ps") await deps.registry.write({ ...lane, status: "paused" });
+    return deps.run(argv, opts);
+  };
+  expect(await goalCapTick({ ...deps, run })).toEqual([]);
+  expect(sent(world)).toEqual([]);
 });
 
 test("a core lane that was ready for a while is not told again for the same stop", async () => {

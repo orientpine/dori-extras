@@ -19,7 +19,7 @@ import { procTable } from "./session-id.ts";
 const CAP_REASONS = ["continuation cap reached", "no progress across repeated automatic continuations"];
 const SHOWN_CHARS = 160;
 
-type Target = { readonly key: string; readonly mark: string; readonly pane: string; readonly cwd?: string | undefined; readonly status: string; readonly report: () => string | undefined };
+type Target = { readonly key: string; readonly mark: string; readonly pane: string; readonly cwd?: string | undefined; readonly status: string; readonly report: () => string | undefined; readonly stands?: () => Promise<boolean> };
 
 type CoreLane = { readonly key?: string; readonly status?: string; readonly cwd?: string; readonly migration?: boolean; readonly sessionRef?: { readonly runtime?: string; readonly id?: string }; readonly log?: readonly { readonly kind?: string; readonly text?: string }[] };
 
@@ -29,8 +29,8 @@ export const coreTargets = (home: string, warn: (line: string) => void): Target[
   try {
     names = readdirSync(join(home, "lanes")).filter((n) => n.endsWith(".json"));
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw e;
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") warn(`LANE_WATCH_WARN goal cap check core lanes: ${String(e).slice(0, 160)}`);
+    return [];
   }
   return names.flatMap((name) => {
     try {
@@ -48,11 +48,25 @@ export const coreTargets = (home: string, warn: (line: string) => void): Target[
 const ownTarget = (deps: FlowDeps, lane: Lane): Target => ({
   key: lane.key, mark: lane.key, pane: lane.pane ?? "", cwd: lane.cwd, status: statusOf(lane),
   report: () => (lane.reportProtocol === "jsonl-v1" ? new Reports(deps.config.stateDir).read(lane.key)?.lastReport?.text : undefined),
+  // telling the lead of another lane takes seconds: a pause, a close or a move since the listing wins
+  stands: async () => {
+    const now = await deps.registry.read(lane.key);
+    return !!now && now.pane === lane.pane && ["working", "not-done"].includes(statusOf(now));
+  },
 });
 
 const shown = (text: string | undefined): string => {
   const line = paneSafe(Bun.stripANSI(text ?? "").replace(/\s+/g, " ").replace(/\p{Cc}/gu, "").trim());
   return !line ? "없음" : line.length > SHOWN_CHARS ? `${line.slice(0, SHOWN_CHARS)}…` : line;
+};
+
+// the quotes are only context: one that cannot be read is said in its place, and the lead is told all the same
+const quote = (read: () => string | undefined): string => {
+  try {
+    return shown(read());
+  } catch {
+    return "읽지 못함";
+  }
 };
 
 // the last words the agent wrote in its conversation
@@ -104,7 +118,8 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
       const goal = goalFile ? readGoalFile(goalFile) : "unknown";
       const blocked = typeof goal === "object" ? goal.blocked : undefined;
       if (!blocked || marks[t.mark] === blocked.stop || !CAP_REASONS.some((r) => blocked.reason.startsWith(r))) continue;
-      const text = `[GOAL_CAP ${t.key}] ${t.pane} (${t.status}) 자동 진행 상한(8/60) 걸림 — 마지막 보고: ${shown(t.report())} / 지금 하던 일: ${shown(lastSaid(readFileSync(transcript, "utf8")))}`;
+      if (t.stands && !(await t.stands())) continue;
+      const text = `[GOAL_CAP ${t.key}] ${t.pane} (${t.status}) 자동 진행 상한(8/60) 걸림 — 마지막 보고: ${quote(t.report)} / 지금 하던 일: ${quote(() => lastSaid(readFileSync(transcript, "utf8")))}`;
       // marked before it is typed, so a state file that cannot be written does not tell the lead on every pass
       marks = { ...marks, [t.mark]: blocked.stop };
       writeFileSync(`${path}.tmp`, `${JSON.stringify(marks)}\n`);
