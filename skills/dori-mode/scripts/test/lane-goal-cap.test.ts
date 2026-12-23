@@ -154,6 +154,21 @@ test("a line not seen to arrive stays counted, and the same stop is tried again 
   expect(await capLines(at(T0 + 3 * GOAL_CAP_RETRY_MS))).toEqual([]);
 });
 
+test("a stop whose line was not seen to arrive survives a wait: named once, resumed when the lane works again, not named a second time", async () => {
+  goal("blocked", CAP);
+  world.screen = "no prompt here\n";
+  await capLines(at(T0));
+  world.screen = "❯ \n";
+  const waits = { openCards: () => ["Q1"] };
+  const later = T0 + GOAL_CAP_RETRY_MS;
+  expect(await capLines(at(later, waits))).toEqual(WAITING);
+  world.screen = "no prompt here\n";
+  expect((await capLines(at(later + TICK)))[0]).toStartWith(`LANE_GOAL_CAP_RESUME fix-a ${PANE} 2/`);
+  world.screen = "❯ \n";
+  expect(await capLines(at(later + GOAL_CAP_RETRY_MS + 2 * TICK, waits))).toEqual([]);
+  expect(await capLines(at(later + GOAL_CAP_RETRY_MS + 3 * TICK))).toEqual([resumed(3)]);
+});
+
 test("a pane both registries hold is judged by this one: paused or waiting here is not resumed because the core says working", async () => {
   goal("blocked", CAP);
   const coreHome = core({});

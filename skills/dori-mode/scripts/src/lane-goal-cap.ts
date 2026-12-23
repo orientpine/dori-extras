@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { liveSessions, paneActivity, sessionFor } from "./aoe.ts";
@@ -34,7 +34,7 @@ const KST_MS = 9 * 60 * 60_000;
 type Target = { readonly key: string; readonly core: boolean; readonly pane: string; readonly cwd?: string | undefined; readonly now: () => Promise<"working" | "waiting" | undefined> };
 // stop: the stop last answered; waiting: the stop last named as a waiting lane's (it is still resumed once the lane works again);
 // retryAt: when the stop may be answered once more, its line not seen to arrive
-type Mark = { readonly day: string; readonly count: number; readonly stop: string; readonly waiting?: string; readonly retryAt?: number };
+type Mark = { readonly day: string; readonly count: number; readonly stop: string; readonly waiting?: string; readonly retryAt?: number | undefined };
 
 type CoreLane = { readonly key: string; readonly pane: string; readonly cwd?: string | undefined; readonly state: "working" | "waiting" };
 // one lane record of the core (<core home>/lanes/<key>.json), its pane named as this CLI names it (hc:<id>); undefined
@@ -115,7 +115,10 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
   // an earlier day's mark only keeps a waiting lane's stop from being named again
   let marks = Object.fromEntries(Object.entries(readMarks(path)).filter(([key, m]) => m.day === day || keys.has(key)));
   const save = (next: Record<string, Mark>): void => {
-    writeFileSync(path, `${JSON.stringify(next)}\n`);
+    // renamed into place: a half-written count would stop every lane's resumes
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(next)}\n`);
+    renameSync(tmp, path);
     marks = next;
   };
   const readGoal = async (t: Target): Promise<GoalRead> => {
@@ -140,15 +143,17 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
     const mark = marks[key];
     const today = mark?.day === day ? mark : undefined;
     if (!state || (today?.stop === blocked.stop && !(today.retryAt !== undefined && deps.clock.now() >= today.retryAt))) return;
-    const count = today?.count ?? 0;
+    // each step below changes only its own part of the mark: a wait keeps the retry time, a resume keeps the named wait
+    const base: Mark = today ?? { day, count: 0, stop: "", ...(mark?.waiting ? { waiting: mark.waiting } : {}) };
+    const { count } = base;
     if (state === "waiting") {
       if (mark?.waiting === blocked.stop) return;
-      save({ ...marks, [key]: { day, count, stop: today?.stop ?? "", waiting: blocked.stop } });
+      save({ ...marks, [key]: { ...base, waiting: blocked.stop } });
       out.push(`LANE_GOAL_CAP_WAITING ${t.key} ${t.pane} waits, so nothing was typed: ${blocked.reason}`);
       return tellLead(t, `waits and its goal stopped (${blocked.reason}); nothing was typed into it`);
     }
     if (count >= GOAL_CAP_RESUMES_PER_DAY) {
-      save({ ...marks, [key]: { day, count, stop: blocked.stop } });
+      save({ ...marks, [key]: { ...base, stop: blocked.stop, retryAt: undefined } });
       out.push(`LANE_GOAL_CAP_LIMIT ${t.key} ${t.pane} resumed ${count} times today, left stopped for the lead: ${blocked.reason}`);
       return tellLead(t, `was resumed ${count} times today and its goal stopped again (${blocked.reason}); it is left to you`);
     }
@@ -157,7 +162,7 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
     if (activity !== "idle" && activity !== "running") return;
     // counted before it is typed, so a state file that cannot be written stops the resumes instead of the count; a line not
     // seen to arrive stays counted, since it may have (submit.ts)
-    const marked = { day, count: count + 1, stop: blocked.stop };
+    const marked = { ...base, count: count + 1, stop: blocked.stop, retryAt: undefined };
     save({ ...marks, [key]: marked });
     const sent = await submitToPane(deps.run, deps.clock, deps.config, t.pane, goalCapText(t.core));
     if (sent.status !== "SUBMITTED") save({ ...marks, [key]: { ...marked, retryAt: deps.clock.now() + GOAL_CAP_RETRY_MS } });
