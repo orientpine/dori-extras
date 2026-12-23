@@ -66,7 +66,7 @@ export const makeDiscordDeps = (cli: Pick<Cli, "deps" | "config">) => {
     if (why) throw new Error(why);
     const dc: Discord = new Discord(fetchHttp, realClock, token, discordApi(), undefined, async (id, name) => {
       const problem = koreanOwnerProblem(bareThreadName(name, config.discord), config.discord.locale);
-      if (problem && await ownerPlace(dc, id)) textWarning(config.watchLog, "thread name", "OWNER_NOT_KOREAN", "korean-discord", problem);
+      if (problem && await ownerPlace(dc, id)) textWarning(config.watchLog, "thread name", "OWNER_NOT_KOREAN", problem);
     });
     return dc;
   };
@@ -93,7 +93,7 @@ export const makeDiscordDeps = (cli: Pick<Cli, "deps" | "config">) => {
     const problem = ownerSpeechProblem(text, config.discord.locale, config.discord.ownerSpeech);
     const korean = koreanOwnerProblem(withoutNames(text, fileNames), config.discord.locale);
     if ((problem || korean) && await toOwner()) {
-      if (korean) die(textRefusal(config.watchLog, what, "OWNER_NOT_KOREAN", "korean-discord", korean,
+      if (korean) die(textRefusal(config.watchLog, what, "OWNER_NOT_KOREAN", korean,
         "형에게 가는 글에 한글 문장이 없어서 보내지 않았어. 한국어로 고쳐 다시 보내(코드·인용·링크·식별자·명령 줄은 한글이 없어도 돼)"), 2);
       if (problem) die(`SPEECH_REFUSED ${what}: ${problem}; nothing was sent`, 2);
     }

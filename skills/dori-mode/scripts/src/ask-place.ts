@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { hasThread, type Lane } from "./registry.ts";
 import type { ThreadMap } from "./messenger/thread-map.ts";
 
-// Where a question card goes (owner 2026-10-29 22:07 KST "스레드 내에 카드 만드는게 강제가 아닌가?", directive request-thread:
+// Where a question card goes (owner 2026-10-29 22:07 KST "스레드 내에 카드 만드는게 강제가 아닌가?":
 // his short requests and answers in the channel, permission and approval cards in the thread). In order:
 // --thread: that thread. --reply-to <his message>: his message in the channel is answered there as a reply, his message in a
 // thread sends the card to that thread. --channel "<reason>": the channel, with the reason on the card. None of them: the open
@@ -55,7 +55,7 @@ const inboxRow = (file: string, id: string): InboxRow | undefined => {
 const required = (asker: string, lanes: readonly Lane[]): AskPlaceError => {
   const open = lanes.filter((l) => hasThread(l) && discordThread(l.thread)).slice(0, 5).map((l) => `${l.key} ${l.thread}`);
   return new AskPlaceError(
-    `ASK_THREAD_REQUIRED: no work thread found for ${asker ? `session ${asker}` : "this session"}; nothing was posted. A question or approval card goes in the thread of its work (directive request-thread): ` +
+    `ASK_THREAD_REQUIRED: no work thread found for ${asker ? `session ${asker}` : "this session"}; nothing was posted. A question or approval card goes in the thread of its work: ` +
       `pass --thread discord:<id>${open.length ? ` (open lane threads: ${open.join(", ")})` : ""}, --tmux <the lane's session> to use its thread, ` +
       `--reply-to <the owner's message id> when it answers what he asked in the channel, or --channel "<reason>" for a card that belongs in the channel.`,
   );

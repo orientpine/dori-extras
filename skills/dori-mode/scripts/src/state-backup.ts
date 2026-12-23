@@ -27,7 +27,7 @@ export type BackupSettings = {
   // DORI_DISCORD_INBOX and DORI_KAKAO_INBOX are added.
   readonly messageFiles: readonly string[];
   readonly ownerMinChars: number;
-  // file names that may quote the owner (a host's old directive ledger, the memory's owner-directives.md and the instructions keep his words on purpose)
+  // file names that may quote the owner (a host's old directives.json and owner-directives.md, kept for reading, and the instructions hold his words on purpose)
   readonly ownerQuoteOk: readonly string[];
 };
 

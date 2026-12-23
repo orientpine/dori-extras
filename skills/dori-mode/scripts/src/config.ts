@@ -64,7 +64,7 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
   for (const key of ["reportText", "frozenText", "sizeText"]) drop("handover", key, "lead and lane rollover was removed (owner Q740)");
   if (Object.hasOwn(raw, "directives")) {
     delete raw["directives"];
-    warnings.push("CONFIG_OLD_KEY directives is no longer read: the directive ledger and the code that read it were removed, and the owner's standing directives live word for word in each Dori's memory (owner Q745); remove it from the config");
+    warnings.push("CONFIG_OLD_KEY directives is no longer read: the directive ledger and the code that read it were removed, and omo's own agreements and memory keep the owner's standing instructions (owner Q745, Q1075); remove it from the config");
   }
   drop("discord", "leadCompactionStuckText", "lead and lane rollover was removed (owner Q740)");
   drop("handover", "proposalOptions", "lead and lane rollover was removed (owner Q740)");

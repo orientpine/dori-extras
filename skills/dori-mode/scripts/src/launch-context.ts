@@ -5,7 +5,7 @@ import { Lessons } from "./lessons.ts";
 // The lessons (src/lessons.ts, dori lesson add / close --lesson): up to 4 current global rules the lead set for every lane
 // (dori lesson add --global, upstream https://github.com/sisyphuslabs/dori-superagent/pull/97), then up to 8 current rules
 // earlier lanes in the same cwd learned, each newest first under its own heading. A rule the brief already says word for
-// word (a directive of the ledger, the lead's own text) is left out, so the owner's words are not said twice. A damaged
+// word (the lead's own text) is left out, so the owner's words are not said twice. A damaged
 // journal line is a LESSON_WARNING, never a stopped launch.
 const GLOBAL_LESSONS_HEADING = "## Lessons for every lane (written by dori launch)";
 const LESSONS_HEADING = "## Lessons for this repo (written by dori launch)";

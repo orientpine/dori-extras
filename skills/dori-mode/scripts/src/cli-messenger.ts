@@ -136,7 +136,7 @@ const sendCommand: Command = async (context) => {
     // #548) - and an edit too: the gate reads the post as it is at write time.
     const relay = (content: string): void => {
       const problem = kakaoRelayProblem(body, content);
-      if (problem) die(textRefusal(config.watchLog, "send", "KAKAO_RELAY_MIXED", "pair-owner-relay", problem,
+      if (problem) die(textRefusal(config.watchLog, "send", "KAKAO_RELAY_MIXED", problem,
         "카톡 중계 글에는 형 원문 인용(> )과 '-# 카톡 근거 kakao:<방>/<글>' 줄만 넣어(--status·--ping도 빼). 받는 도리 이름·요약·누구 말인지는 그 글에 --reply로 따로 보내"), 2);
     };
     await ownerSpeech(body, "send", () => ownerPlace(dc, edit ? to : (thread ?? to)), discordFiles.map((f) => f.filename));

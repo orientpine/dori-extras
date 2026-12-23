@@ -52,7 +52,7 @@ test("warns on a linked fresh owner original or linked relay, including the aski
   try {
     for (const text of [card, `Approve this task? ${relayLink}`, "Should I proceed with this task?"]) {
       expect(askRelayWarning(s.input, place, text, now)).toContain("ASK_RELAY_RECHECK ask:");
-      expect(askRelayWarning(s.input, place, text, now)).toContain("(directive pair-owner-relay; a warning for now, refusal to be reviewed on 2026-12-01)");
+      expect(askRelayWarning(s.input, place, text, now)).toContain("(a warning for now, refusal to be reviewed on 2026-12-01)");
     }
   } finally { s.done(); }
 });
@@ -121,7 +121,7 @@ test("real ask CLI warns for a relayed cross-Dori owner mention; clean outward c
     const warned = await cli("Confirm I should proceed with this task?");
     expect(warned.code).toBe(0);
     expect(warned.err).toContain("ASK_RELAY_RECHECK ask:");
-    expect(warned.err).toContain("(directive pair-owner-relay; a warning for now, refusal to be reviewed on 2026-12-01)");
+    expect(warned.err).toContain("(a warning for now, refusal to be reviewed on 2026-12-01)");
     expect(readFileSync(log, "utf8")).toContain(" ask ASK_RELAY_RECHECK ask:");
     expect(warned.out).toContain("ASKED Q1 message=900");
     const clean = await cli("Approve sending the mail?");

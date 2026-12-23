@@ -25,7 +25,7 @@ const review = async (paths: string[], verdict = "CLEAR", listCode = 0) => {
 
 test("code without docs warns on stderr and review watch log while tests, receipt and CLEAR succeed", async () => {
   const r = await review(["skills/dori-mode/scripts/src/foo.ts"]);
-  expect(r.warnings).toEqual(["DOCS_UNTOUCHED acme/app#7: 1 code file(s) changed and no documentation file was touched (directive docs-same-pr; a warning for now, refusal to be reviewed on 2026-12-01)"]);
+  expect(r.warnings).toEqual(["DOCS_UNTOUCHED acme/app#7: 1 code file(s) changed and no documentation file was touched (a warning for now, refusal to be reviewed on 2026-12-01)"]);
   expect(r.log).toContain(` review ${r.warnings[0]}`);
   expect(r.tests?.code).toBe(0);
   expect(r.receipt?.verdict).toBe("CLEAR");
@@ -56,7 +56,7 @@ for (const paths of [[], ["test/foo.test.ts"], ["src/foo.spec.ts"], ["tests/test
 
 test("a warning leaves a BLOCK verdict and its receipt unchanged", async () => {
   const r = await review(["src/main.ts"], "BLOCK");
-  expect(r.warnings[0]).toContain("directive docs-same-pr");
+  expect(r.warnings[0]).toStartWith("DOCS_UNTOUCHED ");
   expect(r.receipt?.verdict).toBe("BLOCK");
   expect(r.lines.at(-1)).toContain("verdict=BLOCK");
 });
