@@ -92,6 +92,24 @@ test("a core lane is told too, a waiting one as well; a ready one, an ignored pa
   expect(sent(world)).toEqual([text("halfway", "building the parser", "waiting")]);
 });
 
+test("the quoted report and words reach the lead whatever they hold: backticks, a command substitution, terminal codes", async () => {
+  new Reports(state.dir).report("fix-a", "milestone", "pushed `feat/x` with $(git push)", T0);
+  writeFileSync(join(dir, `2026-01-01T10-00-00-000Z_${SESSION}.jsonl`), `${JSON.stringify({ type: "session", id: SESSION })}\n${said("run \u001b[31m`bun test`\u001b[0m\u0003 now")}`);
+  goal("blocked", CAP);
+  expect(await capLines(at(T0))).toEqual(told());
+  expect(sent(world)).toEqual([text("pushed 'feat/x' with $ (git push)", "run 'bun test' now")]);
+});
+
+test("a core lane that was ready for a while is not told again for the same stop", async () => {
+  await at(T0).registry.write({ ...lane, closedAt: new Date(T0).toISOString() });
+  goal("blocked", CAP);
+  expect(await capLines(at(T0, { coreHome: core({}) }))).toEqual(told());
+  writeFileSync(join(state.dir, "core", "lanes", "fix-b.json"), JSON.stringify({ key: "fix-b", cwd: "/repo", status: "working", sessionRef: { runtime: "aoe", id: PANE } }));
+  expect(await capLines(at(T0 + TICK, { coreHome: core({ status: "ready" }) }))).toHaveLength(2);
+  writeFileSync(join(state.dir, "core", "lanes", "fix-b.json"), JSON.stringify({ key: "fix-b", status: "done" }));
+  expect(await capLines(at(T0 + 2 * TICK, { coreHome: core({}) }))).toEqual([]);
+});
+
 test("a lane paused here is not told though the core's record of its pane says working", async () => {
   goal("blocked", CAP);
   await at(T0).registry.write({ ...lane, status: "paused" });

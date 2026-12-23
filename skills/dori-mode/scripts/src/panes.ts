@@ -225,6 +225,9 @@ export const typeLine = async (run: Runner, clock: Clock, config: DoriConfig, pa
   return undefined;
 };
 
+// quoted text (a card, a report, an agent's words) with the two sequences submitToPane refuses made harmless
+export const paneSafe = (text: string): string => text.replaceAll("`", "'").replaceAll("$(", "$ (");
+
 // Every text the scripts type into a pane goes through here; NOT_SUBMITTED lands in the watch log for the lead. A pane a
 // handover froze reads nothing, so the text goes to the session that replaced it (pane: where it went; FORWARDED in the
 // watch log).

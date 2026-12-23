@@ -6,7 +6,7 @@ import { sessionFile } from "./background.ts";
 import { currentTranscriptPath } from "./current-transcript.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { goalFileOf, readGoalFile } from "./goal.ts";
-import { submitToPane } from "./panes.ts";
+import { paneSafe, submitToPane } from "./panes.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import { Reports } from "./reports.ts";
 import { procTable } from "./session-id.ts";
@@ -51,7 +51,7 @@ const ownTarget = (deps: FlowDeps, lane: Lane): Target => ({
 });
 
 const shown = (text: string | undefined): string => {
-  const line = (text ?? "").replace(/\s+/g, " ").trim();
+  const line = paneSafe(Bun.stripANSI(text ?? "").replace(/\s+/g, " ").replace(/\p{Cc}/gu, "").trim());
   return !line ? "없음" : line.length > SHOWN_CHARS ? `${line.slice(0, SHOWN_CHARS)}…` : line;
 };
 
@@ -88,10 +88,10 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
   const targets = [...own.filter((l) => ["working", "not-done"].includes(statusOf(l))).map((l) => ownTarget(deps, l)), ...core].filter((t) => t.pane !== lead && !ignorePanes.includes(t.pane));
   if (!targets.length) return out;
   const [sessions, table] = await Promise.all([liveSessions(deps.run), procTable(deps.run)]);
-  // the stop each lane was last told for, kept while the lane is open
+  // the stop each lane was last told for; kept for good (one short line per lane that ever hit the cap), since a lane that
+  // is ready or unreadable for a while may come back with the same stop
   const path = join(stateDir, "goal-cap.json");
-  const open = new Set([...own.map((l) => l.key), ...core.map((t) => t.mark)]);
-  let marks = Object.fromEntries(Object.entries(readMarks(path)).filter(([mark]) => open.has(mark)));
+  let marks = readMarks(path);
   for (const t of targets) {
     try {
       const session = sessionFor(sessions, t.pane);
