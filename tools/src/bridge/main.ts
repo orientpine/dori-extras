@@ -7,6 +7,8 @@ import { blipHost, faultKinds, kindToken, object, parseConfig } from "./config.t
 import type { BridgeConfig, Route, Source } from "./config.ts";
 import { discordFromEnv } from "./discord.ts";
 import type { DiscordPost } from "./discord.ts";
+import { overlaps } from "./overlap.ts";
+import type { Fault } from "./overlap.ts";
 import { openLanesFromEnv, startFromEnv } from "./start.ts";
 import type { LaneStart, OpenLanes } from "./start.ts";
 import { hash, readState, writeState } from "./state.ts";
@@ -27,14 +29,17 @@ type BridgeIO = {
 };
 type StartRoute = {
   readonly type: "start"; readonly target: string; readonly cwd: string; readonly problem: string; readonly maxLanes: number;
+  readonly episode: string; readonly fault: Omit<Fault, "lane">;
 };
 /** Marks another notice key delivered: a fault-close settles its episode's start that is still waiting for a slot. */
 type SettleRoute = { readonly type: "settle"; readonly target: string };
 /** A fault-close tells the problem's open fix lane, which reports the cause and the fix; no status post. */
-type ClosedRoute = { readonly type: "closed"; readonly target: string };
+type ClosedRoute = { readonly type: "closed"; readonly target: string; readonly episode: string };
 /** A connection-failure line about `target` (a host) at `at` ms: opens or extends that host's outage, nothing is sent. */
 type BlipRoute = { readonly type: "blip"; readonly target: string; readonly at: number };
 const FIX = "fix-";
+const JOINED = "이 레인이 맡은 고장과 원인이 겹쳐 보이는 새 고장이라 새 레인을 열지 않고 여기로 보냅니다. " +
+  "같은 원인인지 먼저 확인하고, 같으면 이 고장이 풀리는 것까지 맡고, 다르면 리드에게 한 줄로 알려 새 레인을 열게 하세요.";
 /** A start that waits for a free fix-lane slot: retried next pass, not a failure. */
 class Deferred extends Error {}
 type Notice = { readonly key: string; readonly text: string; readonly route?: Route | StartRoute | SettleRoute | ClosedRoute | BlipRoute };
@@ -129,10 +134,16 @@ function faultNotices(row: Record<string, unknown>, source: Source, ref: string 
   if (!name || !Number.isFinite(first)) return [];
   const what = row.source === "doctor" ? `점검 항목 '${name}'` : `정기 작업 '${name}'`;
   const key = (effect: string) => hash(JSON.stringify([source.name, ref, effect]));
+  const episode = hash(JSON.stringify([source.name, ref.replace(/:fault-(?:open|close)$/, "")]));
   if (row.kind === "fault-open") {
     const lane = fixLaneKey(name, first);
     return [{ key: key("start"), text: fixBrief(row, source, ref, what), route: {
-      type: "start", target: lane, cwd: faults.cwd, problem: fixProblem(name), maxLanes: faults.maxLanes,
+      type: "start", target: lane, cwd: faults.cwd, problem: fixProblem(name), maxLanes: faults.maxLanes, episode,
+      fault: {
+        source: source.name, origin: row.source === "doctor" ? "doctor" : "cron", name,
+        summary: typeof row.summary === "string" ? oneLine(row.summary).trim() : "",
+        at: typeof row.ts === "string" ? Date.parse(row.ts) : NaN,
+      },
     } }];
   }
   if (row.kind === "fault-stale") {
@@ -142,7 +153,7 @@ function faultNotices(row: Record<string, unknown>, source: Source, ref: string 
     key: key("closed"),
     text: `[BRIDGE ${source.name} kind=fault-close id=${ref}] 노드에서 문제가 풀렸어요: ${what}. ` +
       "고친 원인과 고친 것을 한 줄로 리드에게 보고하세요(형에게 갈 한 줄, 상태 알림은 보내지 않음).",
-    route: { type: "closed", target: fixProblem(name) },
+    route: { type: "closed", target: fixProblem(name), episode },
   };
   if (!ref.endsWith(":fault-close")) return [closed];
   const openStart = hash(JSON.stringify([source.name, `${ref.slice(0, -":fault-close".length)}:fault-open`, "start"]));
@@ -279,21 +290,33 @@ export async function check(config: BridgeConfig, stateDir: string, io: BridgeIO
               io.log(`BRIDGE_BLIP_HELD ${label} ${route.target}`);
             }
             else if (route?.type === "closed") {
-              const lane = io.openLanes().filter(bridgeLane).find(open => sameProblem(open, route.target));
+              const open = io.openLanes().filter(bridgeLane);
+              const owner = state.faults.get(route.episode)?.lane;
+              const lane = owner && open.includes(owner) ? owner : open.find(key => sameProblem(key, route.target));
               if (lane) await io.lane(lane)(entry.text, `bridge:${source.name}`);
+              state.faults.delete(route.episode);
               io.log(`BRIDGE_FAULT_CLOSED ${label} ${lane ?? "no open fix lane"}`);
             }
             else if (route?.type === "start") {
               const open = io.openLanes().filter(bridgeLane);
               const same = open.find(lane => sameProblem(lane, route.problem));
+              for (const [episode, fault] of state.faults) if (!open.includes(fault.lane)) state.faults.delete(episode);
+              const joined = [...state.faults.values()].find(fault => overlaps(route.fault, fault))?.lane;
               if (open.includes(route.target)) io.log(`BRIDGE_LANE_STARTED ${label} ${route.target} (already open)`);
               else if (same) {
                 await io.lane(same)(entry.text, `bridge:${source.name}`);
                 io.log(`BRIDGE_LANE_REUSED ${label} ${same}`);
+              } else if (joined) {
+                await io.lane(joined)(`${JOINED}\n\n${entry.text}`, `bridge:${source.name}`);
+                io.log(`BRIDGE_LANE_JOINED ${label} ${joined}`);
               } else if (open.length >= route.maxLanes) throw new Deferred();
               else {
                 await io.start(route.target, entry.text, route.cwd);
                 io.log(`BRIDGE_LANE_STARTED ${label} ${route.target}`);
+              }
+              if (Number.isFinite(route.fault.at)) {
+                const lane = open.includes(route.target) ? route.target : same ?? joined ?? route.target;
+                state.faults.set(route.episode, { ...route.fault, lane });
               }
             } else {
               const handoff = route?.type === "lane" ? io.lane(route.target) : io.handoff;
