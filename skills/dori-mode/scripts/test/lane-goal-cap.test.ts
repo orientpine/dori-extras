@@ -169,6 +169,20 @@ test("a stop whose line was not seen to arrive survives a wait: named once, resu
   expect(await capLines(at(later + GOAL_CAP_RETRY_MS + 3 * TICK))).toEqual([resumed(3)]);
 });
 
+test.each(["halted", "done", "blocker"] as const)("a lane that reported %s stopped on purpose: named, not typed into", async (kind) => {
+  await at(T0).registry.write({ ...lane, reportProtocol: "jsonl-v1" });
+  new Reports(state.dir).report("fix-a", kind, "work pushed", T0);
+  goal("blocked", CAP);
+  expect(await capLines(at(T0))).toEqual(WAITING);
+  expect(sent(world)).toEqual([WAITING_TOLD]);
+});
+
+test("a working lane idle with a monitor on duty is resumed: its delayed wakes are where omo reaches the cap", async () => {
+  goal("blocked", CAP);
+  world.screen = "❯ \n◉ watching build (3m)\n";
+  expect(await capLines(at(T0))).toEqual([resumed(1)]);
+});
+
 test("a pane both registries hold is judged by this one: paused or waiting here is not resumed because the core says working", async () => {
   goal("blocked", CAP);
   const coreHome = core({});

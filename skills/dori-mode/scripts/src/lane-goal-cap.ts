@@ -6,10 +6,10 @@ import { sessionFile } from "./background.ts";
 import { currentTranscriptPath } from "./current-transcript.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { withLaneLifecycle } from "./lane-lifecycle.ts";
-import { namedWait } from "./lane-stuck.ts";
 import { goalFileOf, type GoalRead, readGoalFile } from "./goal.ts";
 import { submitToPane } from "./panes.ts";
 import { type Lane, statusOf } from "./registry.ts";
+import { Reports } from "./reports.ts";
 import { procTable } from "./session-id.ts";
 
 // omo stops a goal after 8 automatic continuations in a row (60 without progress) until someone sends the session a
@@ -81,12 +81,16 @@ const coreTargets = (deps: FlowDeps, home: string, warn: (line: string) => void)
   });
 };
 
+// a lane whose last report says it waits (question, blocker), halted or is done stopped on purpose
+const stoppedItself = (stateDir: string, lane: Lane): boolean =>
+  lane.reportProtocol === "jsonl-v1" && ["blocked", "halted", "done"].includes(new Reports(stateDir).read(lane.key)?.state ?? "");
+
 const ownTarget = (deps: FlowDeps, listed: Lane): Target => {
   const pane = listed.pane ?? "";
   return { key: listed.key, core: false, pane, cwd: listed.cwd, now: async () => {
     const lane = await deps.registry.read(listed.key);
     if (!lane || lane.pane !== pane || !["working", "not-done"].includes(statusOf(lane))) return undefined;
-    return namedWait(deps.config.stateDir, lane) || (lane.thread && deps.openCards?.(lane.thread).length) ? "waiting" : "working";
+    return stoppedItself(deps.config.stateDir, lane) || (lane.thread && deps.openCards?.(lane.thread).length) ? "waiting" : "working";
   } };
 };
 
@@ -157,7 +161,8 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
       out.push(`LANE_GOAL_CAP_LIMIT ${t.key} ${t.pane} resumed ${count} times today, left stopped for the lead: ${blocked.reason}`);
       return tellLead(t, `was resumed ${count} times today and its goal stopped again (${blocked.reason}); it is left to you`);
     }
-    // a running turn (a monitor's wake) is let finish, and an open question is not answered by this line
+    // a running turn (a monitor's wake) is let finish, and an open question is not answered by this line; a lane idle with
+    // a monitor on duty is resumed, since that is where omo counts to the cap: its delayed wakes, one unchanged turn each
     const activity = (await paneActivity(deps.run, [t.pane])).get(t.pane);
     if (activity !== "idle" && activity !== "running") return;
     // counted before it is typed, so a state file that cannot be written stops the resumes instead of the count; a line not

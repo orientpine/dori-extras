@@ -18,9 +18,6 @@ import type { AgentStatus } from "./runtime/types.ts";
 const reported = async (deps: FlowDeps, pane: string): Promise<AgentStatus | undefined> =>
   isHerdrPane(pane) ? (await paneRuntime(deps.run, pane).probe(paneRef(pane)).catch(() => undefined))?.status : undefined;
 
-// the lane's last report is a question or blocker: it named what it waits on
-export const namedWait = (stateDir: string, lane: Lane): boolean => lane.reportProtocol === "jsonl-v1" && new Reports(stateDir).read(lane.key)?.state === "blocked";
-
 export const stuckTick = async (deps: FlowDeps): Promise<string[]> => {
   const { leadPane: lead, ignorePanes, stateDir } = deps.config;
   const lanes = (await deps.registry.open()).filter((l) => l.pane && l.pane !== lead && !ignorePanes.includes(l.pane) && (statusOf(l) === "working" || statusOf(l) === "not-done"));
@@ -36,8 +33,9 @@ export const stuckTick = async (deps: FlowDeps): Promise<string[]> => {
   const activity = new Map([...(await activityOf(panes.filter((p) => !isHerdrPane(p)), "aoe")), ...(await activityOf(panes.filter(isHerdrPane), "herdr/hc"))]);
   // read only when a stall is due: a journal that cannot be read is warned once and counts as no named wait (review 1)
   const saidWait = (lane: Lane): boolean => {
+    if (lane.reportProtocol !== "jsonl-v1") return false;
     try {
-      return namedWait(stateDir, lane);
+      return new Reports(stateDir).read(lane.key)?.state === "blocked";
     } catch (e) {
       out.push(`LANE_WATCH_WARN stuck check ${lane.key}: report journal unreadable, told as a lane that named no wait: ${String(e).slice(0, 160)}`);
       return false;
