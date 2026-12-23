@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { shellQuote } from "./herdr.ts";
 
 // The commands only the upstream core (sisyphuslabs/dori-superagent src/cli.ts) has: dori hands them to it unchanged,
 // so one dori runs both. Every other command stays here.
@@ -35,20 +36,32 @@ export const toCore = async (cli: string, args: readonly string[], bun = process
 };
 
 /**
+ * Where a core run by hand or by a Dori keeps its receipts: DORI_HOME, the directory its checkout is in (~/.dori-up for
+ * ~/.dori-up/src), the home this repository gives the core (~/.dori-up), and the core's own default (~/.dori).
+ */
+export const coreHomes = (core: string, doriHome: string | undefined, home = homedir()): readonly string[] =>
+  [...(doriHome ? [doriHome] : []), dirname(dirname(dirname(core))), join(home, ".dori-up"), join(home, ".dori")];
+
+/**
  * What a refusal for want of a receipt adds when the core holds a CLEAR one at this head: the core's own merge command.
  * `review` and `merge` exist in both layers, each with its own receipts and rules, so a PR reviewed with the core CLI
- * has no receipt here. The core's are in DORI_HOME, else beside its checkout (~/.dori-up for ~/.dori-up/src).
+ * has no receipt here. The core names a receipt with the PR id as it was typed, so the case may differ from this one's.
  */
-export const coreReceiptNote = (core: string | undefined, doriHome: string | undefined, pr: string, sha: string): string => {
-  if (!core) return "";
-  const name = `${pr.replaceAll("/", "__").replace("#", "_")}@${sha}.json`;
-  const home = [doriHome, dirname(dirname(dirname(core)))].find((dir) => dir && clear(join(dir, "receipts", name)));
-  return home ? `; the core gate has a CLEAR receipt at this head, merge there: DORI_HOME=${home} bun ${core} merge ${pr}` : "";
+export const coreReceiptNote = (core: string, homes: readonly string[], pr: string, sha: string): string => {
+  const name = `${pr.replaceAll("/", "__").replace("#", "_")}@${sha}.json`.toLowerCase();
+  for (const home of homes) {
+    const typed = clearPr(join(home, "receipts"), name);
+    if (typed) return `; the core gate has a CLEAR receipt at this head, merge there: DORI_HOME=${shellQuote(home)} bun ${shellQuote(core)} merge ${typed}`;
+  }
+  return "";
 };
-const clear = (path: string): boolean => {
+const clearPr = (dir: string, name: string): string | undefined => {
   try {
-    return (JSON.parse(readFileSync(path, "utf8")) as { readonly verdict?: unknown }).verdict === "CLEAR";
+    const file = readdirSync(dir).find((n) => n.toLowerCase() === name);
+    if (!file) return undefined;
+    const { verdict, pr } = JSON.parse(readFileSync(join(dir, file), "utf8")) as { readonly verdict?: unknown; readonly pr?: unknown };
+    return verdict === "CLEAR" && typeof pr === "string" ? shellQuote(pr) : undefined;
   } catch {
-    return false; // no receipt, or one being written: nothing to point at
+    return undefined; // no receipts directory, or a receipt being written: nothing to point at
   }
 };
