@@ -1,5 +1,6 @@
 import { paneActivity } from "./aoe.ts";
 import { autoturnTick } from "./autoturn.ts";
+import { goalCapTick } from "./lane-goal-cap.ts";
 import { laneDeathTick, laneSuspendTick } from "./lane-death.ts";
 import { stuckTick } from "./lane-stuck.ts";
 import { leadDownTick } from "./lead-down.ts";
@@ -111,6 +112,7 @@ export const watchTick = async (given: FlowDeps): Promise<string[]> => {
     out.push(...(await laneDeathTick(deps).catch((e: unknown) => [`LANE_WATCH_WARN lane death check: ${String(e).slice(0, 200)}`])));
     out.push(...(await laneSuspendTick(deps).catch((e: unknown) => [`LANE_WATCH_WARN lane suspend check: ${String(e).slice(0, 200)}`])));
     out.push(...(await limitResumeTick(deps).catch((e: unknown) => [`LANE_WATCH_WARN limit resume check: ${String(e).slice(0, 200)}`])));
+    out.push(...(await goalCapTick(deps).catch((e: unknown) => [`LANE_WATCH_WARN goal cap check: ${String(e).slice(0, 200)}`])));
   }
   return out;
 };

@@ -15,8 +15,10 @@ const sessionName = (path: string): string | undefined => {
     return name; } finally { closeSync(fd); }
 };
 
-export const currentTranscript = (file: { readonly path: string; readonly via?: SessionHit["via"] }, title: string): string => {
-  if (!title) return readFileSync(file.path, "utf8");
+type Resolved = { readonly path: string; readonly via?: SessionHit["via"] };
+export const currentTranscriptPath = (file: Resolved, title: string): string => {
+  if (!title) return file.path;
   const dir = dirname(file.path), matches = readdirSync(dir).filter((n) => SESSION_FILE.test(n)).sort().reverse().map((n) => join(dir, n)).filter((path) => sessionName(path) === title).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
   const newest = matches[0], resolved = file.via === "child-env" && sessionName(file.path) === title;
-  return readFileSync(newest && (!resolved || statSync(newest).mtimeMs > statSync(file.path).mtimeMs) ? newest : file.path, "utf8"); };
+  return newest && (!resolved || statSync(newest).mtimeMs > statSync(file.path).mtimeMs) ? newest : file.path; };
+export const currentTranscript = (file: Resolved, title: string): string => readFileSync(currentTranscriptPath(file, title), "utf8");

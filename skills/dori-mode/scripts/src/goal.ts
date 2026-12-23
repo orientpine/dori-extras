@@ -14,7 +14,8 @@ import { sessionDirFor } from "./session-id.ts";
 // next to the transcript; when that file cannot be found the screen is read instead: omo prints "Goal paused" / "Goal
 // active" at the start of a line (a side panel may follow on the same row), or "cannot update goal: no goal exists".
 
-export type GoalRead = { readonly status: string } | "none" | "unknown";
+// blocked: why omo itself stopped the goal, and which stop it is (goal id and the time of the block)
+export type GoalRead = { readonly status: string; readonly blocked?: { readonly reason: string; readonly stop: string } } | "none" | "unknown";
 export type GoalAct = "pause" | "resume";
 export type GoalOutcome = { readonly outcome: "confirmed" | "no-goal" | "not-active" | "unconfirmed" | "failed"; readonly detail: string };
 
@@ -38,8 +39,9 @@ export const readGoalFile = (file: string): GoalRead => {
     return (e as NodeJS.ErrnoException).code === "ENOENT" ? "none" : "unknown";
   }
   try {
-    const status = (JSON.parse(text) as { goal?: { status?: unknown } }).goal?.status;
-    return typeof status === "string" ? { status } : "none";
+    const goal = (JSON.parse(text) as { goal?: { id?: unknown; status?: unknown; blockedReason?: unknown; blockedAt?: unknown } }).goal;
+    if (typeof goal?.status !== "string") return "none";
+    return goal.status === "blocked" && typeof goal.blockedReason === "string" ? { status: goal.status, blocked: { reason: goal.blockedReason, stop: `${goal.id}|${goal.blockedAt}` } } : { status: goal.status };
   } catch {
     return "unknown";
   }

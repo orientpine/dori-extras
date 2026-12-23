@@ -12,7 +12,7 @@ import { closeHerdrSession, HerdrStartupError, isHerdrPane, openHerdrSession } f
 import { laneHomeEnv } from "./home-env.ts";
 import { laneModel } from "./lane-model.ts";
 import { ModelTemplateError, splitModel } from "./model-ref.ts";
-import { sendVerified, submitToPane } from "./panes.ts";
+import { paneSafe, sendVerified, submitToPane } from "./panes.ts";
 import type { Question } from "./messenger/discord-cards.ts";
 import { recordMove, withLaneLifecycle } from "./lane-lifecycle.ts";
 import { LANE_KEY, type Lane, statusOf } from "./registry.ts";
@@ -119,10 +119,9 @@ export const reviveGoneLane = async (deps: FlowDeps, lane: Lane, prompt: string,
     // told which, one line each, to type it into the lane by hand
     // a card's own words never reach the pane as typed: dori type refuses backticks and $( (panes.ts), and a notice that
     // cannot be sent leaves the revive done (review 11 of #535)
-    const safe = (text: string): string => text.replaceAll("`", "'").replaceAll("$(", "$ (");
     for (const q of left) {
-      const what = q.status === "answered" ? `답 "${safe(q.answer ?? "")}"는` : "아직 답 없는 카드는";
-      if (config.leadPane) await submitToPane(deps.run, deps.clock, config, config.leadPane, `[DORI] 레인 ${now.key} 새 창 ${pane}: 카드 ${q.id}(${safe(q.text.slice(0, 60))}) ${what} 옛 창 ${gone}에 그대로 뒀어(${q.session ? "다른 세션의 카드" : "카드에 세션 기록 없음"}) — 레인에 손으로 넣어 줘`).catch(() => undefined);
+      const what = q.status === "answered" ? `답 "${paneSafe(q.answer ?? "")}"는` : "아직 답 없는 카드는";
+      if (config.leadPane) await submitToPane(deps.run, deps.clock, config, config.leadPane, `[DORI] 레인 ${now.key} 새 창 ${pane}: 카드 ${q.id}(${paneSafe(q.text.slice(0, 60))}) ${what} 옛 창 ${gone}에 그대로 뒀어(${q.session ? "다른 세션의 카드" : "카드에 세션 기록 없음"}) — 레인에 손으로 넣어 줘`).catch(() => undefined);
     }
     const done = `${now.key} ${pane} session ${session} (pane ${gone} was gone${left.length ? `; ${left.length} card${left.length > 1 ? "s" : ""} left to the lead` : ""})`;
     for (let i = 0; i < 90; i++) {
