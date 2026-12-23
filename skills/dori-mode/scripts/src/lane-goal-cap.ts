@@ -13,8 +13,8 @@ import { procTable } from "./session-id.ts";
 // omo stops a goal after 8 automatic continuations in a row (60 without progress) until someone sends the session a
 // message, and no setting changes the limit: a lane with work left sat there until the lead noticed (owner 2026-11-10; the
 // local patch that raised it ended with the compiled omo 5.1.183, 2026-12-23). LANE_GOAL_CAP_RESUME: a working lane whose goal store says omo stopped it at that cap gets one line, which
-// makes the goal active again and its count 0. The lead, a lane that waits (on the owner, a review, CI), an open question,
-// and a goal that is complete, paused, interrupted or blocked for another reason get nothing.
+// makes the goal active again and its count 0. A lane that waits is only named, LANE_GOAL_CAP_WAITING: the line could send it
+// on without the owner's answer, and a job's result reaches it as a message of its own. The lead, an open question, and a goal that is complete, paused, interrupted or blocked for another reason get nothing.
 export const GOAL_CAP_RESUME_TEXT = "[DORI] 계속 — 자동 진행 상한에서 멈춘 목표를 이어가. omo stopped your goal at its automatic-continuation cap; continue the work. If you only wait on something outside this pane, report that with --status waiting instead.";
 
 // a lane that keeps stopping is not going anywhere on its own: past this many a day it is left to the lead
@@ -24,9 +24,10 @@ const CAP_REASONS = ["continuation cap reached", "no progress across repeated au
 const KST_MS = 9 * 60 * 60_000;
 
 type Target = { readonly key: string; readonly pane: string; readonly cwd?: string | undefined; readonly waits?: () => boolean };
-type Mark = { readonly day: string; readonly count: number; readonly stop: string };
+// stop: the stop last answered; waiting: the stop last named as a waiting lane's (it is still resumed once the lane works again)
+type Mark = { readonly day: string; readonly count: number; readonly stop: string; readonly waiting?: string };
 
-// the core's working lanes (<core home>/lanes/<key>.json), its panes named as this CLI names them (hc:<id>)
+// the core's working and waiting lanes (<core home>/lanes/<key>.json), its panes named as this CLI names them (hc:<id>)
 export const coreLanes = (home: string): Target[] => {
   let names: string[];
   try {
@@ -38,7 +39,7 @@ export const coreLanes = (home: string): Target[] => {
   return names.flatMap((name) => {
     const lane = JSON.parse(readFileSync(join(home, "lanes", name), "utf8")) as { key?: string; status?: string; cwd?: string; migration?: boolean; sessionRef?: { runtime?: string; id?: string } };
     const { runtime, id } = lane.sessionRef ?? {};
-    return lane.key && id && lane.status === "working" && !lane.migration ? [{ key: lane.key, pane: runtime === "hc" ? `hc:${id}` : id, cwd: lane.cwd }] : [];
+    return lane.key && id && (lane.status === "working" || lane.status === "waiting") && !lane.migration ? [{ key: lane.key, pane: runtime === "hc" ? `hc:${id}` : id, cwd: lane.cwd, ...(lane.status === "waiting" ? { waits: () => true } : {}) }] : [];
   });
 };
 
@@ -80,8 +81,14 @@ export const goalCapTick = async (deps: FlowDeps): Promise<string[]> => {
       const blocked = typeof goal === "object" ? goal.blocked : undefined;
       if (!blocked || !CAP_REASONS.some((r) => blocked.reason.startsWith(r))) continue;
       const mark = marks[t.key];
-      if (mark?.stop === blocked.stop || t.waits?.()) continue;
+      if (mark?.stop === blocked.stop) continue;
       const count = mark?.count ?? 0;
+      if (t.waits?.()) {
+        if (mark?.waiting === blocked.stop) continue;
+        save({ ...marks, [t.key]: { day, count, stop: mark?.stop ?? "", waiting: blocked.stop } });
+        out.push(`LANE_GOAL_CAP_WAITING ${t.key} ${t.pane} waits, so nothing was typed: ${blocked.reason}`);
+        continue;
+      }
       if (count >= GOAL_CAP_RESUMES_PER_DAY) {
         save({ ...marks, [t.key]: { day, count, stop: blocked.stop } });
         out.push(`LANE_GOAL_CAP_LIMIT ${t.key} ${t.pane} resumed ${count} times today, left stopped for the lead: ${blocked.reason}`);

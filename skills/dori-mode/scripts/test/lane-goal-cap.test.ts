@@ -73,16 +73,19 @@ test.each([
   expect(sent(world)).toEqual([]);
 });
 
-test("an open question, a running turn, an open owner card and a lane that reported a question get nothing; the lane is resumed once they are over", async () => {
+test("an open question, a running turn, an open owner card and a lane that reported a question are not typed into, a wait is named once per stop, and the lane is resumed once they are over", async () => {
   goal("blocked", CAP);
   world.screen = "Ask user · 4:59\n 1. yes\n";
   expect(await capLines(at(T0))).toEqual([]);
   world.screen = `${"─".repeat(20)}${RUNNING}\n❯ \n${"─".repeat(20)}\n`;
   expect(await capLines(at(T0 + TICK))).toEqual([]);
   world.screen = "❯ \n";
-  expect(await capLines(at(T0 + 2 * TICK, { openCards: (ref) => (ref === lane.thread ? ["Q1"] : []) }))).toEqual([]);
+  const waiting = `LANE_GOAL_CAP_WAITING fix-a ${PANE} waits, so nothing was typed: ${CAP}`;
+  const openCards = (ref: string) => (ref === lane.thread ? ["Q1"] : []);
+  expect(await capLines(at(T0 + 2 * TICK, { openCards }))).toEqual([waiting]);
   await at(T0).registry.write({ ...lane, reportProtocol: "jsonl-v1" });
   new Reports(state.dir).report("fix-a", "question", "which one?", T0);
+  // the same stop is named once, whatever it waits on
   expect(await capLines(at(T0 + 3 * TICK))).toEqual([]);
   expect(sent(world)).toEqual([]);
   await at(T0).registry.write(lane);
@@ -112,10 +115,12 @@ test("a count that cannot be read stops the resumes instead of starting again at
   expect(readFileSync(file, "utf8")).toBe("{");
 });
 
-test("a lane of the core's registry is resumed too, but not one that waits, is ready, or is the lead's pane", async () => {
+test("a lane of the core's registry is resumed too; one that waits is only named, and a ready one or the lead's pane gets nothing", async () => {
   await at(T0).registry.write({ ...lane, closedAt: new Date(T0).toISOString() });
   goal("blocked", CAP);
-  for (const status of ["waiting", "ready", "done"]) expect(await capLines(at(T0, { coreHome: core({ status }) }))).toEqual([]);
+  for (const status of ["ready", "done"]) expect(await capLines(at(T0, { coreHome: core({ status }) }))).toEqual([]);
+  expect(await capLines(at(T0, { coreHome: core({ status: "waiting" }) }))).toEqual([`LANE_GOAL_CAP_WAITING fix-a ${PANE} waits, so nothing was typed: ${CAP}`]);
+  expect(await capLines(at(T0 + TICK, { coreHome: core({ status: "waiting" }) }))).toEqual([]);
   const coreHome = core({});
   expect(await capLines(at(T0, { coreHome, leadPaneNow: () => PANE }))).toEqual([]);
   expect(sent(world)).toEqual([]);
