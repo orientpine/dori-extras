@@ -13,6 +13,8 @@ const FORK_TEXT_MAX = 4000;
 const NATIVE_TEXT_MAX = 2000;
 // An outage that refuses the interaction callback also refuses edits for a while (Q1080, 2026-12-23: over a minute).
 const EDIT_RETRY_MS = [1_000, 5_000, 30_000, 120_000];
+// Discord's error code for editing a message in an archived thread.
+const THREAD_ARCHIVED = 50083;
 
 const kst = (at: Date): string => new Date(at.getTime() + 9 * 3_600_000).toISOString().slice(5, 16).replace("T", " ");
 
@@ -67,14 +69,35 @@ export function answeredCard(card: Card, choice: Choice, at: Date, fork: boolean
   ] }], ...mentions };
 }
 
-/** Edit the card as the bot, not through the interaction, whose token is useless when its callback was refused. */
+const setArchived = (channel: string, archived: boolean) =>
+  discordRequest(`/channels/${channel}`, { body: { archived }, method: "PATCH", authenticated: true });
+
+/**
+ * Edit the card as the bot, not through the interaction, whose token is useless when its callback was refused.
+ * An archived thread is opened for the edit; rearchive closes it again afterwards.
+ */
 export async function editCard(card: Card, body: object, options: {
   readonly retryMs?: readonly number[];
   readonly signal?: AbortSignal;
+  readonly rearchive?: boolean;
 } = {}): Promise<void> {
-  const { retryMs = EDIT_RETRY_MS, signal } = options;
+  const { retryMs = EDIT_RETRY_MS, signal, rearchive } = options;
+  try {
+    await patchCard(card, body, false, retryMs, signal);
+  } catch (error) {
+    if (!(error instanceof DiscordError && error.code === THREAD_ARCHIVED)) throw error;
+    try {
+      await patchCard(card, body, true, retryMs, signal);
+    } finally {
+      if (rearchive) await setArchived(card.channel, true);
+    }
+  }
+}
+
+async function patchCard(card: Card, body: object, reopen: boolean, retryMs: readonly number[], signal?: AbortSignal): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
+      if (reopen) await setArchived(card.channel, false);
       await discordRequest(`/channels/${card.channel}/messages/${card.messageId}`, { body, method: "PATCH", authenticated: true });
       return;
     } catch (error) {

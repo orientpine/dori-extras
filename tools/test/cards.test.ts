@@ -24,6 +24,7 @@ type Request = { readonly method: string; readonly url: string; readonly auth: s
 
 let state: string;
 let shown: Payload;
+let archived: boolean;
 const requests: Request[] = [];
 const delivered: { text: string; from: string }[] = [];
 const deps: CardDeps = { owner, shadow: false, editRetryMs: [], handoff: async (text, from) => {
@@ -43,6 +44,7 @@ beforeEach(() => {
   requests.length = 0;
   delivered.length = 0;
   shown = {};
+  archived = false;
   const fakeFetch = async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const request = {
       method: init?.method ?? "GET",
@@ -54,12 +56,17 @@ beforeEach(() => {
     if (request.url === `https://discord.com/api/v10/channels/${channel}/messages` && request.method === "POST") {
       return Response.json({ id: message });
     }
+    if (request.url === `https://discord.com/api/v10/channels/${channel}` && request.method === "PATCH") {
+      archived = JSON.parse(String(init?.body)).archived;
+      return Response.json({});
+    }
     if (request.url === `https://discord.com/api/v10/channels/${channel}` && request.method === "GET") {
       return Response.json({ guild_id: "999" });
     }
     if (/^https:\/\/discord\.com\/api\/v10\/interactions\/\d+\/fake-interaction\/callback$/.test(request.url) &&
         request.method === "POST") return new Response(null, { status: 204 });
     if (request.url === `https://discord.com/api/v10/channels/${channel}/messages/${message}`) {
+      if (request.method === "PATCH" && archived) return Response.json({ code: 50083 }, { status: 400 });
       if (request.method === "PATCH") shown = request.body;
       return Response.json(shown);
     }
@@ -221,6 +228,7 @@ test("refold lists an answered card that still looks open, and redraws it only w
   const saved = readFileSync(record, "utf8");
   const answered = shown;
   shown = requests[0]?.body ?? {};
+  archived = true;
   const args = ["refold", "--since", "2000-01-01T00:00:00Z"];
   requests.length = 0;
 
@@ -229,6 +237,7 @@ test("refold lists an answered card that still looks open, and redraws it only w
 
   expect(await runCards([...args, "--apply"])).toStartWith(`REFOLDED ${cardId}`);
   expect(shown).toEqual(answered);
+  expect(archived).toBe(true);
   expect(await runCards([...args, "--apply"])).toStartWith(`SKIP ${cardId}`);
   expect(readFileSync(record, "utf8")).toBe(saved);
 });

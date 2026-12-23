@@ -26,6 +26,7 @@ let previous: readonly (string | undefined)[];
 let restoreFetch: () => void;
 let callbackStatus: number | undefined;
 let editStatuses: number[];
+let archived: boolean;
 let gateFault: "down" | "refusing" | "slow" | undefined;
 
 function seed(records: unknown) {
@@ -52,6 +53,7 @@ beforeEach(() => {
   gateFault = undefined;
   callbackStatus = undefined;
   editStatuses = [];
+  archived = false;
   const fakeFetch = async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const path = String(url);
     const method = init?.method ?? "GET";
@@ -62,6 +64,11 @@ beforeEach(() => {
       if (gateFault === "slow") await Bun.sleep(3_100);
       return new Response(null, { status: 403 });
     }
+    if (path === threadPath && method === "PATCH") {
+      archived = (body as { archived: boolean }).archived;
+      return new Response(null, { status: 200 });
+    }
+    if (path === cardPath && archived) return Response.json({ message: "Thread is archived", code: 50083 }, { status: 400 });
     if (path === cardPath && method === "PATCH") return new Response(null, { status: editStatuses.shift() ?? 200 });
     if (path === original && method === "PATCH") return new Response(null, { status: 200 });
     if (path !== callback || method !== "POST") return new Response(null, { status: 404 });
@@ -97,7 +104,8 @@ afterEach(() => {
 });
 
 const callback = "https://discord.com/api/v10/interactions/555/fake-interaction/callback";
-const cardPath = "https://discord.com/api/v10/channels/123/messages/456";
+const threadPath = "https://discord.com/api/v10/channels/123";
+const cardPath = `${threadPath}/messages/456`;
 const original = "https://discord.com/api/v10/webhooks/111/fake-interaction/messages/@original";
 const click = {
   id: "555", application_id: "111", token: "fake-interaction", type: 3, data: { custom_id: "q:Q42:0" },
@@ -250,6 +258,14 @@ test("an edit Discord rejects for good is not repeated", async () => {
   editStatuses = [404];
   await expect(handleInteraction(click, { ...deps, editRetryMs: [0, 0] })).rejects.toThrow("Discord answer edit failed");
   expect(requests.filter(({ path }) => path === cardPath)).toHaveLength(1);
+});
+
+test("a card in an archived thread shows the pick once the thread is opened", async () => {
+  archived = true;
+  expect(await handleInteraction(click, deps)).toBe(true);
+  expect(requests.map(({ path }) => path)).toEqual([callback, cardPath, threadPath, cardPath]);
+  expect(drawn().at(-1)?.content).toStartWith("형 선택: **1. First** · ");
+  expect(archived).toBe(false);
 });
 
 test("a stopping intake gives up a waiting edit", async () => {

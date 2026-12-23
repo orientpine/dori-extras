@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 
 import { defaultDiscordWords } from "../src/config.ts";
 import { Discord } from "../src/messenger/discord.ts";
@@ -28,12 +28,20 @@ const card = (disabled: boolean) => [{ type: 17, components: [{ type: 9, accesso
 test.each([
   ["its buttons locked", card(true)],
   ["folded into text", [{ type: 17, components: [{ type: 10, content: "✅ **Q1** Ship?\n→ **1. Yes**" }] }]],
-])("a card dori-tools intake answered (%s) is neither repainted nor logged as closed", async (_shape, posted) => {
+])("a card dori-tools intake answered (%s) is not repainted, is logged as answered, and a second resolve finds it", async (_shape, posted) => {
   const { cards, store, methods } = await setup(posted);
   expect(await cards.resolve("Q1")).toBe("kept");
   expect(methods).toEqual(["POST", "GET"]);
-  expect(existsSync(store.answersFile)).toBe(false);
+  expect(JSON.parse(readFileSync(store.answersFile, "utf8"))).toMatchObject({ id: "Q1", answer: "answered", answerKind: "reply" });
   expect(store.all()).toEqual([]);
+  expect(await cards.resolve("Q1")).toBe("already");
+});
+
+test("--answer on a card dori-tools intake answered is logged without repainting the card", async () => {
+  const { cards, store, methods } = await setup(card(true));
+  expect(await cards.resolve("Q1", "Yes, today")).toBe("kept");
+  expect(methods).toEqual(["POST", "GET"]);
+  expect(JSON.parse(readFileSync(store.answersFile, "utf8"))).toMatchObject({ id: "Q1", answer: "Yes, today", answerKind: "reply" });
 });
 
 test("a card still open is closed without an answer", async () => {

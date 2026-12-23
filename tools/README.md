@@ -239,6 +239,7 @@ green with a ✅ (the write-my-own button for an answer in words), and the last
 line reads `형 선택: <choice> · <MM-DD HH:MM, KST>`. The bot edits the card
 itself, so a refused interaction callback does not leave it looking open; an
 edit Discord fails (no answer, 429 or 5xx) is tried again for about 2.5 minutes.
+A card in an archived thread is edited after the thread is opened.
 The answer is recorded and handed off first, whatever the edit does.
 
 To redraw cards answered earlier, or one whose edit never got through:
@@ -248,7 +249,8 @@ bun src/cards/main.ts refold --since 2026-12-23T00:00:00Z [--id Q1080] [--apply]
 ```
 
 Without `--apply` it only lists them: `still-open` (looks unanswered),
-`text-only` (the older folded form) or `shown`. Recorded answers do not change.
+`text-only` (the older folded form) or `shown`. Recorded answers do not change,
+and a thread opened for the edit is archived again.
 Cards of the egress gate (`QG…`) are another bot's messages and are left out.
 
 For cutover, set `DORI_TOOLS_FORK_CARDS` to the fork's card directory. Owner

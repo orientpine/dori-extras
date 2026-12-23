@@ -486,7 +486,7 @@ export class QuestionCards {
   // with the given answer, or reads words.closed when there is none: the edit goes first, so a failed edit keeps the
   // question for another try, then the answer is logged and the question forgotten. Its thread is re-checked: working once none of its
   // questions is open. A card already folded by a tap is not edited again; a question resolved before changes nothing.
-  // dori-tools intake answers cards without writing this store, so the posted card says whether the owner picked.
+  // dori-tools intake answers cards without writing this store, so the posted card says whether the owner picked; such a card is logged (answer, else words.answered) but not repainted.
   async resolve(id: string, answer?: string): Promise<Resolved | null> {
     const release = await this.claimed(id);
     try {
@@ -499,15 +499,16 @@ export class QuestionCards {
   private async resolveClaimed(id: string, answer?: string): Promise<Resolved | null> {
     const q = this.store.get(id);
     if (!q) return this.store.logged(id) ? "already" : null;
-    if (q.status !== "open" || (q.message && (await answeredOnDiscord(this.dc, q.channel, q.message)))) {
+    const given = guardText(answer ?? "").trim(), at = this.at();
+    const picked = q.status === "open" && !!q.message && (await answeredOnDiscord(this.dc, q.channel, q.message));
+    if (q.status !== "open" || picked) {
+      if (picked) this.store.answer(id, given || this.settings.words.answered, "reply", at);
       this.store.resolve(id);
-      if (q.status === "open" && q.thread) await this.mark(q.thread, "working");
+      if (picked && q.thread) await this.mark(q.thread, "working");
       return "kept";
     }
-    const given = guardText(answer ?? "").trim();
     const value = given || this.settings.words.closed;
     const kind: AnswerKind = given ? "reply" : "closed";
-    const at = this.at();
     if (q.message) await this.edit(q.channel, q.message, { components: this.card({ ...q, status: "answered", answer: value, answerKind: kind, answeredAt: at }) });
     this.store.answer(id, value, kind, at);
     this.store.resolve(id);

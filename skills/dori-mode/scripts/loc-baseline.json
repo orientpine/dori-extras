@@ -5,7 +5,7 @@
   "src/heavy-mem.ts": 251,
   "src/heavy-spread.ts": 554,
   "src/merge-gate.ts": 451,
-  "src/messenger/discord-cards.ts": 619,
+  "src/messenger/discord-cards.ts": 620,
   "src/messenger/discord-listener.ts": 585,
   "src/state-backup.ts": 428,
   "src/state-git.ts": 356,

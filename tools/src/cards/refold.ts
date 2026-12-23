@@ -23,7 +23,7 @@ export async function refold(since: Date, apply: boolean, only: readonly string[
       const shown = buttons(message.components);
       const state = !shown.length ? "text-only" : shown.every((button) => button.disabled) ? "shown" : "still-open";
       const answer = "pick" in choice ? `pick=${choice.pick} ${card.options[choice.pick - 1]}` : `text=${choice.text}`;
-      if (state !== "shown" && apply) await editCard(card, answeredCard(card, choice, at, fork));
+      if (state !== "shown" && apply) await editCard(card, answeredCard(card, choice, at, fork), { rearchive: true });
       lines.push(`${state === "shown" ? "SKIP" : apply ? "REFOLDED" : "WOULD"} ${where} ${state} ${answer.replaceAll("\n", " ")}`);
     } catch (error) {
       lines.push(`FAILED ${where} ${error instanceof Error ? error.message : "unknown"}`);
