@@ -128,7 +128,7 @@ for (const [why, thread] of [
   ["non-thread channel's", { id: old, name: "일반", type: 0, parent_id: other }],
   ["missing", { id: other, name: "없는 스레드" }],
 ] as const) {
-  test(`a ${why} Thread line is refused and the lane falls back to a new thread`, async () => {
+  test(`a ${why} Thread line is refused, opens nothing and tells the lead`, async () => {
     using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
     lane(home.path, "job", `# 새 도구\nThread: ${old}\n목표: 검증해.`);
     const { rest, posts } = fake(undefined, [thread]);
@@ -136,14 +136,15 @@ for (const [why, thread] of [
 
     await provision({ home: home.path, channel, guild }, rest, undefined, notify);
 
-    expect(posts.map(post => post.path)).toEqual([`/channels/${channel}/threads`, `/channels/${id}/messages`]);
-    expect(sent).toEqual([`[REPORT] lane-threads: new lane thread ${id} for job (no related thread found)`]);
+    expect(posts).toEqual([]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toStartWith(`[REPORT] lane-threads: no thread opened for job: Thread: ${old} was refused (`);
   });
 }
 
 test.each([
   ["reopen", { patchStatus: 403, archivedAt: Date.now() - 86_400_000 }, "cannot reopen", [`/channels/${old}`]],
-] as const)("a named thread that refuses the %s falls through to a new thread and leaves no pending write", async (_step, refusal, why, tried) => {
+] as const)("a named thread that refuses the %s opens no other thread and leaves no pending write", async (_step, refusal, why, tried) => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
   lane(home.path, "job", `# 새 도구\nThread: ${old}\n목표: 검증해.`);
   const { rest, posts } = fake(undefined, [{ id: old, name: "읽기 전용", parent_id: other, ...refusal }]);
@@ -152,19 +153,19 @@ test.each([
   try {
     await provision({ home: home.path, channel, guild }, rest, undefined, notify);
     expect(log.mock.calls.map(call => String(call[0]))).toEqual([
-      `LANE_THREAD_LINE_REJECTED job ${old} ${why}`, `LANE_THREAD_BOUND job ${id} via=new`,
+      `LANE_THREAD_LINE_REJECTED job ${old} ${why}`, "LANE_THREAD_UNTITLED job",
     ]);
   } finally {
     log.mockRestore();
   }
-  expect(posts.map(post => post.path)).toEqual([...tried, `/channels/${channel}/threads`, `/channels/${id}/messages`]);
-  expect(bound(home.path, "job")).toBe(id);
+  expect(posts.map(post => post.path)).toEqual([...tried]);
+  expect(existsSync(join(home.path, "lane-thread-map.json"))).toBe(false);
   expect(existsSync(join(home.path, "lane-thread-map.json.pending"))).toBe(false);
 });
 
 test("Thread: new: a related open thread name is reused instead of opening one", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "kins-v3", "Thread: new\n# KINS v3 로컬 LLM 비교\n목표: 덱을 만들어.");
+  lane(home.path, "kins-v3", "Thread: new KINS v3 로컬 LLM 비교\n# KINS v3 로컬 LLM 비교\n목표: 덱을 만들어.");
   const { rest, posts } = fake(undefined, [
     { id: other, name: "통화" },
     { id: old, name: "로컬 LLM" },
@@ -215,7 +216,8 @@ test("no Thread line: no request, no binding, even beside a related thread", asy
 
 test.each([
   ["no Thread line", "", undefined],
-  ["Thread: new", "Thread: new\n", id],
+  ["Thread: new with a title", "Thread: new 시험 도구\n", id],
+  ["Thread: new without a title", "Thread: new\n", undefined],
   ["a real thread id", `Thread: ${old}\n`, old],
   ["a mentioned thread id", `Thread: <#${old}>\n`, old],
   ["the lane channel id", `Thread: ${channel}\n`, undefined],
@@ -232,7 +234,7 @@ test.each([
 
 test("first message of a recently archived thread matches; week-old archives are ignored", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere-eval", "Thread: new\n# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere-eval", "Thread: new Cohere 음성 평가\n# Cohere 음성 평가\n목표: 비교해.");
   const { rest, posts } = fake(undefined, [
     { id: other, name: "Cohere 음성", archivedAt: Date.now() - 8 * 86_400_000 },
     { id: old, name: "통화", archivedAt: Date.now() - 3_600_000, first: "Cohere 음성 시험" },
@@ -246,34 +248,34 @@ test("first message of a recently archived thread matches; week-old archives are
 
 test("a matched archived thread that refuses the reopen is skipped for a new thread", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere-eval", "Thread: new\n# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere-eval", "Thread: new Cohere 음성 평가\n# Cohere 음성 평가\n목표: 비교해.");
   const { rest, posts } = fake(undefined, [
     { id: old, name: "Cohere 음성", archivedAt: Date.now() - 3_600_000, patchStatus: 403 },
   ]);
 
   await provision({ home: home.path, channel, guild }, rest, undefined, notes().notify);
 
-  expect(posts.map(post => post.path)).toEqual([`/channels/${old}`, `/channels/${channel}/threads`, `/channels/${id}/messages`]);
+  expect(posts.map(post => post.path)).toEqual([`/channels/${old}`, `/channels/${channel}/threads`]);
   expect(bound(home.path, "cohere-eval")).toBe(id);
 });
 
 test("a thread that refused the reopen is not tried again by a later lane of the same run", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere-a", "Thread: new\n# Cohere 음성 평가\n목표: 비교해.");
-  lane(home.path, "cohere-b", "Thread: new\n# Cohere 음성 품질 비교\n목표: 비교해.");
+  lane(home.path, "cohere-a", "Thread: new Cohere 음성 평가\n# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere-b", "Thread: new Cohere 음성 품질 비교\n# Cohere 음성 품질 비교\n목표: 비교해.");
   const { rest, posts } = fake(undefined, [
     { id: old, name: "Cohere 음성 품질", archivedAt: Date.now() - 3_600_000, patchStatus: 403 },
   ]);
 
   await provision({ home: home.path, channel, guild }, rest, undefined, notes().notify);
 
-  expect(posts.map(post => post.path)).toEqual([`/channels/${old}`, `/channels/${channel}/threads`, `/channels/${id}/messages`]);
+  expect(posts.map(post => post.path)).toEqual([`/channels/${old}`, `/channels/${channel}/threads`]);
   expect([bound(home.path, "cohere-a"), bound(home.path, "cohere-b")]).toEqual([id, id]);
 });
 
 test("a Thread line naming a thread that already refused the reopen in this run is not patched again", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere-a", "Thread: new\n# Cohere 음성 품질\n목표: 비교해.");
+  lane(home.path, "cohere-a", "Thread: new Cohere 음성 품질\n# Cohere 음성 품질\n목표: 비교해.");
   lane(home.path, "cohere-b", `# 다른 일\nThread: ${old}\n목표: 해.`);
   const { rest, posts } = fake(undefined, [
     { id: old, name: "Cohere 음성 품질", archivedAt: Date.now() - 3_600_000, patchStatus: 403 },
@@ -287,8 +289,8 @@ test("a Thread line naming a thread that already refused the reopen in this run 
 
 test("a thread reopened for one lane is not reopened again for the next lane of the same run", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere-a", "Thread: new\n# Cohere 음성 평가\n목표: 비교해.");
-  lane(home.path, "cohere-b", "Thread: new\n# Cohere 음성 품질 비교\n목표: 비교해.");
+  lane(home.path, "cohere-a", "Thread: new Cohere 음성 평가\n# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere-b", "Thread: new Cohere 음성 품질 비교\n# Cohere 음성 품질 비교\n목표: 비교해.");
   const { rest, posts } = fake(undefined, [{ id: old, name: "Cohere 음성 품질", archivedAt: Date.now() - 3_600_000 }]);
 
   await provision({ home: home.path, channel, guild }, rest, undefined, notes().notify);
@@ -299,8 +301,8 @@ test("a thread reopened for one lane is not reopened again for the next lane of 
 
 test("two related lanes in one run share the thread the first one opened", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "deck-a", "Thread: new\n# KINS 발표 수정\n목표: 고쳐.");
-  lane(home.path, "deck-b", "Thread: new\n# KINS 발표 그림\n목표: 그려.");
+  lane(home.path, "deck-a", "Thread: new KINS 발표 수정\n# KINS 발표 수정\n목표: 고쳐.");
+  lane(home.path, "deck-b", "Thread: new KINS 발표 그림\n# KINS 발표 그림\n목표: 그려.");
   const { rest, posts } = fake();
   const { sent, notify } = notes();
 
@@ -324,17 +326,17 @@ test("a finance lane joins its related thread like any other lane", async () => 
 
 test("category-named threads are never candidates, even when their first message overlaps", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "deck", "Thread: new\n# KINS 발표 자료\n목표: 고쳐.");
+  lane(home.path, "deck", "Thread: new KINS 발표 자료\n# KINS 발표 자료\n목표: 고쳐.");
   const { rest, posts } = fake(undefined, [{ id: old, name: "회사 업무 정리", first: "KINS 발표 자료" }]);
 
   await provision({ home: home.path, channel, guild }, rest);
 
-  expect(posts.map(post => post.path)).toEqual([`/channels/${channel}/threads`, `/channels/${id}/messages`]);
+  expect(posts.map(post => post.path)).toEqual([`/channels/${channel}/threads`]);
 });
 
 test("a refused first message scores nothing and the scan goes on", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere", "Thread: new\n# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere", "Thread: new Cohere 음성 평가\n# Cohere 음성 평가\n목표: 비교해.");
   const { rest, posts } = fake(undefined, [
     { id: other, name: "지워진 스레드", firstStatus: 403 },
     { id: old, name: "통화", first: "Cohere 음성 시험" },
@@ -348,7 +350,7 @@ test("a refused first message scores nothing and the scan goes on", async () => 
 
 test("a server error on a first message stops the run before any write", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "cohere", "Thread: new\n# Cohere 음성 평가\n목표: 비교해.");
+  lane(home.path, "cohere", "Thread: new Cohere 음성 평가\n# Cohere 음성 평가\n목표: 비교해.");
   const { rest, posts } = fake(undefined, [{ id: old, name: "통화", firstStatus: 503 }]);
 
   await expect(provision({ home: home.path, channel, guild }, rest)).rejects.toThrow("(503)");
@@ -357,7 +359,7 @@ test("a server error on a first message stops the run before any write", async (
 
 test("first-message lookups stop at 30 per run, newest threads first", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "deck", "Thread: new\n# KINS 발표 자료\n목표: 고쳐.");
+  lane(home.path, "deck", "Thread: new KINS 발표 자료\n# KINS 발표 자료\n목표: 고쳐.");
   const many = Array.from({ length: 35 }, (_, i) => ({ id: `7234567890123456${String(i).padStart(2, "0")}`, name: `스레드${i}` }));
   const { rest, reads } = fake(undefined, many);
 
@@ -377,12 +379,12 @@ async function logged(stream: "log" | "error", body: () => Promise<void>): Promi
 
 test("a one-word thread name or first message does not capture an unrelated lane", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "rename", "Thread: new\n# 통화 녹음 파일 이름 바꾸기\n목표: 바꿔.");
+  lane(home.path, "rename", "Thread: new 통화 녹음 파일 이름 바꾸기\n# 통화 녹음 파일 이름 바꾸기\n목표: 바꿔.");
   const { rest, posts } = fake(undefined, [{ id: old, name: "통화", first: "통화" }]);
 
   await provision({ home: home.path, channel, guild }, rest);
 
-  expect(posts.map(post => post.path)).toEqual([`/channels/${channel}/threads`, `/channels/${id}/messages`]);
+  expect(posts.map(post => post.path)).toEqual([`/channels/${channel}/threads`]);
 });
 
 // 2026-12-14: portal-approvals-1214 named the lane channel in its Thread line and got an empty "회사 업무 정리" thread.
@@ -419,7 +421,7 @@ test("a sensitive lane with a valid Thread line binds to that thread and posts n
 
 test("a failed lead notice keeps the new binding and logs LANE_THREAD_NOTIFY_ERROR", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "job", "Thread: new\n# 새 도구\n목표: 검증해.");
+  lane(home.path, "job", "Thread: new 새 도구\n# 새 도구\n목표: 검증해.");
   const { rest } = fake();
 
   const lines = await logged("error", () => provision({ home: home.path, channel, guild }, rest, undefined,
@@ -431,14 +433,14 @@ test("a failed lead notice keeps the new binding and logs LANE_THREAD_NOTIFY_ERR
 
 test("the entry point provisions without lead-handoff configuration", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "job", "Thread: new\n# 새 도구\n목표: 검증해.");
+  lane(home.path, "job", "Thread: new 새 도구\n# 새 도구\n목표: 검증해.");
   const { transport, posts } = fake();
   const env = { DORI_HOME: home.path, DORI_DISCORD_TOKEN: "fake", DORI_DISCORD_CHANNEL: channel, DORI_DISCORD_GUILD: guild };
 
   const lines = await logged("error", () => run(["check"], env, transport));
 
   expect(bound(home.path, "job")).toBe(id);
-  expect(posts).toHaveLength(2);
+  expect(posts).toHaveLength(1);
   expect(lines).toHaveLength(1);
   expect(lines[0]).toStartWith(`LANE_THREAD_NOTIFY_ERROR job ${id} set DORI_HOME and DORI_UPSTREAM_CLI`);
 });
@@ -454,7 +456,7 @@ test("reviewed openers keep the old path: no matching, one new thread per group"
   expect(reads).toEqual([`/channels/${channel}`]);
 });
 
-test("discovers open lane, publishes only the goal's first sentence, and leaves intake map alone on rerun", async () => {
+test("discovers open lane, publishes only the title on its Thread line, and leaves intake map alone on rerun", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
   mkdirSync(join(home.path, "lanes"));
   mkdirSync(join(home.path, "briefs"));
@@ -463,7 +465,7 @@ test("discovers open lane, publishes only the goal's first sentence, and leaves 
   for (const [key, status] of [["new-work", "working"], ["finished", "done"], ["missing", "lost"]]) {
     writeFileSync(join(home.path, "lanes", `${key}.json`), JSON.stringify({ key, status }));
   }
-  writeFileSync(join(home.path, "briefs", "new-work.md"), "Thread: new\n# 새 도구\n\n## [목표]\n검증을 추가해. 이 문장은 올리지 마.\n");
+  writeFileSync(join(home.path, "briefs", "new-work.md"), "Thread: new 새 도구\n# 새 도구\n\n## [목표]\n검증을 추가해. 이 문장은 올리지 마.\n");
   const dest = { home: home.path, channel, guild };
   const { rest, posts } = fake();
 
@@ -473,7 +475,6 @@ test("discovers open lane, publishes only the goal's first sentence, and leaves 
   const map = join(home.path, "lane-thread-map.json");
   expect(posts).toEqual([
     { path: `/channels/${channel}/threads`, body: { type: 11, name: "새 도구" } },
-    { path: `/channels/${id}/messages`, body: { content: "새 도구 — 검증을 추가해.", allowed_mentions: { parse: [] }, flags: 4 } },
   ]);
   expect(JSON.parse(readFileSync(map, "utf8"))).toEqual({
     "new-work": { threadId: id, name: "새 도구", createdAt: expect.any(Number) },
@@ -482,66 +483,21 @@ test("discovers open lane, publishes only the goal's first sentence, and leaves 
   expect(readFileSync(intake, "utf8")).toBe(`{"${id}":100}`);
 });
 
-// 2026-12-24: the Discord link in xmas-dreamworld's goal made it "personal" and its thread was named "개인 업무 정리".
-test.each([
-  ["the owner's words, without the link and path",
-    'Thread: new\n\n[목표] 형 지시(https://discord.com/channels/1/2/3, 그림 /home/a/b.png): "웹 기반 게임을 만들어줘. 누구나 주소만 있으면 돼."\n참고.',
-    "웹 기반 게임을 만들어줘.", "웹 기반 게임을 만들어줘."],
-  ["the title on the Thread line", "Thread: new 크리스마스 초현실 풍경 웹 게임\n\n[목표] 게임을 만들어. 끝.",
-    "크리스마스 초현실 풍경 웹 게임", "크리스마스 초현실 풍경 웹 게임 — 게임을 만들어."],
-  ["the lead's title, with a confidential goal kept out", "Thread: new 연금 표 고치기\n\n[목표] 고객 이름 예시를 확인해.",
-    "연금 표 고치기", undefined],
-  ["a lead's title that only ends like an old fixed name", "Thread: new 4분기 회사 업무 정리\n\n목표: 표를 고쳐.",
-    "4분기 회사 업무 정리", "4분기 회사 업무 정리 — 표를 고쳐."],
-  ["the goal without a quoted path", "Thread: new\n목표: `/home/a/b.png` 그림을 고쳐.", "그림을 고쳐.", "그림을 고쳐."],
-  ["the goal without a short home path", "Thread: new\n목표: ~/notes.md 그림을 고쳐.", "그림을 고쳐.", "그림을 고쳐."],
-  ["a goal that starts with a Markdown link, up to the next section", "Thread: new\n목표:\n[문서](https://example.com/a) 그림을 고쳐.\n[제약] 회사 이름 금지.",
-    "[문서] 그림을 고쳐.", "[문서] 그림을 고쳐."],
-  ["the lead's title, with the goal of a confidential heading kept out", "Thread: new 표 고치기\n# 고객 계좌 정리\n목표: 홍길동 번호를 고쳐.",
-    "표 고치기", undefined],
-  ["the goal under a level-one goal heading", "Thread: new\n# 목표\n게임을 만들어.", "게임을 만들어.", "게임을 만들어."],
-  ["the goal without a Korean link or a path after a colon", "Thread: new\n목표: https://ko.wikipedia.org/wiki/크리스마스 그림:/home/a/b.png 을 고쳐.",
-    "그림: 을 고쳐.", "그림: 을 고쳐."],
-  ["the goal, not the note on its marker", "Thread: new\n## 목표 (한 줄)\n게임을 만들어.", "게임을 만들어.", "게임을 만들어."],
-  ["the first goal line with words", "Thread: new\n목표: https://example.com/a\n그림을 고쳐.", "그림을 고쳐.", "그림을 고쳐."],
-] as const)("a new thread is named by %s", async (_case, brief, name, line) => {
+// 2026-12-24: the link in xmas-dreamworld's goal made it "personal" and its thread was named "개인 업무 정리".
+test("a new thread carries the lead's title and nothing else from the brief", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "job", brief);
+  lane(home.path, "job", 'Thread: new 크리스마스 풍경 웹 게임\n# 비공개 제목\n[목표] 지시(https://discord.com/channels/1/2/3): "고객 계좌를 확인해."');
   const { rest, posts } = fake();
 
   await provision({ home: home.path, channel, guild }, rest);
 
-  expect(posts.map(entry => entry.body)).toEqual([
-    { type: 11, name },
-    ...(line ? [{ content: line, allowed_mentions: { parse: [] }, flags: 4 }] : []),
-  ]);
+  expect(posts).toEqual([{ path: `/channels/${channel}/threads`, body: { type: 11, name: "크리스마스 풍경 웹 게임" } }]);
 });
 
 test.each([
-  ["confidential", "Thread: new\n# 비공개 연금 123456\n목표: 고객 이름 예시를 확인해."],
-  ["goal labelled in a later sentence, so its", "Thread: new\n목표: 홍길동 급여표를 고쳐. 비공개."],
-  ["goal labelled before the quote, so its", 'Thread: new\n목표: 비공개 지시: "홍길동 급여표를 고쳐."'],
-  ["goal labelled inside a link's brackets, so its", 'Thread: new\n목표: 형 지시(비공개, https://example.com/a): "홍길동 급여표를 고쳐."'],
-  ["goal labelled right after a link, so its", 'Thread: new\n목표: 형 지시(https://example.com/a,비공개): "홍길동 급여표를 고쳐."'],
-  ["goal with a confidential word before its quote, so its", 'Thread: new\n목표: 고객 요청: "홍길동 급여표를 고쳐."'],
-  ["goal labelled on a link-only line, so its", "Thread: new\n목표: (비공개 https://example.com/a)\n홍길동 급여표를 고쳐."],
-  ["heading over a goal line that starts with a label, so its", "Thread: new\n# 홍길동 급여표\n목표:\n[비공개] 급여표를 고쳐."],
-  ["goal labelled on a later line, so its", "Thread: new\n목표: 홍길동 급여표를 고쳐.\n비공개."],
-  ["heading over a goal of only a labelled link, so its", "Thread: new\n# 홍길동 급여표\n목표: (비공개 https://example.com/a)"],
-  ["heading over a goal with a confidential word, so its", "Thread: new\n# 홍길동 급여표\n목표: 고객 계좌를 확인해."],
-  ["heading over a goal of only a confidential link, so its", "Thread: new\n# 홍길동 급여표\n목표: (고객 https://example.com/a)"],
-  ["heading over a labelled goal below a line that only starts like one, so its", "Thread: new\n# 홍길동 급여표\n목표일은 12월 30일\n[목표] 비공개. 표를 고쳐."],
-  ["heading over a goal marker with a label, so its", "Thread: new\n# 홍길동 급여표\n## 목표 (비공개)\n급여표를 고쳐."],
-  ["goal marker with a label, so its", "Thread: new\n목표(비공개): 홍길동 급여표를 고쳐."],
-  ["heading over a goal that starts with a confidential bracket, so its", "Thread: new\n# 홍길동 급여표\n목표:\n[고객 A] 계좌를 고쳐."],
-  ["goal whose quoted words also stand before a confidential word, so its", 'Thread: new\n목표: 표 정리, 고객 요청: "표 정리"'],
-  ["heading that starts with 목표 over a labelled goal, so its", "Thread: new\n# 목표 달성률 홍길동 급여표\n[목표] 비공개. 표를 고쳐."],
-  ["heading that starts with 목표 over a labelled goal section, so its", "Thread: new\n# 목표 달성률 홍길동 급여표\n## 목표\n비공개. 표를 고쳐."],
-  ["heading over a labelled goal, so its", "Thread: new\n# 홍길동 급여표\n목표: 비공개. 표를 고쳐."],
-  ["missing", "Thread: new\n\n본문만 있어."],
-  ["only a link", "Thread: new\n목표: https://example.com/a"],
-  ["a fixed category name", "Thread: new 개인 일: 개인 업무 정리\n목표: 확인해."],
-])("a %s title opens no thread and tells the lead once per brief edit", async (_case, brief) => {
+  ["no title", 'Thread: new\n# 홍길동 급여표\n[목표] 지시(https://example.com/a): "표를 고쳐."'],
+  ["an old fixed name", "Thread: new 개인 일: 개인 업무 정리\n목표: 확인해."],
+])("a Thread: new line with %s opens no thread and tells the lead once per brief edit", async (_case, brief) => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
   const dest = { home: home.path, channel, guild };
   lane(home.path, "job", brief);
@@ -555,25 +511,13 @@ test.each([
   expect(posts).toEqual([]);
   expect(sent).toHaveLength(1);
   expect(sent[0]).toStartWith("[REPORT] lane-threads: no thread opened for job:");
+  expect(sent[0]).not.toContain("급여표");
 
-  lane(home.path, "job", "Thread: new 새 도구 만들기\n목표: 검증해.");
+  lane(home.path, "job", "Thread: new 4분기 회사 업무 정리\n목표: 표를 고쳐.");
   await provision(dest, rest, undefined, notify);
 
-  expect(posts[0]?.body).toEqual({ type: 11, name: "새 도구 만들기" });
+  expect(posts.map(post => post.body)).toEqual([{ type: 11, name: "4분기 회사 업무 정리" }]);
   expect(bound(home.path, "job")).toBe(id);
-});
-
-test("an untitled brief names its new thread by the goal's first sentence and posts that sentence", async () => {
-  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  lane(home.path, "job", "Thread: new\nPlacement: none\n\n[목표] 검증 도구를 추가해. 이 문장은 올리지 마.");
-  const { rest, posts } = fake();
-
-  await provision({ home: home.path, channel, guild }, rest);
-
-  expect(posts.map(entry => entry.body)).toEqual([
-    { type: 11, name: "검증 도구를 추가해." },
-    { content: "검증 도구를 추가해.", allowed_mentions: { parse: [] }, flags: 4 },
-  ]);
 });
 
 test("reviewed group shares one binding and receives only one opener with an unexpanded old link", async () => {

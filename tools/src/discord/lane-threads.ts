@@ -231,11 +231,12 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
     if (existing.every(Boolean)) continue;
     if (existing.some(Boolean)) throw new Error("reviewed group is partly bound; reconcile before retrying");
 
-    const refuse = (why: string) => console.log(`LANE_THREAD_LINE_REJECTED ${job.keys.join(",")} ${job.thread} ${why}`);
-    /**
-     * Binds the lane. Only a thread opened here gets the opener: an existing thread is the owner's conversation.
-     * The log is the record.
-     */
+    let refused = "";
+    const refuse = (why: string) => {
+      refused = `Thread: ${job.thread} was refused (${why}) and `;
+      console.log(`LANE_THREAD_LINE_REJECTED ${job.keys.join(",")} ${job.thread} ${why}`);
+    };
+    /** Binds the lane. Only a reviewed import has an opener to post. The log is the record. */
     const deliver = async (route: Route): Promise<void> => {
       const binding = { threadId: route.id, name: route.name || job.name || route.id, createdAt: Date.now() };
       if (route.via === "new" && job.line) {
@@ -290,8 +291,8 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
         console.log(`LANE_THREAD_UNTITLED ${keys}`);
         if (!notify) continue;
         try {
-          await notify(`[REPORT] lane-threads: no thread opened for ${keys}: its brief has no title that can be posted. ` +
-            `Put "Thread: new <title>" (or Thread: <id>, Thread: none) in ${join(dest.home, "briefs", `${keys}.md`)}`, "lane-threads");
+          await notify(`[REPORT] lane-threads: no thread opened for ${keys}: ${refused}its brief has no "Thread: new <title>" line. ` +
+            `Write the title (or Thread: <id>, Thread: none) in ${join(dest.home, "briefs", `${keys}.md`)}`, "lane-threads");
           for (const key of job.keys) untitled[key] = digest;
           save(untitledFile, untitled);
         } catch (error) {

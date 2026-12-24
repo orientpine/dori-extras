@@ -18,9 +18,9 @@ export function threadless(brief: string, channel?: string): boolean {
 
 export type Opener = {
   readonly keys: readonly string[];
-  /** The work's real title. Without one no thread is opened and the lead is told. */
+  /** The title the lead wrote on the `Thread: new` line. Without one no thread is opened and the lead is told. */
   readonly name?: string;
-  /** First message of a new thread; without one nothing is posted. */
+  /** First message of a new thread (reviewed imports only). */
   readonly line?: string;
   readonly link?: string;
   /** `Thread: <id>` from the brief: post into that thread instead of opening one. */
@@ -31,16 +31,6 @@ export type Opener = {
   readonly digest?: string;
 };
 
-/** Text taken from a brief by rule is not published when it matches; the lead's own `Thread: new <title>` is. */
-const confidential = new RegExp([
-  "finance|pension|valuation|bank|payment|payroll|재정|연금|금융|투자|계좌|지급|비용|금액|세금",
-  "company|business|client|portal|isd-update|회사|고객|거래처|사내|포털|기밀|업무 메일",
-  "private|personal|family|password|secret|credential|token|e-?mail|개인|가족|사적|비공개|비밀|메일|전화번호|주소|진료|\\S+@\\S+",
-].join("|"), "i");
-
-/** A label anywhere in the heading or goal keeps all of it private, not only the sentence that holds the label. */
-const labelled = /비공개|기밀|confidential|(?<!\p{L})(?:회사|재정|개인|private)(?!\p{L})/iu;
-
 /** Fixed names this tool gave threads before 2026-12-24. They say nothing about the work: never a title, never a match. */
 export const placeholder = (name: string): boolean =>
   /^(?:[✅🔄🔔⏳]\s*)?(?:(?:재정|회사|개인) 일: ?)?(?:재정 업무 확인|회사 업무 정리|개인 업무 정리|새 작업)$/u.test(name);
@@ -49,56 +39,21 @@ function clean(value: string, max: number): string {
   return [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim()].slice(0, max).join("");
 }
 
-/** For the confidentiality checks: stops at Korean text, so a label glued to a link still counts. */
-const link = /<?https?:\/\/[^\s<>()"'`,\u0080-\uffff]+>?/gi;
-
-/** Brief text without links and file paths, or the brackets that hold them. */
-function prose(value: string): string {
-  return value.replace(/\([^()]*(?:https?:\/\/|[~/][\w.-]*\/)[^()]*\)/gi, "")
-    .replace(/<?https?:\/\/[^\s<>()"'`,]+>?/gi, "").replace(/(^|[\s`"'“‘([<:=,])(?:~\/|\/[\w.-]+\/)[^\s`"'”’)\]>]*/g, "$1")
-    .replace(/``|""|''|“”|‘’|\(\)|\[\]|<>/g, "").trim();
-}
-
-/** `목표:`, `[목표]`, `**목표**` or `목표 (note)`; not a line that only starts with the word, like `목표 시점은`. */
-const marker = String.raw`(?:\*\*)?(?:\[목표\]|목표(?=\*\*|[ \t]*(?:[(:：]|$)))(?:\*\*)?`;
-const headingLine = new RegExp(String.raw`^\s*#(?!#)(?![ \t]*${marker})[ \t]+(.+)$`, "m");
-/** Group 1 is a note on the marker, `목표 (비공개)`: checked, never part of a name. */
-const goalLine = new RegExp(String.raw`^[ \t]*(?:#{1,6}[ \t]+)?${marker}[ \t]*(\([^()\n]*\))?(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*(.*)$`, "m");
-
+/** Brief text only finds a related thread; nothing from it is published, so a private brief cannot leak into a name. */
 export function fromBrief(key: string, brief: string): Opener {
-  const given = prose(/^[ \t]*Thread:[ \t]*new[ \t]+(\S.*)$/im.exec(brief)?.[1] ?? "");
-  const heading = headingLine.exec(brief)?.[1] ?? "";
-  const title = prose(heading);
-  const goal = goalLine.exec(brief);
-  const lines = goal ? [goal[2] ?? "", ...brief.slice(goal.index + goal[0].length).split(/\r?\n/)] : [];
-  // The first goal line that says something once its links are gone.
-  const chosen = lines.findIndex(line => prose(line));
-  // The goal ends at a heading or, after that line, at a `[section]` marker; `[비공개]` and `[text](link)` are part of it.
-  const end = lines.findIndex((line, i) => {
-    const section = /^\s*\[([^\]]*)\](?!\()/.exec(line)?.[1];
-    return i > 0 && (/^\s*#/.test(line) || i > chosen && section !== undefined && !labelled.test(section));
-  });
-  const section = lines.slice(0, end < 0 ? undefined : end);
-  const paragraph = prose(section[chosen] ?? "");
-  // `형 지시: "..."`: the owner's own words are the goal.
-  const request = /^[^"“:：]{0,40}[:：]\s*["“]([^"”]+)/u.exec(paragraph)?.[1]?.trim() || paragraph;
-  const sentence = /^(.*?[.!?。！？])(?:\s|$)/u.exec(request)?.[1] ?? request;
-
+  const name = clean(/^[ \t]*Thread:[ \t]*new[ \t]+(\S.*)$/im.exec(brief)?.[1] ?? "", 90);
+  const title = /^\s*#(?!#)[ \t]+(.+)$/m.exec(brief)?.[1]?.trim() ?? "";
+  const goal = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:\[목표\]|목표)(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*(.*)$/m.exec(brief);
+  const next = goal && brief.slice((goal.index ?? 0) + goal[0].length)
+    .split(/\r?\n/).find(line => line.trim());
+  const paragraph = goal?.[1]?.trim() || (next && !/^#/.test(next.trim()) ? next.trim() : "");
   const thread = /^[ \t]*Thread:[ \t]*(?:<#)?(\d{17,20})>?[ \t]*$/im.exec(brief)?.[1];
-  const route = { ...(thread ? { thread } : {}), topic: `${key}\n${given}\n${title}\n${paragraph}` };
-  // Read as written, only links removed: brackets, paths and words before a quote still count. A label counts anywhere in
-  // the heading or goal; a confidential word in the key, the heading, or the goal up to the end of its first sentence.
-  // Either withholds both.
-  const source = [goal?.[1] ?? "", ...section].join("\n").replace(link, "");
-  const subject = heading.replace(link, "");
-  const at = source.lastIndexOf(sentence);
-  const withheld = labelled.test(`${subject}\n${source}`) ||
-    confidential.test(`${key}\n${subject}\n${at < 0 ? source : source.slice(0, at + sentence.length)}`);
-  const name = clean(given || (withheld ? "" : title || sentence), 90);
-  if (!name || placeholder(name)) return { keys: [key], ...route };
-  const summary = withheld ? "" : clean(sentence, 400);
-  const line = given || title ? summary && `${name} — ${summary}` : summary;
-  return { keys: [key], name, ...(line ? { line } : {}), ...route };
+  return {
+    keys: [key],
+    ...(name && !placeholder(name) ? { name } : {}),
+    ...(thread ? { thread } : {}),
+    topic: `${key}\n${title}\n${paragraph}`.replace(/https?:\/\/\S+/gi, " "),
+  };
 }
 
 export function parseOpeners(raw: unknown): Opener[] {
