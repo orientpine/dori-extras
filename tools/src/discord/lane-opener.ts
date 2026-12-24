@@ -49,33 +49,41 @@ function clean(value: string, max: number): string {
   return [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim()].slice(0, max).join("");
 }
 
+const link = /<?https?:\/\/[^\s<>()"'`,\u0080-\uffff]+>?/gi;
+
 /** Brief text without links and file paths, or the brackets that hold them. */
 function prose(value: string): string {
   return value.replace(/\([^()]*(?:https?:\/\/|[~/][\w.-]*\/)[^()]*\)/gi, "")
-    .replace(/<?https?:\/\/\S+/gi, "").replace(/(^|[\s`"'“‘([<])~?\/[\w.-]+\/[^\s`"'”’)\]>]*/g, "$1")
+    .replace(link, "").replace(/(^|[\s`"'“‘([<])(?:~\/|\/[\w.-]+\/)[^\s`"'”’)\]>]*/g, "$1")
     .replace(/``|""|''|“”|‘’|\(\)|\[\]|<>/g, "").trim();
 }
 
 export function fromBrief(key: string, brief: string): Opener {
   const given = prose(/^[ \t]*Thread:[ \t]*new[ \t]+(\S.*)$/im.exec(brief)?.[1] ?? "");
-  const title = prose(/^\s*#(?!#)[ \t]+(.+)$/m.exec(brief)?.[1] ?? "");
+  const heading = /^\s*#(?!#)[ \t]+(.+)$/m.exec(brief)?.[1] ?? "";
+  const title = prose(heading);
   const goal = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:\[목표\]|목표)(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*(.*)$/m.exec(brief);
   const below = goal ? brief.slice(goal.index + goal[0].length).split(/\r?\n/) : [];
   const end = below.findIndex(line => /^\s*[#[]/.test(line));
   // The first goal line that says something once its links are gone.
-  const paragraph = [goal?.[1] ?? "", ...below.slice(0, end < 0 ? undefined : end)].map(prose).find(Boolean) ?? "";
+  const lines = [goal?.[1] ?? "", ...below.slice(0, end < 0 ? undefined : end)];
+  const chosen = lines.findIndex(line => prose(line));
+  const paragraph = prose(lines[chosen] ?? "");
   // `형 지시: "..."`: the owner's own words are the goal.
   const request = /^[^"“:：]{0,40}[:：]\s*["“]([^"”]+)/u.exec(paragraph)?.[1]?.trim() || paragraph;
   const sentence = /^(.*?[.!?。！？])(?:\s|$)/u.exec(request)?.[1] ?? request;
 
   const thread = /^[ \t]*Thread:[ \t]*(?:<#)?(\d{17,20})>?[ \t]*$/im.exec(brief)?.[1];
   const route = { ...(thread ? { thread } : {}), topic: `${key}\n${given}\n${title}\n${paragraph}` };
-  // Checked before truncation, the label before the quote is taken out of its sentence.
-  const secret = labelled.test(`${title}\n${paragraph}`);
-  const derived = title || sentence;
-  const name = clean(given || (secret || confidential.test(derived) ? "" : derived), 90);
+  // Both checks read the brief as written, only links removed: brackets, paths and words before a quote still count.
+  const source = lines.slice(0, chosen < 0 ? undefined : chosen + 1).join("\n").replace(link, "");
+  const at = source.indexOf(sentence);
+  const secret = labelled.test(`${heading.replace(link, "")}\n${source}`);
+  const secretGoal = secret || confidential.test(at < 0 ? source : source.slice(0, at + sentence.length));
+  const secretName = title ? secret || confidential.test(heading.replace(link, "")) : secretGoal;
+  const name = clean(given || (secretName ? "" : title || sentence), 90);
   if (!name || placeholder(name)) return { keys: [key], ...route };
-  const summary = secret || confidential.test(sentence) ? "" : clean(sentence, 400);
+  const summary = secretGoal ? "" : clean(sentence, 400);
   const line = given || title ? summary && `${name} — ${summary}` : summary;
   return { keys: [key], name, ...(line ? { line } : {}), ...route };
 }

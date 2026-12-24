@@ -16,7 +16,8 @@ heading, else the first sentence of its goal (`목표` or `[목표]`; for
 A heading or goal that matches the company, finance or personal words in
 `lane-opener.ts` is never published by rule; the title on the `Thread: new` line
 is, because the lead wrote it for Discord. A label (`비공개`, `기밀`, `회사`, `재정`,
-`개인`) anywhere in the heading or that goal line withholds all of both. There are no fixed category names: with
+`개인`) anywhere in the heading or the goal down to that line withholds all of both. These
+checks read the brief as written, with only links removed. There are no fixed category names: with
 no usable title no thread is opened, the run logs `LANE_THREAD_UNTITLED <keys>` and
 the lead gets one line asking for a title (once per edit of the brief, kept in
 `$DORI_HOME/lane-thread-untitled.json`; until that edit the lane is not matched again).
