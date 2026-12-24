@@ -107,13 +107,13 @@ test("an owner DM sent while the socket is down is backfilled after reconnect an
     msg("1001", { channel_id: DM, guild_id: undefined }),
     msg("1002", { channel_id: DM, guild_id: undefined, author: { id: "555" } }),
     msg("1003", { channel_id: DM, guild_id: undefined, author: { id: OTHER_BOT, bot: true } }),
-    msg("1004", { channel_id: DM, guild_id: undefined, content: "", attachments: [{ url: "https://cdn.example/a.ogg", filename: "a.ogg" }] }),
+    msg("1004", { channel_id: DM, guild_id: undefined, content: "", attachments: [{ url: "https://cdn.example/1_.ogg", filename: "1_.ogg", title: "회의_1차" }] }),
   );
   t.reconnect();
   gw.push({ op: 0, s: 1, t: "READY", d: { user: { id: SELF } } });
   await listener.settled();
   expect(inbox().map((r) => [r.id, r.scope])).toEqual([["2000", "channel"], ["1001", "dm"], ["1004", "dm"]]);
-  expect(inbox().at(-1)?.transcript).toBe("test transcript");
+  expect(inbox().at(-1)).toMatchObject({ transcript: "test transcript", attachments: [{ filename: "회의_1차.ogg" }] });
   await restart().backfill();
   expect(calls().at(-1)).toBe(`GET /channels/${DM}/messages?after=1004&limit=100`);
   expect(JSON.parse(readFileSync(`${state.dir}/discord/backfill.json`, "utf8"))[DM]).toBe("1004");

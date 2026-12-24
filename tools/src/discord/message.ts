@@ -28,6 +28,8 @@ export type DiscordMessage = {
 
 export type Attachment = {
   readonly filename: string;
+  /** The uploaded name without its extension; Discord sends it when it stripped characters from `filename`. */
+  readonly title?: string;
   readonly url: string;
   readonly content_type?: string;
 };

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempDisposableSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { shadowHandoff } from "../src/inbox/contract.ts";
@@ -217,7 +217,7 @@ test("pair peers and watch alerts reach the lead as fork rows, but not unlisted 
     pairChannel: "40", pairBots: ["4", bot.id], watchChannels: ["41"], watchBots: ["5", bot.id],
   });
   using state = f.state;
-  const attachment = { filename: "sample.png", url: "https://cdn.discordapp.com/attachments/40/20/sample.png" };
+  const attachment = { filename: "1_.png", title: "시험_1회", url: "https://cdn.discordapp.com/attachments/40/20/1_.png" };
   const pair = message("20", {
     channel_id: "40", author: { id: "4", bot: true }, content: "ZzangDori: polish this",
     attachments: [attachment], message_reference: { message_id: "19" },
@@ -240,7 +240,7 @@ test("pair peers and watch alerts reach the lead as fork rows, but not unlisted 
   expect(rows.map(row => [row.id, row.scope])).toEqual([["20", "pair-bot"], ["21", "pair-bot"], ["25", "watch"]]);
   expect(rows[0]).toEqual({
     ts: pair.timestamp, id: "20", channel_id: "40", scope: "pair-bot", author_id: "4",
-    content: pair.content, transcript: null, attachments: [{ ...attachment, content_type: null }], reply_to: "19",
+    content: pair.content, transcript: null, attachments: [{ url: attachment.url, filename: "시험_1회.png", content_type: null }], reply_to: "19",
   });
   expect(rows[1].content).toBe("Thanks, got it");
   expect(rows[2].link).toBe("https://discord.com/channels/9/41/25");
@@ -437,6 +437,25 @@ test.each([
   expect(readFileSync(file, "utf8")).toBe("downloaded-bytes");
   expect(f.texts()).toEqual([`[OWNER discord ch=10 msg=20${text === "hello" ? "" : " via=voice"}] ${text}\n(files: ${file})`]);
   expect(f.requests.map(req => [req.method, req.auth])).toEqual([["GET", null]]);
+});
+
+test("a Hangul attachment is saved under its uploaded name, not the one Discord stripped", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "dori-discord-"));
+  const f = fixture(dir.path);
+  using state = f.state;
+  const url = "https://cdn.discordapp.com/attachments/10/99/1_.txt";
+  await f.intake.receive(message("20", {
+    attachments: [
+      { filename: "1_.txt", title: "한글이름 시험_1회_서류전형".normalize("NFD"), url },
+      { filename: "d60cda4aed639814.txt", title: "../서류/전형", url },
+      { filename: "a.txt", title: "가".repeat(200), url },
+    ],
+  }), "rest");
+  const files = join(dir.path, "files", "20");
+  expect(readdirSync(files).sort()).toEqual([
+    "0-한글이름_시험_1회_서류전형.txt", "1-.._서류_전형.txt", `2-${"가".repeat(58)}.txt`,
+  ]);
+  expect(f.texts()[0]).toContain(join(files, "0-한글이름_시험_1회_서류전형.txt"));
 });
 
 test("replay CLI requires shadow and writes the contract queue offline", async () => {
