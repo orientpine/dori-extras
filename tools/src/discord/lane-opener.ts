@@ -49,12 +49,13 @@ function clean(value: string, max: number): string {
   return [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim()].slice(0, max).join("");
 }
 
+/** For the confidentiality checks: stops at Korean text, so a label glued to a link still counts. */
 const link = /<?https?:\/\/[^\s<>()"'`,\u0080-\uffff]+>?/gi;
 
 /** Brief text without links and file paths, or the brackets that hold them. */
 function prose(value: string): string {
   return value.replace(/\([^()]*(?:https?:\/\/|[~/][\w.-]*\/)[^()]*\)/gi, "")
-    .replace(link, "").replace(/(^|[\s`"'“‘([<])(?:~\/|\/[\w.-]+\/)[^\s`"'”’)\]>]*/g, "$1")
+    .replace(/<?https?:\/\/[^\s<>()"'`,]+>?/gi, "").replace(/(^|[\s`"'“‘([<:=,])(?:~\/|\/[\w.-]+\/)[^\s`"'”’)\]>]*/g, "$1")
     .replace(/``|""|''|“”|‘’|\(\)|\[\]|<>/g, "").trim();
 }
 
@@ -63,7 +64,7 @@ export function fromBrief(key: string, brief: string): Opener {
   // `# 목표` marks the goal; it is no title.
   const heading = /^\s*#(?!#)(?![ \t]*(?:\*\*)?(?:\[목표\]|목표)(?:\*\*)?[ \t]*(?:[:：]|$))[ \t]+(.+)$/m.exec(brief)?.[1] ?? "";
   const title = prose(heading);
-  const goal = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:\[목표\]|목표)(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*(.*)$/m.exec(brief);
+  const goal = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:\[목표\]|목표(?=\*\*|[ \t]*(?:[:：]|$)))(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*(.*)$/m.exec(brief);
   const below = goal ? brief.slice(goal.index + goal[0].length).split(/\r?\n/) : [];
   // The goal ends at a heading or a `[section]` marker; `[비공개]` and `[text](link)` are part of it.
   const end = below.findIndex(line => {
@@ -87,7 +88,7 @@ export function fromBrief(key: string, brief: string): Opener {
   const subject = heading.replace(link, "");
   const at = source.indexOf(sentence);
   const withheld = labelled.test(`${subject}\n${source}`) ||
-    confidential.test(`${key}\n${subject}\n${at < 0 ? source : source.slice(0, at + sentence.length)}`);
+    confidential.test(`${key}\n${subject}\n${!sentence || at < 0 ? source : source.slice(0, at + sentence.length)}`);
   const name = clean(given || (withheld ? "" : title || sentence), 90);
   if (!name || placeholder(name)) return { keys: [key], ...route };
   const summary = withheld ? "" : clean(sentence, 400);

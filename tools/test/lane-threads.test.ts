@@ -500,6 +500,8 @@ test.each([
   ["the lead's title, with the goal of a confidential heading kept out", "Thread: new 표 고치기\n# 고객 계좌 정리\n목표: 홍길동 번호를 고쳐.",
     "표 고치기", undefined],
   ["the goal under a level-one goal heading", "Thread: new\n# 목표\n게임을 만들어.", "게임을 만들어.", "게임을 만들어."],
+  ["the goal without a Korean link or a path after a colon", "Thread: new\n목표: https://ko.wikipedia.org/wiki/크리스마스 그림:/home/a/b.png 을 고쳐.",
+    "그림: 을 고쳐.", "그림: 을 고쳐."],
   ["the first goal line with words", "Thread: new\n목표: https://example.com/a\n그림을 고쳐.", "그림을 고쳐.", "그림을 고쳐."],
 ] as const)("a new thread is named by %s", async (_case, brief, name, line) => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
@@ -526,6 +528,8 @@ test.each([
   ["goal labelled on a later line, so its", "Thread: new\n목표: 홍길동 급여표를 고쳐.\n비공개."],
   ["heading over a goal of only a labelled link, so its", "Thread: new\n# 홍길동 급여표\n목표: (비공개 https://example.com/a)"],
   ["heading over a goal with a confidential word, so its", "Thread: new\n# 홍길동 급여표\n목표: 고객 계좌를 확인해."],
+  ["heading over a goal of only a confidential link, so its", "Thread: new\n# 홍길동 급여표\n목표: (고객 https://example.com/a)"],
+  ["heading over a labelled goal below a line that only starts like one, so its", "Thread: new\n# 홍길동 급여표\n목표일은 12월 30일\n[목표] 비공개. 표를 고쳐."],
   ["heading over a labelled goal, so its", "Thread: new\n# 홍길동 급여표\n목표: 비공개. 표를 고쳐."],
   ["missing", "Thread: new\n\n본문만 있어."],
   ["only a link", "Thread: new\n목표: https://example.com/a"],
