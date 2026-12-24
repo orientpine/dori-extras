@@ -311,22 +311,15 @@ test("two related lanes in one run share the thread the first one opened", async
   expect(sent).toHaveLength(1);
 });
 
-test("sensitive lanes never match: unrelated finance briefs each open their own thread", async () => {
+test("a finance lane joins its related thread like any other lane", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
   lane(home.path, "fin-a", "Thread: new\n# 연금 수령\n목표: 확인해.");
-  lane(home.path, "fin-b", "Thread: new\n# 보험 세금\n목표: 확인해.");
-  const { rest, posts, reads } = fake(undefined, [
-    { id: old, name: "재정 업무 확인" },
-    { id: other, name: "연금 수령" },
-  ]);
-  const { sent, notify } = notes();
+  const { rest, posts } = fake(undefined, [{ id: old, name: "재정 업무 확인" }, { id: other, name: "연금 수령" }]);
 
-  await provision({ home: home.path, channel, guild }, rest, undefined, notify);
+  await provision({ home: home.path, channel, guild }, rest, undefined, notes().notify);
 
-  expect(posts.filter(post => post.path.endsWith("/threads"))).toHaveLength(2);
-  expect(posts.some(post => post.path.endsWith("/messages"))).toBe(false);
-  expect(reads.some(read => read.includes("/threads/active") || read.includes("/messages"))).toBe(false);
-  expect(sent).toHaveLength(2);
+  expect(posts).toEqual([]);
+  expect(bound(home.path, "fin-a")).toBe(other);
 });
 
 test("category-named threads are never candidates, even when their first message overlaps", async () => {
@@ -489,17 +482,52 @@ test("discovers open lane, publishes only the goal's first sentence, and leaves 
   expect(readFileSync(intake, "utf8")).toBe(`{"${id}":100}`);
 });
 
-test("sensitive raw title and goal never reach either Discord request", async () => {
+// 2026-12-24: the Discord link in xmas-dreamworld's goal made it "personal" and its thread was named "개인 업무 정리".
+test.each([
+  ["the owner's words, without the link and path",
+    'Thread: new\n\n[목표] 형 지시(https://discord.com/channels/1/2/3, 그림 /home/a/b.png): "웹 기반 게임을 만들어줘. 누구나 주소만 있으면 돼."\n참고.',
+    "웹 기반 게임을 만들어줘.", "웹 기반 게임을 만들어줘."],
+  ["the title on the Thread line", "Thread: new 크리스마스 초현실 풍경 웹 게임\n\n[목표] 게임을 만들어. 끝.",
+    "크리스마스 초현실 풍경 웹 게임", "크리스마스 초현실 풍경 웹 게임 — 게임을 만들어."],
+  ["the lead's title, with a confidential goal kept out", "Thread: new 연금 표 고치기\n\n[목표] 고객 이름 예시를 확인해.",
+    "연금 표 고치기", undefined],
+] as const)("a new thread is named by %s", async (_case, brief, name, line) => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
-  mkdirSync(join(home.path, "lanes"));
-  mkdirSync(join(home.path, "briefs"));
-  writeFileSync(join(home.path, "lanes/job.json"), '{"key":"job","status":"ready"}');
-  writeFileSync(join(home.path, "briefs/job.md"), "Thread: new\n# 비공개 연금 123456\n목표: 고객 이름 예시를 확인해.");
+  lane(home.path, "job", brief);
   const { rest, posts } = fake();
 
   await provision({ home: home.path, channel, guild }, rest);
 
-  expect(posts.map(entry => entry.body)).toEqual([{ type: 11, name: "재정 업무 확인" }]);
+  expect(posts.map(entry => entry.body)).toEqual([
+    { type: 11, name },
+    ...(line ? [{ content: line, allowed_mentions: { parse: [] }, flags: 4 }] : []),
+  ]);
+});
+
+test.each([
+  ["confidential", "Thread: new\n# 비공개 연금 123456\n목표: 고객 이름 예시를 확인해."],
+  ["missing", "Thread: new\n\n본문만 있어."],
+  ["only a link", "Thread: new\n목표: https://example.com/a"],
+  ["a fixed category name", "Thread: new 개인 일: 개인 업무 정리\n목표: 확인해."],
+])("a %s title opens no thread and tells the lead once per brief edit", async (_case, brief) => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
+  const dest = { home: home.path, channel, guild };
+  lane(home.path, "job", brief);
+  const { rest, posts } = fake();
+  const { sent, notify } = notes();
+
+  await logged("error", () => provision(dest, rest, undefined, async () => { throw new Error("send lead exited 1"); }));
+  await provision(dest, rest, undefined, notify);
+  await provision(dest, rest, undefined, notify);
+
+  expect(posts).toEqual([]);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toStartWith("[REPORT] lane-threads: no thread opened for job:");
+
+  lane(home.path, "job", "Thread: new 새 도구 만들기\n목표: 검증해.");
+  await provision(dest, rest, undefined, notify);
+
+  expect(posts[0]?.body).toEqual({ type: 11, name: "새 도구 만들기" });
   expect(bound(home.path, "job")).toBe(id);
 });
 

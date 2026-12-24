@@ -5,7 +5,7 @@ import { object } from "../bridge/config.ts";
 import { handoffFromEnv, isShadow } from "../inbox/contract.ts";
 import type { Handoff } from "../inbox/contract.ts";
 import { closeDone } from "./lane-close.ts";
-import { categoryNames, fromBrief, laneKey, openStatus, parseOpeners, threadless } from "./lane-opener.ts";
+import { fromBrief, laneKey, openStatus, parseOpeners, placeholder, threadless } from "./lane-opener.ts";
 import type { Opener } from "./lane-opener.ts";
 import { DiscordHttpError, DiscordRest } from "./rest.ts";
 import { isId, newer } from "./state.ts";
@@ -61,7 +61,8 @@ function bindings(file: string): Map<string, Binding> {
   return result;
 }
 
-function discover(home: string, channel: string, known: ReadonlyMap<string, Binding>): Opener[] {
+function discover(home: string, channel: string, known: ReadonlyMap<string, Binding>,
+  untitled: Readonly<Record<string, unknown>>): Opener[] {
   const dir = join(home, "lanes");
   const result: Opener[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -72,7 +73,8 @@ function discover(home: string, channel: string, known: ReadonlyMap<string, Bind
     if (!lane || lane.key !== key || !openStatus(lane.status)) continue;
     // Only upstream's generated brief, never a path supplied by a lane record.
     const brief = readFileSync(join(home, "briefs", `${key}.md`), "utf8");
-    if (!threadless(brief, channel)) result.push(fromBrief(key, brief));
+    const digest = Bun.hash(brief).toString(36);
+    if (!threadless(brief, channel) && untitled[key] !== digest) result.push({ ...fromBrief(key, brief), digest });
   }
   return result;
 }
@@ -110,7 +112,7 @@ async function explicit(id: string, dest: Destination, rest: DiscordRest): Promi
     parent: isId(thread.parent_id) ? thread.parent_id : undefined };
 }
 
-/** Open threads plus public threads archived in the last week, newest activity first; category threads hold unrelated private work. */
+/** Open threads plus public threads archived in the last week, newest activity first; a placeholder name says nothing about its work. */
 async function recent(dest: Destination, rest: DiscordRest): Promise<Thread[]> {
   const active = object(await rest.get(`/guilds/${dest.guild}/threads/active`))?.threads;
   const archived = object(await rest.get(`/channels/${dest.channel}/threads/archived/public?limit=100`))?.threads;
@@ -123,7 +125,7 @@ async function recent(dest: Destination, rest: DiscordRest): Promise<Thread[]> {
   return [...(Array.isArray(active) ? active : []), ...fresh]
     .map(raw => ownThread(raw, dest))
     .filter((thread): thread is Thread =>
-      !!thread && !categoryNames.has(thread.name) && !seen.has(thread.id) && !!seen.add(thread.id))
+      !!thread && !placeholder(thread.name) && !seen.has(thread.id) && !!seen.add(thread.id))
     .sort((a, b) => newer(a.latest, b.latest) ? -1 : newer(b.latest, a.latest) ? 1 : 0);
 }
 
@@ -141,7 +143,7 @@ async function firstMessage(id: string, rest: DiscordRest): Promise<string> {
 /** Best related thread by name, then by first message; ties go to the most recently active. */
 async function related(job: Opener, threads: readonly Thread[], starters: Starters,
   rest: DiscordRest): Promise<Thread | undefined> {
-  const lane = terms(`${job.keys.join(" ")}\n${job.name}\n${job.topic ?? ""}`);
+  const lane = terms(`${job.keys.join(" ")}\n${job.name ?? ""}\n${job.topic ?? ""}`);
   let best: Thread | undefined;
   let top = 0;
   for (const thread of threads) {
@@ -158,7 +160,7 @@ async function related(job: Opener, threads: readonly Thread[], starters: Starte
   return best;
 }
 
-async function open(job: Opener, dest: Destination, rest: DiscordRest, pending: string): Promise<Route> {
+async function open(job: Opener & { readonly name: string }, dest: Destination, rest: DiscordRest, pending: string): Promise<Route> {
   save(pending, { keys: job.keys, name: job.name, parent: dest.channel });
   let created: unknown;
   try {
@@ -190,7 +192,9 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
       throw new Error("pending Discord write; reconcile before retrying");
     }
   }
-  const jobs = reviewed ?? discover(dest.home, dest.channel, known);
+  const untitledFile = join(dest.home, "lane-thread-untitled.json");
+  const untitled = { ...object(optional(untitledFile)) };
+  const jobs = reviewed ?? discover(dest.home, dest.channel, known, untitled);
   if (!jobs.some(job => job.keys.some(key => !known.has(key)))) return;
 
   const parent = object(await rest.get(`/channels/${dest.channel}`));
@@ -229,12 +233,12 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
 
     const refuse = (why: string) => console.log(`LANE_THREAD_LINE_REJECTED ${job.keys.join(",")} ${job.thread} ${why}`);
     /**
-     * Binds the lane. Only a thread opened here for an uncategorised lane gets the opener: an existing
-     * thread is the owner's conversation, and a category line only repeats the thread name. The log is the record.
+     * Binds the lane. Only a thread opened here gets the opener: an existing thread is the owner's conversation.
+     * The log is the record.
      */
     const deliver = async (route: Route): Promise<void> => {
-      const binding = { threadId: route.id, name: route.name || job.name, createdAt: Date.now() };
-      if (route.via === "new" && !job.sensitive) {
+      const binding = { threadId: route.id, name: route.name || job.name || route.id, createdAt: Date.now() };
+      if (route.via === "new" && job.line) {
         save(pending, { keys: job.keys, parent: route.parent ?? dest.channel, ...binding });
         await rest.request("POST", `/channels/${binding.threadId}/messages`, {
           content: job.link ? `${job.line} <${job.link}>` : job.line,
@@ -272,19 +276,34 @@ export async function provision(dest: Destination, rest: DiscordRest, reviewed?:
     }
 
     let route: Route | undefined;
-    // Reviewed imports keep their own grouping; sensitive lanes never join by similarity.
-    if (!route && !reviewed && !job.sensitive) {
+    // Reviewed imports keep their own grouping.
+    if (!reviewed) {
       threads ??= candidates(await recent(dest, rest));
       const match = await related(job, threads, starters, rest);
       const matched: Route | undefined = match && { id: match.id, name: match.name, via: "matched", archived: match.archived };
       if (matched && await reopened(matched)) route = matched;
     }
     if (!route) {
-      route = await open(job, dest, rest, pending);
-      if (threads && !job.sensitive) {
+      const { name, digest } = job;
+      if (!name) {
+        const keys = job.keys.join(",");
+        console.log(`LANE_THREAD_UNTITLED ${keys}`);
+        if (!notify) continue;
+        try {
+          await notify(`[REPORT] lane-threads: no thread opened for ${keys}: its brief has no title that can be posted. ` +
+            `Put "Thread: new <title>" (or Thread: <id>, Thread: none) in ${join(dest.home, "briefs", `${keys}.md`)}`, "lane-threads");
+          for (const key of job.keys) untitled[key] = digest;
+          save(untitledFile, untitled);
+        } catch (error) {
+          console.error(`LANE_THREAD_NOTIFY_ERROR ${keys} - ${error instanceof Error ? error.message : ""}`);
+        }
+        continue;
+      }
+      route = await open({ ...job, name }, dest, rest, pending);
+      if (threads) {
         // Later lanes in this run can join the thread just opened.
-        threads.unshift({ id: route.id, name: job.name, latest: route.id, archived: false });
-        starters.text.set(route.id, job.line);
+        threads.unshift({ id: route.id, name, latest: route.id, archived: false });
+        starters.text.set(route.id, job.line ?? "");
       }
     }
     await deliver(route);

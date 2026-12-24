@@ -9,19 +9,22 @@ environment files. The bot must be able to create public threads and post in the
 in the configured Discord text channel.
 
 The service reads open `lanes/*.json` and their upstream `briefs/<key>.md`.
-It binds each unbound key to one thread. Only a thread it opens for an
-uncategorised lane gets an opener: the first level-one heading and first sentence
-under `목표` or `[목표]`. A lane bound to an existing thread (thread line or match)
-posts nothing there; the `LANE_THREAD_BOUND` log line is the record. An
-uncategorised lane's new thread is named by the brief's title, else the first
-sentence of its goal (a brief with a link or address is classified personal).
-Company, finance and personal classification names a new thread with generic text
-(`개인 업무 정리`...) and posts no opener. Use
-explicit sensitivity labels (`회사`, `재정`, or `개인`) in the title or goal of a
-sensitive brief; the rules cannot infer private context from unlabelled prose.
+It binds each unbound key to one thread. A new thread is named by the work's real
+title: the text after `Thread: new` on that line, else the brief's level-one
+heading, else the first sentence of its goal (`목표` or `[목표]`; for
+`형 지시: "..."`, of the quoted words). Links and file paths are dropped first.
+A heading or goal that matches the company, finance or personal words in
+`lane-opener.ts` is never published by rule; the title on the `Thread: new` line
+is, because the lead wrote it for Discord. There are no fixed category names: with
+no usable title no thread is opened, the run logs `LANE_THREAD_UNTITLED <keys>` and
+the lead gets one line asking for a title (once per edit of the brief, kept in
+`$DORI_HOME/lane-thread-untitled.json`).
+Only a thread the service opens gets an opener, the title and the goal's first
+sentence; a confidential goal posts none. A lane bound to an existing thread
+(thread line or match) posts nothing there; the `LANE_THREAD_BOUND` log line is the record.
 No report or ready message is forwarded. The lead can send a reviewed summary
 to the bound thread separately. Only a brief that asks for a thread is bound:
-`Thread: <thread id>` or `Thread: new`. A brief with no `Thread:` line (a helper or
+`Thread: <thread id>` or `Thread: new [title]`. A brief with no `Thread:` line (a helper or
 test lane another lane opened), `Thread: none` (every bridge fix lane),
 `Thread: channel` or `Thread: <DORI_DISCORD_CHANNEL id>` / `<#id>` (a short job the
 lead answers in the channel itself) is never bound: no thread, no opener, nothing
@@ -43,12 +46,11 @@ logged as `LANE_THREAD_BOUND <keys> <thread> via=thread-line|matched|new`:
    A thread scores the share of its name words found in the lane, or of its
    first message's words when the name falls short, and scores 0 unless at least
    two words are shared. The best score of at least 0.5
-   wins, ties go to the most recently active thread. Threads named like a
-   category opener (`재정 업무 확인`...) are never candidates, at most 30 first
+   wins, ties go to the most recently active thread. Threads that still carry an old
+   fixed name (`재정 업무 확인`...) are never candidates, at most 30 first
    messages are read per run (newest threads first), and a refused (4xx) read
    scores nothing. A matched archived thread is reopened; one that refuses the reopen
-   (403/404) is skipped for a new thread. Category (sensitive) lanes and reviewed imports skip this
-   step entirely: they use their `Thread:` line or a new thread.
+   (403/404) is skipped for a new thread. Reviewed imports skip this step.
 3. **New**: only when nothing matches, a thread is opened and the lead gets one
    `send lead` line: `[REPORT] lane-threads: new lane thread <id> for <keys> (no related thread found)`.
 
