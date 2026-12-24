@@ -61,20 +61,21 @@ function prose(value: string): string {
 
 export function fromBrief(key: string, brief: string): Opener {
   const given = prose(/^[ \t]*Thread:[ \t]*new[ \t]+(\S.*)$/im.exec(brief)?.[1] ?? "");
-  // `# 목표` marks the goal; it is no title.
-  const heading = /^\s*#(?!#)(?![ \t]*(?:\*\*)?(?:\[목표\]|목표)(?:\*\*)?[ \t]*(?:[:：]|$))[ \t]+(.+)$/m.exec(brief)?.[1] ?? "";
+  // `# 목표` and `# 목표 (...)` mark the goal; they are no title.
+  const heading = /^\s*#(?!#)(?![ \t]*(?:\*\*)?(?:\[목표\]|목표)(?:\*\*)?[ \t]*(?:[(:：]|$))[ \t]+(.+)$/m.exec(brief)?.[1] ?? "";
   const title = prose(heading);
-  const goal = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:\[목표\]|목표(?=\*\*|[ \t]*(?:[:：]|$)))(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*(.*)$/m.exec(brief);
-  const below = goal ? brief.slice(goal.index + goal[0].length).split(/\r?\n/) : [];
-  // The goal ends at a heading or a `[section]` marker; `[비공개]` and `[text](link)` are part of it.
-  const end = below.findIndex(line => {
-    const marker = /^\s*\[([^\]]*)\](?!\()/.exec(line)?.[1];
-    return /^\s*#/.test(line) || marker !== undefined && !labelled.test(marker);
-  });
+  // Group 1 is a note on the marker, `목표 (비공개)`: checked, never part of a name.
+  const goal = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:\[목표\]|목표(?![\p{L}\p{N}]))(?:\*\*)?[ \t]*(\([^()\n]*\))?(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*(.*)$/mu.exec(brief);
+  const lines = goal ? [goal[2] ?? "", ...brief.slice(goal.index + goal[0].length).split(/\r?\n/)] : [];
   // The first goal line that says something once its links are gone.
-  const lines = [goal?.[1] ?? "", ...below.slice(0, end < 0 ? undefined : end)];
   const chosen = lines.findIndex(line => prose(line));
-  const paragraph = prose(lines[chosen] ?? "");
+  // The goal ends at a heading or, after that line, at a `[section]` marker; `[비공개]` and `[text](link)` are part of it.
+  const end = lines.findIndex((line, i) => {
+    const marker = /^\s*\[([^\]]*)\](?!\()/.exec(line)?.[1];
+    return i > 0 && (/^\s*#/.test(line) || i > chosen && marker !== undefined && !labelled.test(marker));
+  });
+  const section = lines.slice(0, end < 0 ? undefined : end);
+  const paragraph = prose(section[chosen] ?? "");
   // `형 지시: "..."`: the owner's own words are the goal.
   const request = /^[^"“:：]{0,40}[:：]\s*["“]([^"”]+)/u.exec(paragraph)?.[1]?.trim() || paragraph;
   const sentence = /^(.*?[.!?。！？])(?:\s|$)/u.exec(request)?.[1] ?? request;
@@ -84,11 +85,11 @@ export function fromBrief(key: string, brief: string): Opener {
   // Read as written, only links removed: brackets, paths and words before a quote still count. A label counts anywhere in
   // the heading or goal; a confidential word in the key, the heading, or the goal up to the end of its first sentence.
   // Either withholds both.
-  const source = lines.join("\n").replace(link, "");
+  const source = [goal?.[1] ?? "", ...section].join("\n").replace(link, "");
   const subject = heading.replace(link, "");
-  const at = source.indexOf(sentence);
+  const at = source.lastIndexOf(sentence);
   const withheld = labelled.test(`${subject}\n${source}`) ||
-    confidential.test(`${key}\n${subject}\n${!sentence || at < 0 ? source : source.slice(0, at + sentence.length)}`);
+    confidential.test(`${key}\n${subject}\n${at < 0 ? source : source.slice(0, at + sentence.length)}`);
   const name = clean(given || (withheld ? "" : title || sentence), 90);
   if (!name || placeholder(name)) return { keys: [key], ...route };
   const summary = withheld ? "" : clean(sentence, 400);
