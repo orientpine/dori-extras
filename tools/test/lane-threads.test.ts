@@ -491,6 +491,10 @@ test.each([
     "크리스마스 초현실 풍경 웹 게임", "크리스마스 초현실 풍경 웹 게임 — 게임을 만들어."],
   ["the lead's title, with a confidential goal kept out", "Thread: new 연금 표 고치기\n\n[목표] 고객 이름 예시를 확인해.",
     "연금 표 고치기", undefined],
+  ["a lead's title that only ends like an old fixed name", "Thread: new 4분기 회사 업무 정리\n\n목표: 표를 고쳐.",
+    "4분기 회사 업무 정리", "4분기 회사 업무 정리 — 표를 고쳐."],
+  ["the goal without a quoted path", "Thread: new\n목표: `/home/a/b.png` 그림을 고쳐.", "그림을 고쳐.", "그림을 고쳐."],
+  ["the first goal line with words", "Thread: new\n목표: https://example.com/a\n그림을 고쳐.", "그림을 고쳐.", "그림을 고쳐."],
 ] as const)("a new thread is named by %s", async (_case, brief, name, line) => {
   using home = mkdtempDisposableSync(join(tmpdir(), "lane-thread-"));
   lane(home.path, "job", brief);
@@ -506,6 +510,9 @@ test.each([
 
 test.each([
   ["confidential", "Thread: new\n# 비공개 연금 123456\n목표: 고객 이름 예시를 확인해."],
+  ["goal labelled in a later sentence, so its", "Thread: new\n목표: 홍길동 급여표를 고쳐. 비공개."],
+  ["goal labelled before the quote, so its", 'Thread: new\n목표: 비공개 지시: "홍길동 급여표를 고쳐."'],
+  ["heading over a labelled goal, so its", "Thread: new\n# 홍길동 급여표\n목표: 비공개. 표를 고쳐."],
   ["missing", "Thread: new\n\n본문만 있어."],
   ["only a link", "Thread: new\n목표: https://example.com/a"],
   ["a fixed category name", "Thread: new 개인 일: 개인 업무 정리\n목표: 확인해."],

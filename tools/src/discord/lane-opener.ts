@@ -38,8 +38,12 @@ const confidential = new RegExp([
   "private|personal|family|password|secret|credential|token|e-?mail|개인|가족|사적|비공개|비밀|메일|전화번호|주소|진료|\\S+@\\S+",
 ].join("|"), "i");
 
+/** A label anywhere in the heading or goal keeps all of it private, not only the sentence that holds the label. */
+const labelled = /비공개|기밀|confidential|(?<!\p{L})(?:회사|재정|개인|private)(?!\p{L})/iu;
+
 /** Fixed names this tool gave threads before 2026-12-24. They say nothing about the work: never a title, never a match. */
-export const placeholder = (name: string): boolean => /(?:^|[\s:：])(?:재정 업무 확인|회사 업무 정리|개인 업무 정리|새 작업)$/.test(name);
+export const placeholder = (name: string): boolean =>
+  /^(?:[✅🔄🔔⏳]\s*)?(?:(?:재정|회사|개인) 일: ?)?(?:재정 업무 확인|회사 업무 정리|개인 업무 정리|새 작업)$/u.test(name);
 
 function clean(value: string, max: number): string {
   return [...value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/gu, " ").trim()].slice(0, max).join("");
@@ -48,27 +52,30 @@ function clean(value: string, max: number): string {
 /** Brief text without links and file paths, or the brackets that hold them. */
 function prose(value: string): string {
   return value.replace(/\([^()]*(?:https?:\/\/|[~/][\w.-]*\/)[^()]*\)/gi, "")
-    .replace(/<?https?:\/\/\S+/gi, "").replace(/(^|\s)~?\/[\w.-]+\/\S*/g, "$1").trim();
+    .replace(/<?https?:\/\/\S+/gi, "").replace(/(^|[\s`"'“‘([<])~?\/[\w.-]+\/[^\s`"'”’)\]>]*/g, "$1")
+    .replace(/``|""|''|“”|‘’|\(\)|\[\]|<>/g, "").trim();
 }
 
 export function fromBrief(key: string, brief: string): Opener {
   const given = prose(/^[ \t]*Thread:[ \t]*new[ \t]+(\S.*)$/im.exec(brief)?.[1] ?? "");
   const title = prose(/^\s*#(?!#)[ \t]+(.+)$/m.exec(brief)?.[1] ?? "");
   const goal = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:\[목표\]|목표)(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*(.*)$/m.exec(brief);
-  const next = goal && brief.slice((goal.index ?? 0) + goal[0].length)
-    .split(/\r?\n/).find(line => line.trim());
-  const paragraph = prose(goal?.[1]?.trim() || (next && !/^#/.test(next.trim()) ? next : ""));
+  const below = goal ? brief.slice(goal.index + goal[0].length).split(/\r?\n/) : [];
+  const end = below.findIndex(line => /^\s*[#[]/.test(line));
+  // The first goal line that says something once its links are gone.
+  const paragraph = [goal?.[1] ?? "", ...below.slice(0, end < 0 ? undefined : end)].map(prose).find(Boolean) ?? "";
   // `형 지시: "..."`: the owner's own words are the goal.
   const request = /^[^"“:：]{0,40}[:：]\s*["“]([^"”]+)/u.exec(paragraph)?.[1]?.trim() || paragraph;
   const sentence = /^(.*?[.!?。！？])(?:\s|$)/u.exec(request)?.[1] ?? request;
 
   const thread = /^[ \t]*Thread:[ \t]*(?:<#)?(\d{17,20})>?[ \t]*$/im.exec(brief)?.[1];
   const route = { ...(thread ? { thread } : {}), topic: `${key}\n${given}\n${title}\n${paragraph}` };
-  // Checked before truncation.
+  // Checked before truncation, the label before the quote is taken out of its sentence.
+  const secret = labelled.test(`${title}\n${paragraph}`);
   const derived = title || sentence;
-  const name = clean(given || (confidential.test(derived) ? "" : derived), 90);
+  const name = clean(given || (secret || confidential.test(derived) ? "" : derived), 90);
   if (!name || placeholder(name)) return { keys: [key], ...route };
-  const summary = confidential.test(sentence) ? "" : clean(sentence, 400);
+  const summary = secret || confidential.test(sentence) ? "" : clean(sentence, 400);
   const line = given || title ? summary && `${name} — ${summary}` : summary;
   return { keys: [key], name, ...(line ? { line } : {}), ...route };
 }
