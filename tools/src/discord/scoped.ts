@@ -1,3 +1,4 @@
+import { originalName } from "./media.ts";
 import type { DiscordMessage } from "./message.ts";
 
 export const WATCH_MATCH = /새로 확인된 문제|신규 실패: (?!없음)|반복 실패/;
@@ -28,7 +29,7 @@ export function scopedLine(message: DiscordMessage, scope: Scope, context: {
     content: message.content ?? "",
     transcript: transcript ?? null,
     attachments: (message.attachments ?? []).map(a => ({
-      url: a.url, filename: a.filename, content_type: a.content_type ?? null,
+      url: a.url, filename: originalName(a), content_type: a.content_type ?? null,
     })),
     reply_to: message.message_reference?.message_id ?? null,
     ...(scope === "unknown-webhook" ? {

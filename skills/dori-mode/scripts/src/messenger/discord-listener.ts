@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import type { DiscordWords } from "../config.ts";
 import type { Discord } from "./discord.ts";
+import { type Attachment, originalName } from "./discord-attachment.ts";
 import { type Interaction, modalValue, openCardIds, type Question, type QuestionCards } from "./discord-cards.ts";
 import { laneHistoryStart } from "./discord-lane-threads.ts";
 import { isDoneName, isOwnerTurnName, type ThreadInfo } from "./discord-thread.ts";
@@ -42,8 +43,6 @@ export type DiscordMessage = {
   readonly mentions?: readonly { readonly id: string }[];
   readonly mention_roles?: readonly string[];
 };
-
-export type Attachment = { readonly url: string; readonly filename: string; readonly content_type?: string };
 
 // "owner": the owner's registered webhook posting in the Dori's channel (e.g. an iOS Shortcut voice upload).
 // "unknown": a webhook post there while no owner webhook is registered; log its id so it can be registered.
@@ -365,7 +364,7 @@ export class DiscordListener {
       author_id: viaWebhook ? this.d.owner : m.author.id,
       content: m.content,
       transcript,
-      attachments: (m.attachments ?? []).map((a) => ({ url: a.url, filename: a.filename, content_type: a.content_type ?? null })),
+      attachments: (m.attachments ?? []).map((a) => ({ url: a.url, filename: originalName(a), content_type: a.content_type ?? null })),
       reply_to: m.message_reference?.message_id ?? null,
       ...(viaWebhook ? { via: "owner-webhook" as const, webhook_id: m.webhook_id } : {}),
       ...(unknownRecording ? { via: "unknown-webhook" as const, webhook_id: m.webhook_id, note: unknownHookNote(m.webhook_id ?? "") } : {}),
