@@ -535,6 +535,8 @@ test.each([
   ["goal marker with a label, so its", "Thread: new\n목표(비공개): 홍길동 급여표를 고쳐."],
   ["heading over a goal that starts with a confidential bracket, so its", "Thread: new\n# 홍길동 급여표\n목표:\n[고객 A] 계좌를 고쳐."],
   ["goal whose quoted words also stand before a confidential word, so its", 'Thread: new\n목표: 표 정리, 고객 요청: "표 정리"'],
+  ["heading that starts with 목표 over a labelled goal, so its", "Thread: new\n# 목표 달성률 홍길동 급여표\n[목표] 비공개. 표를 고쳐."],
+  ["heading that starts with 목표 over a labelled goal section, so its", "Thread: new\n# 목표 달성률 홍길동 급여표\n## 목표\n비공개. 표를 고쳐."],
   ["heading over a labelled goal, so its", "Thread: new\n# 홍길동 급여표\n목표: 비공개. 표를 고쳐."],
   ["missing", "Thread: new\n\n본문만 있어."],
   ["only a link", "Thread: new\n목표: https://example.com/a"],

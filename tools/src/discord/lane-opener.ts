@@ -59,20 +59,24 @@ function prose(value: string): string {
     .replace(/``|""|''|“”|‘’|\(\)|\[\]|<>/g, "").trim();
 }
 
+/** `목표:`, `[목표]`, `**목표**` or `목표 (note)`; not a line that only starts with the word, like `목표 시점은`. */
+const marker = String.raw`(?:\*\*)?(?:\[목표\]|목표(?=\*\*|[ \t]*(?:[(:：]|$)))(?:\*\*)?`;
+const headingLine = new RegExp(String.raw`^\s*#(?!#)(?![ \t]*${marker})[ \t]+(.+)$`, "m");
+/** Group 1 is a note on the marker, `목표 (비공개)`: checked, never part of a name. */
+const goalLine = new RegExp(String.raw`^[ \t]*(?:#{1,6}[ \t]+)?${marker}[ \t]*(\([^()\n]*\))?(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*(.*)$`, "m");
+
 export function fromBrief(key: string, brief: string): Opener {
   const given = prose(/^[ \t]*Thread:[ \t]*new[ \t]+(\S.*)$/im.exec(brief)?.[1] ?? "");
-  // `# 목표` and `# 목표 (...)` mark the goal; they are no title.
-  const heading = /^\s*#(?!#)(?![ \t]*(?:\*\*)?(?:\[목표\]|목표)(?:\*\*)?[ \t]*(?:[(:：]|$))[ \t]+(.+)$/m.exec(brief)?.[1] ?? "";
+  const heading = headingLine.exec(brief)?.[1] ?? "";
   const title = prose(heading);
-  // Group 1 is a note on the marker, `목표 (비공개)`: checked, never part of a name.
-  const goal = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:\[목표\]|목표(?![\p{L}\p{N}]))(?:\*\*)?[ \t]*(\([^()\n]*\))?(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*(.*)$/mu.exec(brief);
+  const goal = goalLine.exec(brief);
   const lines = goal ? [goal[2] ?? "", ...brief.slice(goal.index + goal[0].length).split(/\r?\n/)] : [];
   // The first goal line that says something once its links are gone.
   const chosen = lines.findIndex(line => prose(line));
   // The goal ends at a heading or, after that line, at a `[section]` marker; `[비공개]` and `[text](link)` are part of it.
   const end = lines.findIndex((line, i) => {
-    const marker = /^\s*\[([^\]]*)\](?!\()/.exec(line)?.[1];
-    return i > 0 && (/^\s*#/.test(line) || i > chosen && marker !== undefined && !labelled.test(marker));
+    const section = /^\s*\[([^\]]*)\](?!\()/.exec(line)?.[1];
+    return i > 0 && (/^\s*#/.test(line) || i > chosen && section !== undefined && !labelled.test(section));
   });
   const section = lines.slice(0, end < 0 ? undefined : end);
   const paragraph = prose(section[chosen] ?? "");
