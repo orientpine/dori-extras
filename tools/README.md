@@ -13,11 +13,15 @@ It binds each unbound key to one thread. A new thread is named by the work's rea
 title: the text after `Thread: new` on that line, else the brief's level-one
 heading, else the first sentence of its goal (`목표` or `[목표]`; for
 `형 지시: "..."`, of the quoted words). Links and file paths are dropped first.
-A heading or goal that matches the company, finance or personal words in
-`lane-opener.ts` is never published by rule; the title on the `Thread: new` line
-is, because the lead wrote it for Discord. A label (`비공개`, `기밀`, `회사`, `재정`,
-`개인`) anywhere in the heading or the goal down to that line withholds all of both. These
-checks read the brief as written, with only links removed. There are no fixed category names: with
+The title on the
+`Thread: new` line is always used, because the lead wrote it for Discord. Text taken
+from the heading or goal is withheld in two cases, both read from the brief as
+written with only links removed: a label (`비공개`, `기밀`, `회사`, `재정`, `개인`)
+stands anywhere in the heading or the goal (which ends at the next heading or
+`[section]` line), or a company, finance or personal word of `lane-opener.ts` is in
+the lane key, the heading, or the goal up to the end of its published sentence. Such
+a word later in the goal does not withhold it, so label a private brief.
+There are no fixed category names: with
 no usable title no thread is opened, the run logs `LANE_THREAD_UNTITLED <keys>` and
 the lead gets one line asking for a title (once per edit of the brief, kept in
 `$DORI_HOME/lane-thread-untitled.json`; until that edit the lane is not matched again).
