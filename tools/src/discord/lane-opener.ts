@@ -60,7 +60,8 @@ function prose(value: string): string {
 
 export function fromBrief(key: string, brief: string): Opener {
   const given = prose(/^[ \t]*Thread:[ \t]*new[ \t]+(\S.*)$/im.exec(brief)?.[1] ?? "");
-  const heading = /^\s*#(?!#)[ \t]+(.+)$/m.exec(brief)?.[1] ?? "";
+  // `# 목표` marks the goal; it is no title.
+  const heading = /^\s*#(?!#)(?![ \t]*(?:\*\*)?(?:\[목표\]|목표)(?:\*\*)?[ \t]*(?:[:：]|$))[ \t]+(.+)$/m.exec(brief)?.[1] ?? "";
   const title = prose(heading);
   const goal = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:\[목표\]|목표)(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*(.*)$/m.exec(brief);
   const below = goal ? brief.slice(goal.index + goal[0].length).split(/\r?\n/) : [];
@@ -79,18 +80,17 @@ export function fromBrief(key: string, brief: string): Opener {
 
   const thread = /^[ \t]*Thread:[ \t]*(?:<#)?(\d{17,20})>?[ \t]*$/im.exec(brief)?.[1];
   const route = { ...(thread ? { thread } : {}), topic: `${key}\n${given}\n${title}\n${paragraph}` };
-  // Both checks read the brief as written, only links removed: brackets, paths and words before a quote still count.
-  // A label counts anywhere in the heading or goal; a confidential word in the key, the heading, or the goal up to the
-  // end of the published sentence.
+  // Read as written, only links removed: brackets, paths and words before a quote still count. A label counts anywhere in
+  // the heading or goal; a confidential word in the key, the heading, or the goal up to the end of its first sentence.
+  // Either withholds both.
   const source = lines.join("\n").replace(link, "");
   const subject = heading.replace(link, "");
   const at = source.indexOf(sentence);
-  const secret = labelled.test(`${subject}\n${source}`) || confidential.test(key);
-  const secretGoal = secret || confidential.test(at < 0 ? source : source.slice(0, at + sentence.length));
-  const secretName = title ? secret || confidential.test(subject) : secretGoal;
-  const name = clean(given || (secretName ? "" : title || sentence), 90);
+  const withheld = labelled.test(`${subject}\n${source}`) ||
+    confidential.test(`${key}\n${subject}\n${at < 0 ? source : source.slice(0, at + sentence.length)}`);
+  const name = clean(given || (withheld ? "" : title || sentence), 90);
   if (!name || placeholder(name)) return { keys: [key], ...route };
-  const summary = secretGoal ? "" : clean(sentence, 400);
+  const summary = withheld ? "" : clean(sentence, 400);
   const line = given || title ? summary && `${name} — ${summary}` : summary;
   return { keys: [key], name, ...(line ? { line } : {}), ...route };
 }

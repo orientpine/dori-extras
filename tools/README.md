@@ -15,11 +15,11 @@ heading, else the first sentence of its goal (`목표` or `[목표]`; for
 `형 지시: "..."`, of the quoted words). Links and file paths are dropped first.
 The title on the
 `Thread: new` line is always used, because the lead wrote it for Discord. Text taken
-from the heading or goal is withheld in two cases, both read from the brief as
+from the heading and goal is withheld, both together, in two cases, both read from the brief as
 written with only links removed: a label (`비공개`, `기밀`, `회사`, `재정`, `개인`)
 stands anywhere in the heading or the goal (which ends at the next heading or
 `[section]` line), or a company, finance or personal word of `lane-opener.ts` is in
-the lane key, the heading, or the goal up to the end of its published sentence. Such
+the lane key, the heading, or the goal up to the end of its first sentence. Such
 a word later in the goal does not withhold it, so label a private brief.
 There are no fixed category names: with
 no usable title no thread is opened, the run logs `LANE_THREAD_UNTITLED <keys>` and
