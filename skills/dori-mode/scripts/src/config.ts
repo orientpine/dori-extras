@@ -6,6 +6,7 @@ import { supervisionProblem } from "./supervision.ts";
 import type { ArgvTemplate, DoriConfig, UpdateService } from "./config-types.ts";
 import { defaultConfig } from "./config-defaults.ts";
 import { OWNER_SPEECHES } from "./config-discord.ts";
+import { retiredNamesValid } from "./retired-names.ts";
 import { heavyDynamicProblem, heavyQueueProblem } from "./config-heavy.ts";
 import { ConfigError } from "./config-validation.ts";
 import { configPath, expandHome } from "./config-env.ts";
@@ -136,6 +137,7 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
   // isAbsolute, not a leading "/": on native Windows an absolute path starts with a drive (C:\...)
   if (typeof heavyHoldDir !== "string" || !isAbsolute(heavyHoldDir)) throw new ConfigError(`${path}: heavyHoldDir (or DORI_HEAVY_HOLD_DIR) must be an absolute path every account on this host shares, not ${JSON.stringify(heavyHoldDir)}`);
   if (!OWNER_SPEECHES.includes(merged.discord.ownerSpeech)) throw new ConfigError(`${path}: discord.ownerSpeech must be "" (follow discord.locale), "casual" or "polite", not ${JSON.stringify(merged.discord.ownerSpeech)}`);
+  if (!retiredNamesValid(merged.discord.retiredNames)) throw new ConfigError(`${path}: discord.retiredNames must map each old name to what to write instead, e.g. {"OldDori": "NewDori"}, not ${JSON.stringify(merged.discord.retiredNames)}`);
   const env: unknown = merged.launchEnv;
   if (!env || typeof env !== "object" || Array.isArray(env) || Object.values(env).some((v) => typeof v !== "string")) throw new ConfigError(`${path}: launchEnv must map variable names to strings, e.g. {"CUDA_VISIBLE_DEVICES": ""}`);
   const stateDir = expandHome(process.env["DORI_STATE_DIR"] ?? merged.stateDir, home);
