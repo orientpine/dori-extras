@@ -1,3 +1,5 @@
+import type { RetiredNames } from "./retired-names.ts";
+
 // "words" marks status as [working] / [waiting] / [done] / [standing]; "emoji" uses 🔄 / 🔔 / ✅ / 📌 (and ⏳ / ✅ in progress text).
 export type StatusStyle = "words" | "emoji";
 
@@ -47,6 +49,9 @@ export type DiscordWords = {
   readonly locale: string;
   readonly timeZone: string;
   readonly ownerSpeech: OwnerSpeech;
+  // names the owner should not read any more, each with what to write instead ({"OldDori": "NewDori"}): a post for him that
+  // uses one in its own words is refused (retired-names.ts; empty: no check)
+  readonly retiredNames: RetiredNames;
   // the user id of this Dori's own bot; Discord writes refuse a DORI_DISCORD_TOKEN of another bot (empty: no check)
   readonly botId: string;
   // role ids that call this Dori besides the roles its bot member has (read at listener start): an owner message anywhere
@@ -83,6 +88,7 @@ export const defaultDiscordWords: DiscordWords = {
   locale: "en-US",
   timeZone: "UTC",
   ownerSpeech: "",
+  retiredNames: {},
   botId: "",
   mentionRoleIds: [],
   callNames: [],

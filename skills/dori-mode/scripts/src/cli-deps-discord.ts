@@ -6,6 +6,7 @@ import { configPath, envFilePath } from "./config.ts";
 import { recordThreadPost } from "./done-flow.ts";
 import { ownerSpeechProblem } from "./owner-speech.ts";
 import { koreanOwnerProblem, textRefusal, textWarning } from "./owner-text-warning.ts";
+import { retiredNameProblem } from "./retired-names.ts";
 import { bareThreadName } from "./messenger/discord-thread.ts";
 import { statusOf } from "./registry.ts";
 import { realClock, run } from "./run.ts";
@@ -91,8 +92,12 @@ export const makeDiscordDeps = (cli: Pick<Cli, "deps" | "config">) => {
     .reduce((t, name) => t.replace(new RegExp(`(?<![\\w.-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`, "g"), " "), text);
   const ownerSpeech = async (text: string, what: string, toOwner: () => Promise<boolean>, fileNames: readonly string[] = []): Promise<void> => {
     const problem = ownerSpeechProblem(text, config.discord.locale, config.discord.ownerSpeech);
-    const korean = koreanOwnerProblem(withoutNames(text, fileNames), config.discord.locale);
-    if ((problem || korean) && await toOwner()) {
+    const prose = withoutNames(text, fileNames);
+    const korean = koreanOwnerProblem(prose, config.discord.locale);
+    const retired = retiredNameProblem(prose, config.discord.retiredNames);
+    if ((problem || korean || retired) && await toOwner()) {
+      if (retired) die(textRefusal(config.watchLog, what, "OLD_DORI_NAME_REFUSED", retired,
+        "형에게 가는 글에 이제 안 쓰는 이름이 있어서 보내지 않았어. 화살표 오른쪽 말로 바꿔 다시 보내(인용·코드·링크·경로 안의 이름은 그대로 둬도 돼)"), 2);
       if (korean) die(textRefusal(config.watchLog, what, "OWNER_NOT_KOREAN", korean,
         "형에게 가는 글에 한글 문장이 없어서 보내지 않았어. 한국어로 고쳐 다시 보내(코드·인용·링크·식별자·명령 줄은 한글이 없어도 돼)"), 2);
       if (problem) die(`SPEECH_REFUSED ${what}: ${problem}; nothing was sent`, 2);
