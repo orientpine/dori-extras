@@ -50,6 +50,10 @@ test("dori ask --not-release posts a card that only mentions a release", async (
   expect(await ask(WHERE, "--text", "릴리스 노트를 어디에 둘까?", "--option", "여기", "--option", "따로", "--not-release")).toEqual({ code: 0, refused: false, posts: 1 });
 });
 
+test("--release-ask with --not-release is refused, with or without the setting", async () => {
+  for (const where of [WHERE, ""]) expect(await ask(where, ...MARKED, "--not-release")).toMatchObject({ code: 2, posts: 0 });
+});
+
 test("discord.releaseAsk that is not text is refused by name", async () => {
   const state = withState();
   try {

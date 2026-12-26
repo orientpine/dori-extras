@@ -21,8 +21,9 @@ const askCommand: Command = async (context) => {
   // a card is for the owner: only he answers it
   await ownerSpeech([need("text"), ...((flags.values.option as string[] | undefined) ?? [])].join("\n"), "ask", async () => true);
   const text = postable(need("text"), "ask");
+  if (flags.values["release-ask"] === true && flags.values["not-release"] === true) die("--release-ask and --not-release contradict each other", 2);
   const release = releaseAskProblem([text, ...((flags.values.option as string[] | undefined) ?? [])], { releaseAsk: flags.values["release-ask"] === true, notRelease: flags.values["not-release"] === true }, config.discord.releaseAsk);
-  if (release) die(textRefusal(config.watchLog, "ask", "RELEASE_ASK_REFUSED", release, "이 카드의 답은 릴리스 승인이 못 돼서 올리지 않았어. 승인을 묻는 거면 위 길로 한 번만 묻고, 릴리스를 말하기만 하는 카드면 --not-release를 붙여"), 2);
+  if (release) die(textRefusal(config.watchLog, "ask", "RELEASE_ASK_REFUSED", release, "이 카드의 답은 릴리스 승인이 못 돼서 올리지 않았어. 승인을 묻는 거면 위 길로 한 번만 묻고, 릴리스를 말하기만 하는 카드면 --release-ask 없이 --not-release를 붙여"), 2);
   let place: AskPlace;
   const input = {
     thread: threadOpt(),
