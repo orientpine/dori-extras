@@ -8,35 +8,18 @@ import { viaEnvFile, withState } from "./fakes.ts";
 
 const WHERE = "gate card, POST /_gate/ask with meanings";
 
-for (const [question, options] of [
-  ["PR #360 릴리스할까?", ["응", "나중에"]],
-  ["PR #360 준비됐어. 어떻게 할까?", ["응, 릴리스해 (추천)", "나중에"]],
-  ["고쳤어. 다음은?", ["응, 지금 릴리스", "안 함"]],
-  ["시험 통과했어.", ["머지·릴리스 (추천)", "아직 보류"]],
-  ["Release v2 now?", ["Yes", "No"]],
-  ["Release v2.1.0 now?", ["Yes", "No"]],
-  ["PR #360 릴리스해도 될까?", ["응", "나중에"]],
-  ["PR #360 릴리스 진행할까?", ["응", "나중에"]],
-  ["이번 판 릴리스를 할까?", ["응", "나중에"]],
-  ["The build passed. Next?", ["Yes, release", "Wait"]],
-  ["시험 통과했어. 다음은?", ["머지하고 릴리스해", "아직 보류"]],
-] as const) {
-  test(`a card that asks for a release is refused where another way is set: ${question} ${options[0]}`, () => {
-    expect(releaseAskProblem(question, options, false, WHERE)).toContain(WHERE);
-    expect(releaseAskProblem(question, options, false, "")).toBeUndefined();
+const flag = { releaseAsk: false, notRelease: false };
+for (const words of [["PR #360 릴리스할까?", "응"], ["준비됐어. 어떻게 할까?", "릴리스하기 (추천)"], ["Should I release v2.1.0?", "Yes"], ["Next?", "Yes, release v2.1.0"], ["릴리즈 승인해 줄래?", "응"]]) {
+  test(`where another way is set, a card that mentions a release is refused unless it says --not-release: ${words.join(" / ")}`, () => {
+    expect(releaseAskProblem(words, flag, WHERE)).toContain("--not-release");
+    expect(releaseAskProblem(words, { ...flag, notRelease: true }, WHERE)).toBeUndefined();
+    expect(releaseAskProblem(words, flag, "")).toBeUndefined();
   });
 }
-for (const [question, options] of [
-  ["PR #347 머지할까?", ["응, 머지해", "보류"]],
-  ["서명 앞 빈칸을 줄일까?", ["줄이기 (추천, 릴리스 필요)", "그대로 두기"]],
-  ["릴리스 승인 카드를 어디에 둘까?", ["여기 그대로", "따로"]],
-  ["PR을 받을까?", ["받기 — 다음 릴리스에서", "나중에"]],
-  ["PR #347 머지할까?", ["응, 머지해", "릴리스만 보류"]],
-  ["PR #347 어떻게 할까?", ["머지해", "릴리스 (나중에)"]],
-  ["Which log should I read?", ["Release notes", "Build log"]],
-] as const) {
-  test(`a card that only mentions a release is not: ${question}`, () => expect(releaseAskProblem(question, options, false, WHERE)).toBeUndefined());
-}
+test("a card about something else is not checked, and --not-release does not lift --release-ask", () => {
+  expect(releaseAskProblem(["PR #347 머지할까?", "응, 머지해"], flag, WHERE)).toBeUndefined();
+  expect(releaseAskProblem(["이번 판 낼까?", "응"], { releaseAsk: true, notRelease: true }, WHERE)).toContain(WHERE);
+});
 
 const ask = async (releaseAsk: string, ...args: string[]) => {
   const state = withState();
@@ -62,6 +45,10 @@ for (const [name, args] of [["a plain card", PLAIN], ["--release-ask", MARKED]] 
     expect(await ask("", ...args)).toEqual({ code: 0, refused: false, posts: 1 });
   });
 }
+
+test("dori ask --not-release posts a card that only mentions a release", async () => {
+  expect(await ask(WHERE, "--text", "릴리스 노트를 어디에 둘까?", "--option", "여기", "--option", "따로", "--not-release")).toEqual({ code: 0, refused: false, posts: 1 });
+});
 
 test("discord.releaseAsk that is not text is refused by name", async () => {
   const state = withState();

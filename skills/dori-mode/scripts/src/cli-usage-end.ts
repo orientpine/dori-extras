@@ -47,7 +47,8 @@ export const USAGE_END = `                                       --text-file pos
                                        order) marks a release-asking card: "[release-ask]" after its id in the title, the
                                        meanings kept in the question record (not on the card); an owner tap's inbox
                                        row then carries release_ask:true and the tapped option's meaning. With discord.releaseAsk
-                                       set, any release question is refused (RELEASE_ASK_REFUSED, exit 2) and that way named
+                                       set, --release-ask and any card that mentions a release are refused and that way
+                                       named (RELEASE_ASK_REFUSED, exit 2); --not-release posts a card that only mentions one
   questions [--open]                   list tracked question cards
   reopen <Qn> / resolve <Qn> [--answer TEXT]
                                        put a card's buttons back / forget a settled question; a card still open (the
