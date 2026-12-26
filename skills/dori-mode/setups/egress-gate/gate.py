@@ -107,6 +107,10 @@ RELEASE_ASK = "[release-ask]"
 ASK_MEANINGS = ("go", "later", "no")
 # How a question card ended after (done, failed) or without (withdrawn) the owner's press: POST /_gate/ask-result.
 ASK_OUTCOMES = ("done", "failed", "withdrawn")
+# The part of a root-run card only the executor reads, from the card record. The owner sees the plain words without it
+# (owner 2026-12-26 "Root-run 같은 내용은 카드에서 안보이는게 깔끔해").
+ROOT_RUN_PART = re.compile(r"(?:^| )ROOT-RUN path=/[\x21-\x7e]+ sha256=[0-9a-f]{64}(?= |$)")
+ASK_EDIT_WAITS = (2, 5)  # seconds before an edit Discord refused for now (429, 5xx) is tried again
 TAP_KEEP_SECONDS = 900
 WRITE_WITHOUT_COMMAND = "owner-command-not-required"  # a write's basis when it cites no owner command (Q850)
 CARD_WAITS_PER_CARD, CARD_WAITS_TOTAL = 8, 64  # requests held for a card's receipt at once; more are refused
@@ -1826,10 +1830,15 @@ class Gate:
                 and not URL.search(value))
 
     @staticmethod
-    def ask_fold(card, index) -> str:
+    def ask_shown(text) -> str:
+        """A card's question as Discord shows it: without the root-run part, which stays in the card record."""
+        return ROOT_RUN_PART.sub("", text).strip()
+
+    @classmethod
+    def ask_fold(cls, card, index) -> str:
         """The answered card's text: the question and the option the owner picked (0-based index)."""
         marker = f" {RELEASE_ASK}" if card.get("meanings") else ""
-        return f'✅ **{card["id"]}**{marker} {card["question"]}\n→ **{index + 1}. {card["options"][index]}**'
+        return f'✅ **{card["id"]}**{marker} {cls.ask_shown(card["question"])}\n→ **{index + 1}. {card["options"][index]}**'
 
     @staticmethod
     def ask_components(text) -> list:
@@ -1861,7 +1870,7 @@ class Gate:
             if "answer" in card:
                 raise Refused("ask-already-answered", 409)
             marker = f" {RELEASE_ASK}" if card.get("meanings") else ""
-            text = f'💤 **{qid}**{marker} {card["question"]}\n**답 없이 닫음** · {line}'
+            text = f'💤 **{qid}**{marker} {self.ask_shown(card["question"])}\n**답 없이 닫음** · {line}'
         else:
             index = next((i for i, option in enumerate(card["options"]) if str(card.get("answer", "")).endswith(
                 f' pick={i + 1} {option} by=owner msg={card["messageId"]}]')), None)
@@ -1877,8 +1886,12 @@ class Gate:
             # Recorded before the edit, so a withdrawn card takes no press even while Discord refuses the edit.
             card["result"] = {"outcome": outcome, "line": line, "ts": utc()}
             private_write(path, json_bytes(card))
-            status, _, _ = await self.bot_call("PATCH", f'/channels/{card["channel"]}/messages/{card["messageId"]}', {
-                "flags": 32768, "components": self.ask_components(text), "allowed_mentions": {"parse": []}})
+            for wait in (*ASK_EDIT_WAITS, None):
+                status, _, _ = await self.bot_call("PATCH", f'/channels/{card["channel"]}/messages/{card["messageId"]}', {
+                    "flags": 32768, "components": self.ask_components(text), "allowed_mentions": {"parse": []}})
+                if wait is None or status != 429 and status < 500:
+                    break
+                await asyncio.sleep(wait)
             if not 200 <= status < 300:
                 raise Refused("ask-result-not-shown", 502)
             return {"message_id": card["messageId"]}
@@ -1911,6 +1924,10 @@ class Gate:
         # root.run accepts only a release-ask receipt meaning go; without one the owner's press could never run it (QG654).
         if "ROOT-RUN" in text and "go" not in (meanings or []):
             raise Refused("root-run-needs-go-meaning", 400)
+        # The path and sha are not shown, so a card without plain words would ask the owner to approve nothing he can read.
+        shown = self.ask_shown(text)
+        if not shown or "ROOT-RUN" in shown:
+            raise Refused("root-run-needs-plain-words", 400)
         path = self.state / ("ask-" + qid + ".json")
         # No per-minute card limit (lead decision 2026-12-09); one card per question id stays.
         if path.exists() or qid in self.ask_busy:
@@ -1929,7 +1946,7 @@ class Gate:
             if await self.gate_bot(authorization) != proof["ask_app_id"] or not await self.channel_allowed(channel, authorization, dm=False):
                 raise Refused("ask-identity-or-channel-denied")
             marker = f" {RELEASE_ASK}" if meanings else ""
-            parts = [{"type": 10, "content": f'<@{self.config["owner_id"]}> **{qid}**{marker} {text}'}]
+            parts = [{"type": 10, "content": f'<@{self.config["owner_id"]}> **{qid}**{marker} {shown}'}]
             for i, option in enumerate(options):
                 parts.append({"type": 9, "components": [{"type": 10, "content": f"**{i+1}.** {option}"}],
                               "accessory": {"type": 2, "style": 1 if i == 0 else 2, "label": str(i+1), "custom_id": f"q:{qid}:{i}"}})

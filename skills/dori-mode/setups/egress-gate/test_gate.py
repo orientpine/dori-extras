@@ -2214,15 +2214,22 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             return text["content"]
 
         root_run = "Tidy once. ROOT-RUN path=/home/u/tidy.sh sha256=" + "a" * 64
+        for wordless in (root_run.removeprefix("Tidy once. "), "Tidy once. ROOT-RUN path=/home/u/tidy.sh"):
+            self.assertEqual(await call("/_gate/ask", dict(channel_id=channel, qid="QG910", text=wordless, options=["Run it", "Cancel"],
+                                                           meanings=["go", "no"])), (400, "root-run-needs-plain-words"))
         await ask("QG910", root_run)
+        opened = json.dumps(self.card_answers[CARD]["components"], ensure_ascii=False)
         self.assertEqual(await result("QG910", "done", root), (409, "ask-not-approved"))  # nobody pressed yet
         await press("QG910", 0)
         self.assertEqual(await result("QG910", "done", 999999), (403, "ask-client-required"))
         self.assertEqual(await result("QG910", "done"), (403, "root-run-result-is-the-executors"))
         self.assertEqual(await result("QG910", "failed", root), (200, None))
-        self.assertEqual(shown(), f"❗ **QG910** [release-ask] {root_run}\n→ **1. Run it**\n**실행 실패** · 작업이 오류로 멈췄어(코드 1)")
+        self.assertNotIn("ROOT-RUN", opened)  # the owner reads the plain words; the executor reads the record
+        self.assertIn("**QG910** [release-ask] Tidy once.", opened)
+        self.assertEqual(json.loads((self.state / "ask-QG910.json").read_bytes())["question"], root_run)
+        self.assertEqual(shown(), "❗ **QG910** [release-ask] Tidy once.\n→ **1. Run it**\n**실행 실패** · 작업이 오류로 멈췄어(코드 1)")
         self.assertEqual(await result("QG910", "done", root, "끝까지 돌았어"), (200, None))
-        self.assertEqual(shown(), f"✅ **QG910** [release-ask] {root_run}\n→ **1. Run it**\n**실행 완료** · 끝까지 돌았어")
+        self.assertEqual(shown(), "✅ **QG910** [release-ask] Tidy once.\n→ **1. Run it**\n**실행 완료** · 끝까지 돌았어")
         self.assertEqual(await result("QG910", "withdrawn"), (409, "ask-already-answered"))
         self.assertEqual(self.service.records("card-receipts.jsonl")[0]["meaning"], "go")
 
@@ -2231,8 +2238,13 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await result("QG911", "done"), (409, "ask-not-approved"))  # the owner picked no
 
         await ask("QG912")
-        with patch.object(self.service, "bot_call", return_value=(500, {}, b"")):
-            self.assertEqual(await result("QG912", "withdrawn"), (502, "ask-result-not-shown"))
+        with patch.object(gate, "ASK_EDIT_WAITS", (0, 0)):
+            with patch.object(self.service, "bot_call", return_value=(429, {}, b"")) as edits:
+                self.assertEqual(await result("QG912", "withdrawn"), (502, "ask-result-not-shown"))
+                self.assertEqual(edits.await_count, 3)
+            with patch.object(self.service, "bot_call", return_value=(404, {}, b"")) as edits:
+                self.assertEqual(await result("QG912", "withdrawn"), (502, "ask-result-not-shown"))
+                self.assertEqual(edits.await_count, 1)
         await press("QG912", 0)  # withdrawn though Discord still shows its buttons: no answer, no receipt
         self.assertNotIn("answer", json.loads((self.state / "ask-QG912.json").read_bytes()))
         self.assertEqual(len(self.service.records("card-receipts.jsonl")), 2)
