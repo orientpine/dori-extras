@@ -1,4 +1,5 @@
 import { cardFailure, handleInteraction } from "../cards/index.ts";
+import type { Settle } from "../cards/settle.ts";
 import type { Handoff } from "../inbox/contract.ts";
 import { runGateway } from "./gateway.ts";
 import { backfill } from "./history.ts";
@@ -7,6 +8,7 @@ type ListenerOptions = Omit<Parameters<typeof runGateway>[0], "dispatch"> &
   Parameters<typeof backfill>[0] & {
     readonly handoff: Handoff;
     readonly shadow: boolean;
+    readonly settle?: Settle;
     readonly cards?: typeof handleInteraction;
     /** First wait before a history scan retries a failed handoff; doubles per incomplete scan up to 5 minutes. */
     readonly retryMs?: number;
@@ -15,7 +17,7 @@ type ListenerOptions = Omit<Parameters<typeof runGateway>[0], "dispatch"> &
 const RETRY_MAX_MS = 300_000;
 
 export async function listen(options: ListenerOptions): Promise<void> {
-  const { intake, config, handoff, shadow, warn, cards = handleInteraction, retryMs = 30_000 } = options;
+  const { intake, config, handoff, shadow, settle, warn, cards = handleInteraction, retryMs = 30_000 } = options;
   let scan = Promise.resolve();
   const outstanding = new Set<Promise<void>>();
   const track = (work: Promise<unknown>, onError: string): Promise<void> => {
@@ -80,7 +82,7 @@ export async function listen(options: ListenerOptions): Promise<void> {
             break;
           case "INTERACTION_CREATE":
             track(Promise.resolve().then(() => cards(event.d, {
-              handoff, shadow, owner: config.owner, signal: options.signal,
+              handoff, shadow, settle, owner: config.owner, signal: options.signal,
               callbackStatus: status => warn(`Discord card callback HTTP ${status}`),
             })).catch((error: unknown) => warn(`Discord card handling failed: ${cardFailure(error)}`)),
             "Discord card failure logging failed");

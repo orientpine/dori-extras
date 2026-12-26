@@ -1,6 +1,7 @@
 import { handoffFromEnv, isShadow, type Handoff } from "../inbox/contract.ts";
 import { answeredCard, editCard, pickLine, textLine, type Choice } from "./answered.ts";
 import { discordRequest } from "./rest.ts";
+import type { Settle } from "./settle.ts";
 import { CardError, cardIdPattern, forkIdPattern, readCard, readForkCard, saveCard } from "./store.ts";
 
 export { findCardIdByMessage } from "./store.ts";
@@ -13,6 +14,7 @@ export type CardDeps = {
   readonly shadow: boolean;
   readonly owner: string;
   readonly callbackStatus?: (status: number) => void;
+  readonly settle?: Settle;
   /** Waits between tries of the answered card's edit, and the signal that ends them. */
   readonly editRetryMs?: readonly number[];
   readonly signal?: AbortSignal;
@@ -47,6 +49,7 @@ async function accept(
     readonly handoff: Handoff;
     readonly ack?: () => Promise<void>;
     readonly update?: () => Promise<void>;
+    readonly settle?: () => Promise<void>;
   },
 ): Promise<boolean> {
   if (record.card.answer !== undefined || answering.has(record.path)) return false;
@@ -74,6 +77,12 @@ async function accept(
     } catch (cause) {
       throw new AnswerError("Discord answer edit failed", cause);
     }
+    // After the edit: dori reads from the card on Discord that the owner answered it.
+    try {
+      await answer.settle?.();
+    } catch (cause) {
+      throw new AnswerError("answered card stays open in dori", cause);
+    }
     if (ackFailure) throw ackFailure;
     return true;
   } finally {
@@ -89,7 +98,7 @@ export function cardFailure(error: unknown): string {
     error instanceof SyntaxError ? "SyntaxError" : error instanceof TypeError ? "TypeError" : "Error";
   const code = "code" in error && typeof error.code === "string" &&
     /^(EACCES|EPERM|ENOSPC|ENOENT|ENOTDIR|EISDIR|EROFS|EIO|EEXIST|EMFILE|ENFILE)$/.test(error.code) ? error.code : undefined;
-  const safe = /^(?:Discord request failed(?: \(HTTP \d{3}\))?|fork questions\.json contains invalid JSON|set DORI_TOOLS_STATE|missing interaction application ID|answer handoff held for review)$/;
+  const safe = /^(?:Discord request failed(?: \(HTTP \d{3}\))?|fork questions\.json contains invalid JSON|set DORI_TOOLS_STATE|missing interaction application ID|dori resolve exited \d+|answer handoff held for review)$/;
   // Upstream send errors include stderr; retain only the exit code.
   const exit = /^send lead exited \d+(?=:)/.exec(error.message)?.[0];
   return `${name}: ${code ?? exit ?? (safe.test(error.message) ? error.message : "unknown card failure")}`;
@@ -117,6 +126,9 @@ function interactionAnswer(ev: Interaction, deps: CardDeps, record: NonNullable<
   return {
     at,
     handoff: deps.handoff,
+    settle: async () => {
+      if (fork && !deps.shadow) await deps.settle?.(record.card.id, "pick" in choice ? record.card.options[choice.pick - 1]! : choice.text);
+    },
     ack: () => respond(ev, ev.message ? { type: 6 } : { type: 5, data: { flags: 64 } }, deps),
     update: async () => {
       if (deps.shadow) return;

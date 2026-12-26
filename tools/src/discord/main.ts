@@ -3,6 +3,7 @@ import { createReadStream, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { resolveInDori } from "../cards/settle.ts";
 import { handoffFromEnv, isShadow } from "../inbox/contract.ts";
 import { listen } from "./listener.ts";
 import { DiscordIntake } from "./message.ts";
@@ -134,7 +135,7 @@ async function main(args: readonly string[]): Promise<void> {
   process.once("SIGINT", abort);
   process.once("SIGTERM", abort);
   try {
-    await listen({ ...deps, intake, token, shadow, signal: stop.signal });
+    await listen({ ...deps, intake, token, shadow, settle: resolveInDori(), signal: stop.signal });
   } finally {
     process.removeListener("SIGINT", abort);
     process.removeListener("SIGTERM", abort);

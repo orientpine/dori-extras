@@ -245,7 +245,9 @@ first. The run ends when the script exits: anything it left in its process group
 long-lived service to systemd instead of backgrounding it. A timeout reports 124. SIGINT, SIGTERM or SIGHUP (the
 wrapper's cancellation, relayed by sudo) kill the script's group, remove the copy and report `128 + signal`; a cancel
 that arrives before the script starts is refused and leaves the card unspent. Each run is appended to
-`/var/lib/dori-vault-root-run/runs.jsonl` (time, card, sha256, rc).
+`/var/lib/dori-vault-root-run/runs.jsonl` (time, card, sha256, rc), and the executor has the gate write the outcome on
+the card (`/_gate/ask-result`: ❗ and the exit code when it failed, never the script's output); if the gate cannot, the
+run's own result stands and stderr says so.
 
 **Trust boundary:** the sha pins only the script file. Anything it reads or sources at run time from the lane trees
 is not pinned and runs as root, so a root-run script must be self-contained. The gate account `dori-gate` writes the

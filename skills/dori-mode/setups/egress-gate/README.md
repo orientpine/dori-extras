@@ -355,6 +355,16 @@ first press (the same rules as any gate card: owner, fresh, unedited, once) adds
 is refused with `400 root-run-needs-go-meaning` unless `meanings` holds a `go`: root.run accepts only a release-ask
 receipt meaning go, so such a card without one could never be run.
 
+**How a gate card ended** (owner Q1114, 2026-12-26). The press folds a card to ✅, which says only that the owner
+answered. POST `{"qid","outcome","line"}` to `/_gate/ask-result` on the same listener (an `ask_clients` UID or root)
+to show the rest on the card: `done` adds `실행 완료 · <line>`, `failed` turns ✅ into ❗ and adds `실행 실패 · <line>`
+(both need the owner's go, or a plain card's answer; a later result replaces the earlier one, for a retry), and
+`withdrawn` closes a card nobody pressed as `💤 … 답 없이 닫음 · <line>`, after which a press is not taken. `line` is 1–200
+plain characters. The root-run executor reports its own runs; only root may report a `ROOT-RUN` card `done`. A lane that
+ran the approved work itself reports it. The answer and its receipt never change. `409 ask-not-approved`,
+`ask-already-answered` or `ask-busy`, `404 ask-unknown`; `502 ask-result-not-shown` means it is recorded but Discord
+refused the edit: send it again.
+
 The release host reads it as a **signed receipt**, so it needs no connection to the gate: a UID in
 `owner_proof.receipt_clients` calls `GET /_gate/ask-receipt?message=<card message id>` on the Discord loopback
 listener and gets `{"receipt": "<canonical JSON>", "signature": "<base64>"}`, or `404 receipt-unknown` (no
