@@ -4852,7 +4852,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         config.update(state=str(root / "state"), listen={"connect": 0, "google": 0, "discord": 0},
                       upstreams=self.config["upstreams"], discord_api_base=self.base + "/api/v10",
                       tokeninfo_url=self.base + "/tokeninfo", connect_allow=[])
-        config["owner_proof"]["token_file"] = str(self.state / "bot")
+        # The example names Discord's real gateway: a slow lookup of it held the shutdown past the wait below (CI 2026-12-26).
+        config["owner_proof"].update(token_file=str(self.state / "bot"), gateway_url="")
         path = root / "config.json"
         path.write_text(json.dumps(config))
         process = await asyncio.create_subprocess_exec(sys.executable, "-I", str(Path(__file__).with_name("gate.py")),
