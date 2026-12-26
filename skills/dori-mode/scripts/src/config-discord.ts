@@ -52,6 +52,9 @@ export type DiscordWords = {
   // names the owner should not read any more, each with what to write instead ({"OldDori": "NewDori"}): a post for him that
   // uses one in its own words is refused (retired-names.ts; empty: no check)
   readonly retiredNames: RetiredNames;
+  // the one way a release is asked on this host, when a dori ask card is no release approval there: dori ask then refuses a
+  // card that mentions a release, unless it says --not-release, and names this (release-ask.ts; empty: no check)
+  readonly releaseAsk: string;
   // the user id of this Dori's own bot; Discord writes refuse a DORI_DISCORD_TOKEN of another bot (empty: no check)
   readonly botId: string;
   // role ids that call this Dori besides the roles its bot member has (read at listener start): an owner message anywhere
@@ -89,6 +92,7 @@ export const defaultDiscordWords: DiscordWords = {
   timeZone: "UTC",
   ownerSpeech: "",
   retiredNames: {},
+  releaseAsk: "",
   botId: "",
   mentionRoleIds: [],
   callNames: [],
