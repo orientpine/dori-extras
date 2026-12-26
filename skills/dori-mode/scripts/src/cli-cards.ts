@@ -2,6 +2,8 @@ import { join } from "node:path";
 import { currentTmuxSession } from "./aoe.ts";
 import { type AskPlace, AskPlaceError, askPlace } from "./ask-place.ts";
 import { askRelayWarning } from "./ask-relay.ts";
+import { releaseAskProblem } from "./release-ask.ts";
+import { textRefusal } from "./owner-text-warning.ts";
 import { realClock, run } from "./run.ts";
 import { watchLog } from "./watch-log.ts";
 import { notePosted } from "./send-dedupe.ts";
@@ -19,6 +21,8 @@ const askCommand: Command = async (context) => {
   // a card is for the owner: only he answers it
   await ownerSpeech([need("text"), ...((flags.values.option as string[] | undefined) ?? [])].join("\n"), "ask", async () => true);
   const text = postable(need("text"), "ask");
+  const release = releaseAskProblem(text, (flags.values.option as string[] | undefined) ?? [], flags.values["release-ask"] === true, config.discord.releaseAsk);
+  if (release) die(textRefusal(config.watchLog, "ask", "RELEASE_ASK_REFUSED", release, "이 카드의 답은 릴리스 승인이 아니라서 올리지 않았어. 위 길로 한 번만 물어"), 2);
   let place: AskPlace;
   const input = {
     thread: threadOpt(),

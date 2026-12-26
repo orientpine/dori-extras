@@ -138,6 +138,7 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
   if (typeof heavyHoldDir !== "string" || !isAbsolute(heavyHoldDir)) throw new ConfigError(`${path}: heavyHoldDir (or DORI_HEAVY_HOLD_DIR) must be an absolute path every account on this host shares, not ${JSON.stringify(heavyHoldDir)}`);
   if (!OWNER_SPEECHES.includes(merged.discord.ownerSpeech)) throw new ConfigError(`${path}: discord.ownerSpeech must be "" (follow discord.locale), "casual" or "polite", not ${JSON.stringify(merged.discord.ownerSpeech)}`);
   if (!retiredNamesValid(merged.discord.retiredNames)) throw new ConfigError(`${path}: discord.retiredNames must map each old name to what to write instead, e.g. {"OldDori": "NewDori"}, not ${JSON.stringify(merged.discord.retiredNames)}`);
+  if (typeof merged.discord.releaseAsk !== "string") throw new ConfigError(`${path}: discord.releaseAsk must be text naming how a release is asked here, or "", not ${JSON.stringify(merged.discord.releaseAsk)}`);
   const env: unknown = merged.launchEnv;
   if (!env || typeof env !== "object" || Array.isArray(env) || Object.values(env).some((v) => typeof v !== "string")) throw new ConfigError(`${path}: launchEnv must map variable names to strings, e.g. {"CUDA_VISIBLE_DEVICES": ""}`);
   const stateDir = expandHome(process.env["DORI_STATE_DIR"] ?? merged.stateDir, home);
