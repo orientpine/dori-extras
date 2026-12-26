@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -314,6 +315,25 @@ def _audit(state_root: Path, message_id: str, sha: str, rc: int, now: dt.datetim
         pass
 
 
+def _show_result(config_path: Path, qid: str, rc: int) -> None:
+    """Have the gate write the run's outcome on the card, whose ✅ says only that the owner pressed go.
+
+    The run already happened, so a gate that is down or refuses changes nothing here but leaves a line on stderr.
+    The script's output stays off the card: it may hold anything.
+    """
+    line = ("승인한 작업이 끝까지 돌았어" if rc == 0 else "제한 시간을 넘겨 멈췄어" if rc == 124
+            else f"도중에 끊겼어(코드 {rc})" if rc < 0 or rc > 128 else f"작업이 오류로 멈췄어(코드 {rc})")
+    body = json.dumps({"qid": qid, "outcome": "failed" if rc else "done", "line": line}).encode()
+    try:
+        port = int(json.loads(Path(config_path).read_text(encoding="utf-8"))["listen"]["discord"])
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/_gate/ask-result", data=body,
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=15):
+            pass
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        sys.stderr.write(f"root-run-exec: the card does not show the result ({type(error).__name__})\n")
+
+
 def _valid_path(path: str, prefixes: tuple[str, ...]) -> bool:
     parts = path.split("/")
     return (Path(path).is_absolute() and not path.endswith("/") and "\0" not in path
@@ -356,6 +376,7 @@ def execute(argv: list[str], *, gate_config: Path = GATE_CONFIG, state_root: Pat
     finally:
         shutil.rmtree(copy.parent, ignore_errors=True)
     _audit(state_root, message_id, sha, rc, now)
+    _show_result(gate_config, str(row["qid"]), rc)
     return rc, tail
 
 

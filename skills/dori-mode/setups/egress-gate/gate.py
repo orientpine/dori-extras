@@ -105,6 +105,8 @@ ASK_PICK = re.compile(rf"q:({ASK_QID.pattern}):([0-4])")
 # so no visible message has to prove the press.
 RELEASE_ASK = "[release-ask]"
 ASK_MEANINGS = ("go", "later", "no")
+# How a question card ended after (done, failed) or without (withdrawn) the owner's press: POST /_gate/ask-result.
+ASK_OUTCOMES = ("done", "failed", "withdrawn")
 TAP_KEEP_SECONDS = 900
 WRITE_WITHOUT_COMMAND = "owner-command-not-required"  # a write's basis when it cites no owner command (Q850)
 CARD_WAITS_PER_CARD, CARD_WAITS_TOTAL = 8, 64  # requests held for a card's receipt at once; more are refused
@@ -1816,6 +1818,73 @@ class Gate:
             return False
         return False
 
+    @staticmethod
+    def ask_words(value, limit) -> bool:
+        """One printable line that cannot format, mention or link anything on a card."""
+        return (isinstance(value, str) and 0 < len(value) <= limit and value == value.strip()
+                and value.isprintable() and not any(c in value for c in "[]<>@`*|~\\")
+                and not URL.search(value))
+
+    @staticmethod
+    def ask_fold(card, index) -> str:
+        """The answered card's text: the question and the option the owner picked (0-based index)."""
+        marker = f" {RELEASE_ASK}" if card.get("meanings") else ""
+        return f'✅ **{card["id"]}**{marker} {card["question"]}\n→ **{index + 1}. {card["options"][index]}**'
+
+    @staticmethod
+    def ask_components(text) -> list:
+        return [{"type": 17, "components": [{"type": 10, "content": text}]}]
+
+    async def ask_result(self, uid, raw) -> dict:
+        """POST /_gate/ask-result {qid, outcome, line}: show on a gate card how it ended (owner Q1114, 2026-12-26).
+
+        A pressed card said ✅ even when its run failed (QG851), and a card no longer needed kept live buttons (QG850).
+        done and failed follow the owner's go (or a plain card's answer) and a later one replaces the earlier, for a
+        retry; withdrawn closes a card nobody pressed, which no press can answer afterwards. The answer and its receipt
+        never change. Only root, the root-run executor, may say a ROOT-RUN card's script succeeded."""
+        try:
+            data = strict_json(raw) if len(raw) <= 8192 else None
+        except (ValueError, RecursionError):
+            data = None
+        if (not isinstance(data, dict) or set(data) != {"qid", "outcome", "line"}
+                or not isinstance(data["qid"], str) or not ASK_QID.fullmatch(data["qid"])
+                or data["outcome"] not in ASK_OUTCOMES or not self.ask_words(data["line"], 200)):
+            raise Refused("invalid-ask-result", 400)
+        qid, outcome, line = data["qid"], data["outcome"], data["line"]
+        path = self.state / f"ask-{qid}.json"
+        if not path.exists():
+            raise Refused("ask-unknown", 404)
+        if qid in self.ask_busy:
+            raise Refused("ask-busy", 409)
+        card = json_object(path.read_bytes())
+        if outcome == "withdrawn":
+            if "answer" in card:
+                raise Refused("ask-already-answered", 409)
+            marker = f" {RELEASE_ASK}" if card.get("meanings") else ""
+            text = f'💤 **{qid}**{marker} {card["question"]}\n**답 없이 닫음** · {line}'
+        else:
+            index = next((i for i, option in enumerate(card["options"]) if str(card.get("answer", "")).endswith(
+                f' pick={i + 1} {option} by=owner msg={card["messageId"]}]')), None)
+            if index is None or card.get("meanings") and card["meanings"][index] != "go":
+                raise Refused("ask-not-approved", 409)
+            if outcome == "done" and "ROOT-RUN" in card["question"] and uid != 0:
+                raise Refused("root-run-result-is-the-executors")
+            text = self.ask_fold(card, index)
+            text = (f"{text}\n**실행 완료** · {line}" if outcome == "done" else
+                    f"❗{text.removeprefix('✅')}\n**실행 실패** · {line}")
+        self.ask_busy.add(qid)
+        try:
+            # Recorded before the edit, so a withdrawn card takes no press even while Discord refuses the edit.
+            card["result"] = {"outcome": outcome, "line": line, "ts": utc()}
+            private_write(path, json_bytes(card))
+            status, _, _ = await self.bot_call("PATCH", f'/channels/{card["channel"]}/messages/{card["messageId"]}', {
+                "flags": 32768, "components": self.ask_components(text), "allowed_mentions": {"parse": []}})
+            if not 200 <= status < 300:
+                raise Refused("ask-result-not-shown", 502)
+            return {"message_id": card["messageId"]}
+        finally:
+            self.ask_busy.discard(qid)
+
     async def ask_card(self, raw):
         proof = self.config["owner_proof"]
         if not self.card_answers_on() or not self.ask_ready:
@@ -1830,12 +1899,9 @@ class Gate:
         meanings = data.get("meanings")
         if channel not in proof.get("ask_channels", []):
             raise Refused("ask-channel-denied")
-        def plain(value, limit):
-            return (isinstance(value, str) and 0 < len(value) <= limit and value == value.strip()
-                    and value.isprintable() and not any(c in value for c in "[]<>@`*|~\\")
-                    and not URL.search(value))
-        if (not isinstance(qid, str) or not ASK_QID.fullmatch(qid) or not plain(text, 300)
-                or not isinstance(options, list) or not 1 <= len(options) <= 5 or not all(plain(o, 100) for o in options)):
+        if (not isinstance(qid, str) or not ASK_QID.fullmatch(qid) or not self.ask_words(text, 300)
+                or not isinstance(options, list) or not 1 <= len(options) <= 5
+                or not all(self.ask_words(o, 100) for o in options)):
             raise Refused("invalid-ask", 400)
         # A release ask: one meaning per option, in order, and no two options alike (the press names an option by place).
         if "meanings" in data and (not isinstance(meanings, list) or len(meanings) != len(options)
@@ -1925,15 +1991,14 @@ class Gate:
         # A press counts while the card can still be cited: max_age_hours from its posting, like the proof itself.
         posted = ((int(msg["id"]) >> 22) + DISCORD_EPOCH_MS) / 1000
         fresh = time.time() - posted <= proof.get("max_age_hours", 24) * 3600
-        accept = owner and fresh and not msg.get("edited_timestamp") and not ("answer" in card or qid in self.ask_busy)
+        accept = owner and fresh and not msg.get("edited_timestamp") and not (
+            "answer" in card or "result" in card or qid in self.ask_busy)
         if budget <= 0 and not accept:
             return
         idx = int(n) + 1
         answer = card["options"][int(n)]
         meanings = card.get("meanings")
-        marker = f" {RELEASE_ASK}" if meanings else ""
-        fold = f'✅ **{qid}**{marker} {card["question"]}\n→ **{idx}. {answer}**'
-        body = ({"type": 7, "data": {"components": [{"type": 17, "components": [{"type": 10, "content": fold}]}],
+        body = ({"type": 7, "data": {"components": self.ask_components(self.ask_fold(card, int(n))),
                 "flags": 32768, "allowed_mentions": {"parse": []}}} if accept else
                 {"type": 4, "data": {"flags": 64, "content": "Owner pick required or card already closed."}})
         if accept:
@@ -4637,6 +4702,13 @@ class Gate:
                 if method != "POST" or query:
                     raise Refused("not-found", 404)
                 await reply(writer, 200, json_bytes(await self.ask_card(body)))
+                return
+            if port == "discord" and path == "/_gate/ask-result":
+                if uid != 0 and uid not in self.config["owner_proof"].get("ask_clients", []):
+                    raise Refused("ask-client-required")
+                if method != "POST" or query:
+                    raise Refused("not-found", 404)
+                await reply(writer, 200, json_bytes(await self.ask_result(uid, body)))
                 return
             if port == "discord" and path == "/_gate/handoff":
                 if uid not in self.handoff_clients():

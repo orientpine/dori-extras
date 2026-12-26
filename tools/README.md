@@ -255,7 +255,9 @@ Cards of the egress gate (`QG…`) are another bot's messages and are left out.
 For cutover, set `DORI_TOOLS_FORK_CARDS` to the fork's card directory. Owner
 picks and “other” modal answers still work on open fork cards, and the same
 reply lookup recognizes their original channel or thread and message ID.
-The intake reads `questions.json` without changing it or `answers.jsonl`.
+The intake reads `questions.json` without changing it or `answers.jsonl` itself. Once an answer is handed off
+and shown on the card, it runs `dori resolve <id> --answer=<answer>`, which closes the card there, so its thread
+no longer shows 🔔 for a question already answered. If that fails the delivered answer stands and the log says so.
 Answer receipts go to `$DORI_TOOLS_STATE/fork-answers/<id>.json` so a card
 cannot hand off a second answer. With the setting absent or the store missing,
 fork interactions are ignored.

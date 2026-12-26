@@ -15,7 +15,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -97,6 +99,42 @@ class Harness:
         return EXEC["execute"]([path or self.path, sha or self.sha, msg], gate_config=self.config,
                                state_root=self.tmp / "ledger", stage_parent=self.tmp,
                                allowed_prefixes=(str(self.tmp) + "/",), now=now, require_root=False)
+
+
+class FakeGate(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.server.seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+        self.send_response(self.server.status)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+class ResultOnTheCard(unittest.TestCase):
+    def run_with_gate(self, script, status=200):
+        with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), FakeGate) as server:
+            server.seen, server.status = [], status
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                h = Harness(tmp, script=script)
+                conf = json.loads(h.config.read_text(encoding="utf-8"))
+                h.config.write_text(json.dumps({**conf, "listen": {"discord": server.server_port}}), encoding="utf-8")
+                return h.execute(), server.seen
+            finally:
+                server.shutdown()
+
+    def test_the_gate_is_told_how_the_run_ended_without_its_output(self):
+        for code, outcome in ((0, "done"), (1, "failed"), (124, "failed"), (143, "failed")):
+            (rc, tail), seen = self.run_with_gate(f"#!/bin/bash\necho private-output\nexit {code}\n")
+            [(path, body)] = seen
+            self.assertEqual((rc, path, body["qid"], body["outcome"]), (code, "/_gate/ask-result", QID, outcome))
+            self.assertIn("private-output", tail)
+            self.assertNotIn("private-output", body["line"])
+
+    def test_a_gate_that_refuses_the_result_does_not_change_the_runs_own(self):
+        (rc, _), seen = self.run_with_gate("#!/bin/bash\nexit 7\n", status=502)
+        self.assertEqual((rc, len(seen)), (7, 1))
 
 
 class ExecutorGate(unittest.TestCase):

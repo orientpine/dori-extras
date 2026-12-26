@@ -22,7 +22,7 @@ NAME = "root.run"
 VAULT_ACCOUNT = "dori-vault"
 SUDO_LINE = "dori-vault ALL=(root) NOPASSWD: /usr/local/libexec/dori-vault/root-run-exec\n"
 PINS = {
-    "root-run-exec": "08f546ac13564ad6f74192f5fcab72599e7534fb6a467079580c623b963fdbda",
+    "root-run-exec": "731089d4ac0bacfc4e029af63996c1465f207652bdd4dc216c634b7635c168bd",
     "root-run-request.json": "421f64eecd0828aa0cf2911352cebd0cb83d47bfc0b69acc058fc941e994f500",
 }
 

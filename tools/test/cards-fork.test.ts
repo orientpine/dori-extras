@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { answerFromText, cardFailure, findCardIdByMessage, handleInteraction } from "../src/cards/index.ts";
 import type { CardDeps, Interaction } from "../src/cards/index.ts";
+import { resolveInDori } from "../src/cards/settle.ts";
 
 const question = {
   id: "Q42", text: "x".repeat(80) + " not in handoff", options: ["First", "Second"],
@@ -130,6 +131,25 @@ type Drawn = { readonly components: readonly [{ readonly components: readonly {
 }[] }] };
 const drawn = (request = requests.at(-1)) => (request?.body as Drawn).components[0].components;
 const lock = (label: string, custom_id: string, style = 2) => ({ type: 2, style, label, custom_id, disabled: true });
+
+test("an answered fork card is closed in dori once the card shows the answer, and a failure there keeps the delivered answer", async () => {
+  const settled: unknown[] = [];
+  const settle = async (id: string, answer: string) => { settled.push([id, answer, requests.at(-1)?.path]); };
+  expect(await handleInteraction(click, { ...deps, settle })).toBe(true);
+  expect(settled).toEqual([["Q42", "First", cardPath]]);
+  rmSync(receipt());
+  const failing = handleInteraction(modal, { ...deps, settle: resolveInDori((() => ({ exited: Promise.resolve(4) })) as unknown as typeof Bun.spawn) });
+  const error = await failing.catch((cause: unknown) => cause);
+  expect(cardFailure(error)).toBe("AnswerError: answered card stays open in dori: CardError: dori resolve exited 4");
+  expect(delivered.at(-1)?.text).toBe("[ANSWER card=Q42 text=A custom answer]");
+  expect(existsSync(receipt())).toBe(true);
+});
+
+test("dori resolve is called with an answer that may look like an option", async () => {
+  const calls: unknown[] = [];
+  await resolveInDori(((argv: string[]) => { calls.push(argv.slice(2)); return { exited: Promise.resolve(0) }; }) as unknown as typeof Bun.spawn)("Q42", "--no");
+  expect(calls).toEqual([["resolve", "Q42", "--answer=--no"]]);
+});
 
 test("fork button answer shows the pick on the card without posting another Discord message", async () => {
   expect(await handleInteraction(click, deps)).toBe(true);

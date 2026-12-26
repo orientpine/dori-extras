@@ -2178,6 +2178,71 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((receipt["qid"], receipt["meaning"], receipt["presser"]), ("QG901", "go", "1"))
         self.assertEqual(json.loads((self.state / "ask-QG901.json").read_bytes())["delivery"], "failed")
 
+    async def test_a_gate_card_shows_how_it_ended(self):
+        # Owner Q1114 (2026-12-26): QG851 kept its ✅ though its run failed, and QG850 kept live buttons once not needed.
+        channel, root = "20", 0
+        self.bot_id, self.service.ask_ready, self.callback_status = "7", True, 204
+        self.config["owner_proof"].update(ask_clients=[os.getuid()], intake_picks=True, ask_app_id="7", ask_channels=[channel])
+
+        async def call(route, payload, uid=None):
+            with patch.object(gate, "caller_uid", return_value=os.getuid() if uid is None else uid):
+                status, raw = await self.request("POST", route, port="discord", proof=False, data=payload)
+            return status, json.loads(raw).get("error")
+
+        async def ask(qid, text="Proceed?"):
+            self.service.ask_ready = True  # each press below ends its gateway session
+            with patch.object(self.service, "answer_worker", return_value=b"OK\n"):
+                self.assertEqual(await call("/_gate/ask", dict(channel_id=channel, qid=qid, text=text, options=["Run it", "Cancel"],
+                                                               meanings=["go", "no"])), (200, None))
+
+        async def press(qid, index):
+            event = {"id": snowflake(dt.timedelta(milliseconds=50)), "application_id": "7", "type": 3, "guild_id": "10",
+                     "channel_id": channel, "member": {"user": {"id": "1"}}, "message": self.card_answers[CARD], "token": "fixture",
+                     "data": {"component_type": 2, "custom_id": f"q:{qid}:{index}"}}
+            with patch.object(self.service, "answer_worker", new_callable=AsyncMock):
+                await self.run_dispatches([{"op": 0, "t": "READY", "d": {"application": {"id": "7"}, "user": {"id": "7"}}},
+                                           {"op": 0, "t": "INTERACTION_CREATE", "d": event}])
+                await asyncio.gather(*self.service.ask_tasks)
+
+        def result(qid, outcome, uid=None, line="작업이 오류로 멈췄어(코드 1)"):
+            return call("/_gate/ask-result", dict(qid=qid, outcome=outcome, line=line), uid)
+
+        def shown():
+            [body] = [json.loads(body) for method, path, _, body in self.seen if method == "PATCH" and path.endswith(f"/messages/{CARD}")][-1:]
+            [box] = body["components"]
+            [text] = box["components"]  # one text and no button, the shape card readers take
+            return text["content"]
+
+        root_run = "Tidy once. ROOT-RUN path=/home/u/tidy.sh sha256=" + "a" * 64
+        await ask("QG910", root_run)
+        self.assertEqual(await result("QG910", "done", root), (409, "ask-not-approved"))  # nobody pressed yet
+        await press("QG910", 0)
+        self.assertEqual(await result("QG910", "done", 999999), (403, "ask-client-required"))
+        self.assertEqual(await result("QG910", "done"), (403, "root-run-result-is-the-executors"))
+        self.assertEqual(await result("QG910", "failed", root), (200, None))
+        self.assertEqual(shown(), f"❗ **QG910** [release-ask] {root_run}\n→ **1. Run it**\n**실행 실패** · 작업이 오류로 멈췄어(코드 1)")
+        self.assertEqual(await result("QG910", "done", root, "끝까지 돌았어"), (200, None))
+        self.assertEqual(shown(), f"✅ **QG910** [release-ask] {root_run}\n→ **1. Run it**\n**실행 완료** · 끝까지 돌았어")
+        self.assertEqual(await result("QG910", "withdrawn"), (409, "ask-already-answered"))
+        self.assertEqual(self.service.records("card-receipts.jsonl")[0]["meaning"], "go")
+
+        await ask("QG911")
+        await press("QG911", 1)
+        self.assertEqual(await result("QG911", "done"), (409, "ask-not-approved"))  # the owner picked no
+
+        await ask("QG912")
+        with patch.object(self.service, "bot_call", return_value=(500, {}, b"")):
+            self.assertEqual(await result("QG912", "withdrawn"), (502, "ask-result-not-shown"))
+        await press("QG912", 0)  # withdrawn though Discord still shows its buttons: no answer, no receipt
+        self.assertNotIn("answer", json.loads((self.state / "ask-QG912.json").read_bytes()))
+        self.assertEqual(len(self.service.records("card-receipts.jsonl")), 2)
+        self.assertEqual(await result("QG912", "withdrawn", line="다른 카드로 처리"), (200, None))
+        self.assertEqual(shown(), "💤 **QG912** [release-ask] Proceed?\n**답 없이 닫음** · 다른 카드로 처리")
+
+        self.assertEqual(await result("QG999", "failed"), (404, "ask-unknown"))
+        for wrong in (("QG910", "ok", "x"), ("Q910", "failed", "x"), ("QG910", "failed", "<@1> x"), ("QG910", "failed", "")):
+            self.assertEqual(await result(wrong[0], wrong[1], line=wrong[2]), (400, "invalid-ask-result"), wrong)
+
     async def test_ask_clients_do_not_claim_an_ordinary_intake_card(self):
         self.config["owner_proof"].update(ask_clients=[os.getuid()], ask_app_id="7", intake_picks=True)
         self.open_card(CARD)
