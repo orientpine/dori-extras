@@ -189,6 +189,24 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(len(self.calls), 2)
                 self.assertEqual(os.listdir(os.path.join(self.home, "state")), [])
 
+    def test_only_as_multi_sends_an_album_and_it_needs_a_log_id_too(self):
+        for options, calls in ((("--as", "multi"), 1), (("--account", "multi"), 2), (("--as", "multi", "--as", "photo"), 2)):
+            self.calls.clear()
+            self.assertEqual(self.upload("1.png", "2.png", options=options)[0], 0)
+            self.assertEqual(len(self.calls), calls, options)
+        self.answers = [(0, b'{"success":true,"log_id":"0"}')]
+        code, _, err = self.upload("1.png", "2.png", options=("--as", "multi"))
+        self.assertEqual(code, 1)
+        self.assertIn("KAKAO_UPLOAD_FAILED '1.png', '2.png': ", err)
+
+    def test_a_result_that_cannot_be_kept_is_a_failure(self):
+        os.rmdir(os.path.join(self.home, "state"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.call("message", "send", "100", "hi"), 1)
+        self.assertIn("KAKAO_SEND_FAILED its result could not be kept", err.getvalue())
+        self.assertFalse(self.calls)
+
     def test_a_text_that_did_not_arrive_fails(self):
         for rc, answer in ((0, SENT), (0, b'{"success":false,"status_code":-203,"log_id":"0"}'),
                            (0, b'{"success":true,"log_id":"0"}'), (1, b""), (200, b"")):

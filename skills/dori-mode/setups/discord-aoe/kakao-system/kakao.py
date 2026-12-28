@@ -153,10 +153,13 @@ def main(args: Sequence[str], stdin: BinaryIO, *, cli: str = CLI, lock: str = LO
 
     def deliver(words: Sequence[str]) -> tuple[int, str | None]:
         """Run one send or upload, pass its answer on, and say what is wrong with it."""
-        with tempfile.TemporaryFile(dir=os.path.join(home, "state")) as result:
-            rc = call(words, result)
-            result.seek(0)
-            output = result.read()
+        try:
+            with tempfile.TemporaryFile(dir=os.path.join(home, "state")) as result:
+                rc = call(words, result)
+                result.seek(0)
+                output = result.read()
+        except OSError as error:
+            return 1, f"its result could not be kept ({error})"
         sys.stdout.write(output.decode("utf-8", "replace"))
         sys.stdout.flush()
         return rc, delivery_problem(rc, output)
@@ -164,7 +167,8 @@ def main(args: Sequence[str], stdin: BinaryIO, *, cli: str = CLI, lock: str = LO
     def upload(options: list[str], chat: str, files: list[str]) -> int:
         """One message per file, in order; the first that does not arrive ends the upload. Only an explicit
         `--as multi` still goes as one album."""
-        batches = [files] if "multi" in options else [[file] for file in files]
+        album = dict(zip(options, options[1:])).get("--as") == "multi"
+        batches = [files] if album else [[file] for file in files]
         for done, batch in enumerate(batches):
             rc, problem = deliver(["message", "upload", *options, chat, *batch])
             if problem:
