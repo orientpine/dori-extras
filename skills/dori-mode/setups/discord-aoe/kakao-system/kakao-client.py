@@ -5,6 +5,7 @@
 stdin, so the watcher account never opens a path the relay Dori chose."""
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import subprocess
@@ -37,20 +38,29 @@ def split_upload(args: Sequence[str]) -> tuple[list[str], str, list[str]]:
     return options, positional[0], positional[1:]
 
 
-def write_tar(files: Sequence[str], out: BinaryIO) -> None:
+def open_files(files: Sequence[str]) -> list[tuple[tarfile.TarInfo, BinaryIO]]:
+    """Every file, opened before anything is handed over: one that cannot be sent stops the others too."""
     names = [os.path.basename(path) for path in files]
     if len(set(names)) != len(names):
         raise ValueError("two files share a name")
+    members = []
+    for path, name in zip(files, names):
+        handle = open(path, "rb")
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{path} is not a regular file")
+        member = tarfile.TarInfo(name)
+        member.size = info.st_size
+        member.mode = 0o600
+        member.mtime = int(info.st_mtime)
+        members.append((member, handle))
+    return members
+
+
+def write_tar(members: Sequence[tuple[tarfile.TarInfo, BinaryIO]], out: BinaryIO) -> None:
     with tarfile.open(fileobj=out, mode="w|") as archive:
-        for path, name in zip(files, names):
-            with open(path, "rb") as handle:
-                info = os.fstat(handle.fileno())
-                if not stat.S_ISREG(info.st_mode):
-                    raise ValueError(f"{path} is not a regular file")
-                member = tarfile.TarInfo(name)
-                member.size = info.st_size
-                member.mode = 0o600
-                member.mtime = int(info.st_mtime)
+        for member, handle in members:
+            with handle:
                 archive.addfile(member, handle)
 
 
@@ -60,22 +70,21 @@ def main(args: Sequence[str]) -> int:
         os.execvp("sudo", [*sudo, *args])
     try:
         options, chat, files = split_upload(args[2:])
-    except ValueError as error:
+        members = open_files(files)
+    except (OSError, ValueError) as error:
         print(f"KAKAO_REFUSED {error}", file=sys.stderr)
         return 2
     child = subprocess.Popen([*sudo, "message", "upload-tar", *options, chat], stdin=subprocess.PIPE)
+    assert child.stdin is not None
+    broken = False
     try:
-        assert child.stdin is not None
-        write_tar(files, child.stdin)
-    except (OSError, ValueError) as error:
-        child.kill()
-        child.wait()
-        print(f"KAKAO_REFUSED {error}", file=sys.stderr)
-        return 2
-    finally:
-        if child.stdin is not None and not child.stdin.closed:
-            child.stdin.close()
-    return child.wait()
+        write_tar(members, child.stdin)
+    except OSError:  # the server stopped reading, or a file shrank under the read: the server says why it refused
+        broken = True
+    with contextlib.suppress(BrokenPipeError):
+        child.stdin.close()
+    rc = child.wait()
+    return rc or (2 if broken else 0)
 
 
 if __name__ == "__main__":

@@ -374,7 +374,9 @@ The relay Dori sends through one sudo rule (`<relay user> ALL=(dori-kakao) NOPAS
 `kakao` command becomes `exec /opt/dori-kakao/bin/kakao-client "$@"`. `kakao.py` passes only `chat list|leave`,
 `message list|send|mark-read`, `member list` and `whoami` (`KAKAO_REFUSED` otherwise, so no `auth`); `message upload`
 files are read by `kakao-client.py` with the relay account's own permissions and reach the watcher account as a tar on
-stdin (plain regular files only, at most 30 and 300 MB), so no path the watcher account can read is ever named. Install
+stdin (plain regular files only, at most 30 and 300 MB together, 60 MB each), so no path the watcher account can read is
+ever named. Files go one message each, in order (`--as multi` sends one album), and each must come back with a real
+`log_id`: the first that does not ends the upload with `KAKAO_UPLOAD_FAILED <file>: <reason>` and a non-zero exit. Install
 as root with `install.sh install --relay-user <user> --bundle <dir> --env-from <relay dori.env>`, then `install.sh login`
 (asks for the KakaoTalk login and password on that terminal; signing in again on the same device slot ends the old
 session) and `install.sh start` (waits for `KAKAO_PROOF_READY`). The relay Dori then watches
