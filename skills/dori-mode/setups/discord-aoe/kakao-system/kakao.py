@@ -7,6 +7,7 @@ account can read reaches agent-messenger. The watcher's login stays out of the r
 the gate trust the watcher's owner-basis socket by its account."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -27,6 +28,9 @@ ALONE = {"whoami", "help", "--help", "-h", "--version", "-V"}
 UPLOAD_VALUE_OPTIONS = {"--mime", "--as", "--account", "--reply-to"}
 UPLOAD_FLAGS = {"--pretty"}
 MAX_UPLOAD_BYTES = 300 * 1024 * 1024
+# agent-messenger waits 60 s for KakaoTalk's COMPLETE, the transfer included, so size is bounded by the line's speed:
+# 59.0 MB is the largest file that arrived here (2026-12-15), 147 MB and 221 MB did not.
+MAX_FILE_BYTES = 60_000_000
 MAX_UPLOAD_FILES = 30
 # The lock is held only by a command under timeout(1), which ends its whole process group at its limit (2026-12-11: an
 # orphaned list held the lock 4.5 hours and a send waited 1.5 hours). timeout(1) waits only for its own child, so the
@@ -45,7 +49,7 @@ DEADLINED = ('read up _ </proc/uptime && [ -n "$up" ] || exit ' + str(LOCK_BUSY)
 TOTALS = {("message", "send"): 20, ("message", "upload"): 580}
 DEFAULT_TOTAL = 100
 
-Runner = Callable[[Sequence[str], dict], int]
+Runner = Callable[[Sequence[str], dict, "BinaryIO | None"], int]
 
 
 def refuse(why: str) -> int:
@@ -63,6 +67,9 @@ def unpack(stream: BinaryIO, into: str) -> list[str]:
             if (not member.isreg() or not name or name != os.path.basename(name) or name in {".", ".."}
                     or name.startswith("-") or "\0" in name):
                 raise ValueError(f"upload member {name!r} is not a plain regular file")
+            if member.size > MAX_FILE_BYTES:
+                raise ValueError(f"{name!r} is {member.size / 1e6:.1f} MB, over the {MAX_FILE_BYTES // 10**6} MB one file may be;"
+                                 " nothing was sent, split it")
             total += member.size
             if len(paths) >= MAX_UPLOAD_FILES or total > MAX_UPLOAD_BYTES:
                 raise ValueError("upload too large")
@@ -95,8 +102,25 @@ def upload_options(args: Sequence[str]) -> tuple[list[str], str]:
     return options, rest[0]
 
 
-def run(argv: Sequence[str], env: dict) -> int:
-    return subprocess.run(list(argv), env=env, check=False).returncode
+def delivery_problem(rc: int, output: bytes) -> str | None:
+    """Why one send or upload did not arrive, or None. KakaoTalk can answer success with log_id 0 and post nothing (a
+    photo album in an open chat, 2026-12-28), and agent-messenger exits 0 on a text it reports as success false, so
+    only a real log_id counts."""
+    try:
+        result = json.loads(output)
+    except ValueError:
+        result = None
+    if not isinstance(result, dict):
+        return f"no readable result (exit {rc})"
+    if result.get("success") is not True:
+        return f"KakaoTalk did not confirm it: {result.get('error') or 'success is not true'} (exit {rc})"
+    if str(result.get("log_id") or "0") == "0":
+        return "KakaoTalk answered success without a message (log_id 0)"
+    return f"exit {rc}" if rc else None
+
+
+def run(argv: Sequence[str], env: dict, stdout: BinaryIO | None = None) -> int:
+    return subprocess.run(list(argv), env=env, stdout=stdout, check=False).returncode
 
 
 def boottime() -> float:
@@ -118,14 +142,41 @@ def main(args: Sequence[str], stdin: BinaryIO, *, cli: str = CLI, lock: str = LO
     env = {"HOME": home, "PATH": os.path.dirname(cli) + ":/usr/bin:/bin", "LANG": "C.UTF-8"}
     start = clock()  # the budget counts from here, so an upload's unpacking is inside it too
 
-    def call(words: Sequence[str]) -> int:
+    def call(words: Sequence[str], stdout: BinaryIO | None = None) -> int:
         argv, total = locked(lock, cli, words, start, clock())
-        rc = runner(argv, env) if argv is not None else 124
+        rc = runner(argv, env, stdout) if argv is not None else 124
         if rc == LOCK_BUSY:
             print(f"KAKAO_LOCK_BUSY {lock} stayed busy for most of the {total}s budget; nothing was run", file=sys.stderr)
         elif rc in (124, 137):
             print(f"KAKAO_TIMEOUT {' '.join(words[:2])} ran past its {total}s budget or was killed", file=sys.stderr)
         return rc
+
+    def deliver(words: Sequence[str]) -> tuple[int, str | None]:
+        """Run one send or upload, pass its answer on, and say what is wrong with it."""
+        try:
+            with tempfile.TemporaryFile(dir=os.path.join(home, "state")) as result:
+                rc = call(words, result)
+                result.seek(0)
+                output = result.read()
+        except OSError as error:
+            return 1, f"its result could not be kept ({error})"
+        sys.stdout.write(output.decode("utf-8", "replace"))
+        sys.stdout.flush()
+        return rc, delivery_problem(rc, output)
+
+    def upload(options: list[str], chat: str, files: list[str]) -> int:
+        """One message per file, in order; the first that does not arrive ends the upload. Only an explicit
+        `--as multi` still goes as one album."""
+        album = dict(zip(options, options[1:])).get("--as") == "multi"
+        batches = [files] if album else [[file] for file in files]
+        for done, batch in enumerate(batches):
+            rc, problem = deliver(["message", "upload", *options, chat, *batch])
+            if problem:
+                names = ", ".join(repr(os.path.basename(file)) for file in batch)
+                print(f"KAKAO_UPLOAD_FAILED {names}: {problem}; {done} of {len(batches)} sent before it, "
+                      f"{len(batches) - done - 1} not tried; look in the room before sending it again", file=sys.stderr)
+                return rc or 1
+        return 0
 
     if len(args) == 1 and args[0] in ALONE:
         return call(args)
@@ -136,14 +187,21 @@ def main(args: Sequence[str], stdin: BinaryIO, *, cli: str = CLI, lock: str = LO
         except (ValueError, OSError) as error:
             return refuse(str(error))
         try:
-            files = unpack(stdin, scratch)
-            return call(["message", "upload", *options, chat, *files])
-        except (ValueError, OSError, tarfile.TarError) as error:
-            return refuse(str(error))
+            try:
+                files = unpack(stdin, scratch)
+            except (ValueError, OSError, tarfile.TarError) as error:
+                return refuse(str(error))
+            return upload(options, chat, files)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
     if tuple(args[:2]) not in ALLOWED:
         return refuse(" ".join(args[:2]) or "no command")
+    if tuple(args[:2]) == ("message", "send"):
+        rc, problem = deliver(args)
+        if problem:
+            print(f"KAKAO_SEND_FAILED {problem}; look in the room before sending it again", file=sys.stderr)
+            return rc or 1
+        return 0
     return call(args)
 
 

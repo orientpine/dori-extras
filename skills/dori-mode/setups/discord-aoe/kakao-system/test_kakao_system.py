@@ -25,6 +25,7 @@ def load(name: str, file: str):
 
 server = load("kakao_server", "kakao.py")
 client = load("kakao_client", "kakao-client.py")
+SENT = b'{"success":true,"status_code":0,"chat_id":"100","log_id":"4005661671472533504","sent_at":1798449282}\n'
 
 
 def tar_of(*members: tuple[str, bytes, bytes]) -> io.BytesIO:
@@ -48,11 +49,23 @@ class ServerTests(unittest.TestCase):
         self.home = tempfile.mkdtemp()
         os.mkdir(os.path.join(self.home, "state"))
         self.calls: list[tuple[list[str], dict, list[bytes]]] = []
+        self.answers: list[tuple[int, bytes]] = []
 
-    def runner(self, argv, env):
+    def runner(self, argv, env, stdout):
         files = [Path(a).read_bytes() for a in argv if a.startswith(self.home)]
         self.calls.append((list(argv), env, files))
-        return 0
+        if stdout is None:
+            return 0
+        rc, answer = self.answers.pop(0) if self.answers else (0, SENT)
+        stdout.write(answer)
+        return rc
+
+    def upload(self, *names: str, options: tuple[str, ...] = ()) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.call("message", "upload-tar", *options, "100",
+                             stdin=tar_of(*((name, name.encode(), tarfile.REGTYPE) for name in names)))
+        return code, out.getvalue(), err.getvalue()
 
     def call(self, *args: str, stdin: io.BytesIO | None = None) -> int:
         return server.main(list(args), stdin or io.BytesIO(), cli="/x/agent-messenger", lock="/x/kakao.lock",
@@ -93,7 +106,7 @@ class ServerTests(unittest.TestCase):
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 code = server.main(["message", "list", "100"], io.BytesIO(), cli="/x/agent-messenger",
-                                   lock="/x/kakao.lock", home=self.home, runner=lambda argv, env: rc)
+                                   lock="/x/kakao.lock", home=self.home, runner=lambda argv, env, stdout: rc)
             self.assertEqual(code, rc)
             self.assertTrue(err.getvalue().startswith(word), err.getvalue())
 
@@ -153,6 +166,76 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(files, [b"B", b"A"])
         self.assertEqual(os.listdir(os.path.join(self.home, "state")), [])
 
+    def test_files_without_as_multi_go_one_message_each(self):
+        code, out, err = self.upload("b.png", "a.png", options=("--mime", "image/png"))
+        self.assertEqual((code, out.encode(), err), (0, SENT * 2, ""))
+        self.assertEqual([argv[12:-1] for argv, _, _ in self.calls],
+                         [["message", "upload", "--mime", "image/png", "100"]] * 2)
+        self.assertEqual([files for _, _, files in self.calls], [[b"b.png"], [b"a.png"]])
+
+    def test_an_upload_that_did_not_arrive_fails_and_names_its_file(self):
+        for rc, answer in ((0, b'{"success":true,"status_code":0,"log_id":"0","sent_at":0}'),
+                           (0, b'{"success":true}'),
+                           (0, b'{"success":false,"log_id":"0"}'), (1, b'{"success":false,"log_id":"0"}'),
+                           (1, b'{"error":"SHIP rejected (status -203)"}'), (0, b"not json"), (0, b""), (124, b""), (1, SENT)):
+            with self.subTest(rc=rc, answer=answer):
+                self.calls.clear()
+                self.answers = [(0, SENT), (rc, answer)]
+                code, out, err = self.upload("1.png", "2.png", "3.png")
+                self.assertEqual(code, rc or 1)
+                self.assertEqual(out.encode(), SENT + answer)
+                self.assertIn("KAKAO_UPLOAD_FAILED '2.png': ", err)
+                self.assertIn("1 of 3 sent before it, 1 not tried", err)
+                self.assertEqual(len(self.calls), 2)
+                self.assertEqual(os.listdir(os.path.join(self.home, "state")), [])
+
+    def test_only_as_multi_sends_an_album_and_it_needs_a_log_id_too(self):
+        for options, calls in ((("--as", "multi"), 1), (("--account", "multi"), 2), (("--as", "multi", "--as", "photo"), 2)):
+            self.calls.clear()
+            self.assertEqual(self.upload("1.png", "2.png", options=options)[0], 0)
+            self.assertEqual(len(self.calls), calls, options)
+        self.answers = [(0, b'{"success":true,"log_id":"0"}')]
+        code, _, err = self.upload("1.png", "2.png", options=("--as", "multi"))
+        self.assertEqual(code, 1)
+        self.assertIn("KAKAO_UPLOAD_FAILED '1.png', '2.png': ", err)
+
+    def test_a_result_that_cannot_be_kept_is_a_failure(self):
+        os.rmdir(os.path.join(self.home, "state"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.call("message", "send", "100", "hi"), 1)
+        self.assertIn("KAKAO_SEND_FAILED its result could not be kept", err.getvalue())
+        self.assertFalse(self.calls)
+
+    def test_a_text_that_did_not_arrive_fails(self):
+        for rc, answer in ((0, SENT), (0, b'{"success":false,"status_code":-203,"log_id":"0"}'),
+                           (0, b'{"success":true,"log_id":"0"}'), (1, b""), (200, b"")):
+            with self.subTest(rc=rc, answer=answer):
+                self.answers = [(rc, answer)]
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = self.call("message", "send", "--", "100", "secret body")
+                self.assertEqual(out.getvalue().encode(), answer)
+                self.assertNotIn("secret body", err.getvalue())
+                if answer == SENT:
+                    self.assertEqual((code, err.getvalue()), (0, ""))
+                else:
+                    self.assertEqual(code, rc or 1)
+                    self.assertIn("KAKAO_SEND_FAILED ", err.getvalue().splitlines()[-1])
+
+    def test_a_file_over_the_limit_refuses_the_whole_upload(self):
+        old = server.MAX_FILE_BYTES
+        server.MAX_FILE_BYTES = 5
+        try:
+            self.assertEqual(self.upload("a.png")[0], 0)
+            self.calls.clear()
+            code, _, err = self.upload("a.png", "too-big.zip")
+        finally:
+            server.MAX_FILE_BYTES = old
+        self.assertEqual(code, 2)
+        self.assertIn("KAKAO_REFUSED 'too-big.zip' is ", err)
+        self.assertFalse(self.calls)
+
     def test_upload_tar_refuses_links_paths_and_bad_options(self):
         secret = os.path.join(self.home, "secret")
         Path(secret).write_text("token")
@@ -178,16 +261,52 @@ class ClientTests(unittest.TestCase):
         folder = Path(tempfile.mkdtemp())
         (folder / "a.txt").write_bytes(b"alpha")
         out = io.BytesIO()
-        client.write_tar([str(folder / "a.txt")], out)
+        client.write_tar(client.open_files([str(folder / "a.txt")]), out)
         out.seek(0)
         with tarfile.open(fileobj=out) as archive:
             self.assertEqual([(m.name, m.isreg()) for m in archive.getmembers()], [("a.txt", True)])
         with self.assertRaises(ValueError):
-            client.write_tar([str(folder / "a.txt"), str(folder / "a.txt")], io.BytesIO())
+            client.open_files([str(folder / "a.txt"), str(folder / "a.txt")])
         with self.assertRaises((OSError, ValueError)):
-            client.write_tar([str(folder)], io.BytesIO())
+            client.open_files([str(folder)])
         with self.assertRaises(OSError):
-            client.write_tar([str(folder / "missing")], io.BytesIO())
+            client.open_files([str(folder / "missing")])
+
+    def test_a_file_that_shrinks_after_it_was_opened_is_refused_by_the_server(self):
+        # whole files of 9500 and 19456 bytes end on tarfile's 10240-byte record: the next header is only in its buffer
+        for whole, size, cut in ((3000, 1, 1), (3000, 700, 1), (3000, 20480, 10240), (3000, 1 << 20, 1),
+                                 (9500, 1, 1), (9500, 5000, 5000), (9500, 9727, 1), (19456, 300, 300)):
+            with self.subTest(whole=whole, size=size, cut=cut):
+                folder = Path(tempfile.mkdtemp())
+                (folder / "whole").write_bytes(b"w" * whole)
+                (folder / "shrunk").write_bytes(b"s" * size)
+                members = client.open_files([str(folder / "whole"), str(folder / "shrunk")])
+                os.truncate(folder / "shrunk", size - cut)
+                out = io.BytesIO()
+                with self.assertRaises(OSError):
+                    client.write_tar(members, out)
+                out.seek(0)
+                with self.assertRaises(tarfile.ReadError):
+                    server.unpack(out, tempfile.mkdtemp())
+
+    def test_a_missing_file_or_a_server_that_refuses_ends_without_a_success(self):
+        folder = Path(tempfile.mkdtemp())
+        (folder / "a.bin").write_bytes(bytes(1 << 20))
+        ran = folder / "ran"
+        sudo = folder / "sudo"
+        sudo.write_text(f"#!/bin/sh\ntouch {ran}\necho 'KAKAO_REFUSED too big' >&2\nexit 2\n")
+        sudo.chmod(0o755)
+        env = {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"}
+
+        def upload(*files: str) -> subprocess.CompletedProcess:
+            return subprocess.run([sys.executable, "-I", str(HERE / "kakao-client.py"), "message", "upload", "100",
+                                   *(str(folder / file) for file in files)], env=env, capture_output=True, text=True)
+
+        missing = upload("a.bin", "missing")
+        self.assertEqual(missing.returncode, 2)
+        self.assertFalse(ran.exists())
+        refused = upload("a.bin")
+        self.assertEqual((refused.returncode, refused.stderr), (2, "KAKAO_REFUSED too big\n"))
 
 
 if __name__ == "__main__":
