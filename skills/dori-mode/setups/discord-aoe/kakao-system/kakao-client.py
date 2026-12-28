@@ -58,6 +58,8 @@ def open_files(files: Sequence[str]) -> list[tuple[tarfile.TarInfo, BinaryIO]]:
 
 
 def write_tar(members: Sequence[tuple[tarfile.TarInfo, BinaryIO]], out: BinaryIO) -> None:
+    # When addfile raises, the with block still flushes what is buffered (the member's header at least) and writes no
+    # end-of-archive blocks, so the server always sees a truncated tar and sends nothing.
     with tarfile.open(fileobj=out, mode="w|") as archive:
         for member, handle in members:
             with handle:

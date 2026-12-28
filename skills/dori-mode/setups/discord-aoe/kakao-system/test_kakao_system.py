@@ -273,11 +273,12 @@ class ClientTests(unittest.TestCase):
             client.open_files([str(folder / "missing")])
 
     def test_a_file_that_shrinks_after_it_was_opened_is_refused_by_the_server(self):
-        # tarfile writes no end-of-archive blocks or padding when addfile raises, so nothing fills the missing bytes
-        for size, cut in ((1, 1), (700, 1), (5000, 512), (20480, 10240), (1 << 20, 1)):
-            with self.subTest(size=size, cut=cut):
+        # whole files of 9500 and 19456 bytes end on tarfile's 10240-byte record: the next header is only in its buffer
+        for whole, size, cut in ((3000, 1, 1), (3000, 700, 1), (3000, 20480, 10240), (3000, 1 << 20, 1),
+                                 (9500, 1, 1), (9500, 5000, 5000), (9500, 9727, 1), (19456, 300, 300)):
+            with self.subTest(whole=whole, size=size, cut=cut):
                 folder = Path(tempfile.mkdtemp())
-                (folder / "whole").write_bytes(b"w" * 3000)
+                (folder / "whole").write_bytes(b"w" * whole)
                 (folder / "shrunk").write_bytes(b"s" * size)
                 members = client.open_files([str(folder / "whole"), str(folder / "shrunk")])
                 os.truncate(folder / "shrunk", size - cut)
