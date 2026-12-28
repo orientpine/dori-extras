@@ -272,6 +272,22 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(OSError):
             client.open_files([str(folder / "missing")])
 
+    def test_a_file_that_shrinks_after_it_was_opened_is_refused_by_the_server(self):
+        # tarfile writes no end-of-archive blocks or padding when addfile raises, so nothing fills the missing bytes
+        for size, cut in ((1, 1), (700, 1), (5000, 512), (20480, 10240), (1 << 20, 1)):
+            with self.subTest(size=size, cut=cut):
+                folder = Path(tempfile.mkdtemp())
+                (folder / "whole").write_bytes(b"w" * 3000)
+                (folder / "shrunk").write_bytes(b"s" * size)
+                members = client.open_files([str(folder / "whole"), str(folder / "shrunk")])
+                os.truncate(folder / "shrunk", size - cut)
+                out = io.BytesIO()
+                with self.assertRaises(OSError):
+                    client.write_tar(members, out)
+                out.seek(0)
+                with self.assertRaises(tarfile.ReadError):
+                    server.unpack(out, tempfile.mkdtemp())
+
     def test_a_missing_file_or_a_server_that_refuses_ends_without_a_success(self):
         folder = Path(tempfile.mkdtemp())
         (folder / "a.bin").write_bytes(bytes(1 << 20))
