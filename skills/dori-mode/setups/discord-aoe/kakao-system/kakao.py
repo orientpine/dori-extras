@@ -102,9 +102,10 @@ def upload_options(args: Sequence[str]) -> tuple[list[str], str]:
     return options, rest[0]
 
 
-def upload_problem(rc: int, output: bytes) -> str | None:
-    """Why one upload did not arrive, or None. KakaoTalk can answer success with log_id 0 and post nothing (a photo
-    album in an open chat, 2026-12-28), so only a real log_id counts."""
+def delivery_problem(rc: int, output: bytes) -> str | None:
+    """Why one send or upload did not arrive, or None. KakaoTalk can answer success with log_id 0 and post nothing (a
+    photo album in an open chat, 2026-12-28), and agent-messenger exits 0 on a text it reports as success false, so
+    only a real log_id counts."""
     try:
         result = json.loads(output)
     except ValueError:
@@ -150,18 +151,22 @@ def main(args: Sequence[str], stdin: BinaryIO, *, cli: str = CLI, lock: str = LO
             print(f"KAKAO_TIMEOUT {' '.join(words[:2])} ran past its {total}s budget or was killed", file=sys.stderr)
         return rc
 
-    def upload(options: list[str], chat: str, files: list[str], scratch: str) -> int:
+    def deliver(words: Sequence[str]) -> tuple[int, str | None]:
+        """Run one send or upload, pass its answer on, and say what is wrong with it."""
+        with tempfile.TemporaryFile(dir=os.path.join(home, "state")) as result:
+            rc = call(words, result)
+            result.seek(0)
+            output = result.read()
+        sys.stdout.write(output.decode("utf-8", "replace"))
+        sys.stdout.flush()
+        return rc, delivery_problem(rc, output)
+
+    def upload(options: list[str], chat: str, files: list[str]) -> int:
         """One message per file, in order; the first that does not arrive ends the upload. Only an explicit
         `--as multi` still goes as one album."""
         batches = [files] if "multi" in options else [[file] for file in files]
         for done, batch in enumerate(batches):
-            with tempfile.TemporaryFile(dir=scratch) as result:
-                rc = call(["message", "upload", *options, chat, *batch], result)
-                result.seek(0)
-                output = result.read()
-            sys.stdout.write(output.decode("utf-8", "replace"))
-            sys.stdout.flush()
-            problem = upload_problem(rc, output)
+            rc, problem = deliver(["message", "upload", *options, chat, *batch])
             if problem:
                 names = ", ".join(repr(os.path.basename(file)) for file in batch)
                 print(f"KAKAO_UPLOAD_FAILED {names}: {problem}; {done} of {len(batches)} sent before it, "
@@ -182,11 +187,17 @@ def main(args: Sequence[str], stdin: BinaryIO, *, cli: str = CLI, lock: str = LO
                 files = unpack(stdin, scratch)
             except (ValueError, OSError, tarfile.TarError) as error:
                 return refuse(str(error))
-            return upload(options, chat, files, scratch)
+            return upload(options, chat, files)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
     if tuple(args[:2]) not in ALLOWED:
         return refuse(" ".join(args[:2]) or "no command")
+    if tuple(args[:2]) == ("message", "send"):
+        rc, problem = deliver(args)
+        if problem:
+            print(f"KAKAO_SEND_FAILED {problem}; look in the room before sending it again", file=sys.stderr)
+            return rc or 1
+        return 0
     return call(args)
 
 

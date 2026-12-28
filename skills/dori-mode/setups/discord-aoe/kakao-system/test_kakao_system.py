@@ -189,6 +189,22 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(len(self.calls), 2)
                 self.assertEqual(os.listdir(os.path.join(self.home, "state")), [])
 
+    def test_a_text_that_did_not_arrive_fails(self):
+        for rc, answer in ((0, SENT), (0, b'{"success":false,"status_code":-203,"log_id":"0"}'),
+                           (0, b'{"success":true,"log_id":"0"}'), (1, b""), (200, b"")):
+            with self.subTest(rc=rc, answer=answer):
+                self.answers = [(rc, answer)]
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = self.call("message", "send", "--", "100", "secret body")
+                self.assertEqual(out.getvalue().encode(), answer)
+                self.assertNotIn("secret body", err.getvalue())
+                if answer == SENT:
+                    self.assertEqual((code, err.getvalue()), (0, ""))
+                else:
+                    self.assertEqual(code, rc or 1)
+                    self.assertIn("KAKAO_SEND_FAILED ", err.getvalue().splitlines()[-1])
+
     def test_a_file_over_the_limit_refuses_the_whole_upload(self):
         old = server.MAX_FILE_BYTES
         server.MAX_FILE_BYTES = 5
