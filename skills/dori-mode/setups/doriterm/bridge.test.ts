@@ -68,6 +68,24 @@ test("starts the herdr client terminal when the account has none", async () => {
   expect(r.calls).toEqual([discover(), "ls --all --json", "get --json t1", start("zzangdori")]);
 });
 
+const BROKEN = { ".agents/skills/doriterm-ultimate/scripts/sdk.ts": 'throw new Error("broken skill");\n' };
+
+test.each([["the timer's run", [], 1], ["the host unit's start", ["start"], 0]] as const)("with a doriterm-ultimate skill that does not load, %s keeps the rows and with %j exits %i", async (_, args, code) => {
+  const r = await bridgeWithFakeHc([{ name: "zzangdori", state: "live", argv: ATTACH }], [...args], {}, BROKEN);
+  expect({ code: r.code, out: r.out, err: r.err.trim() }).toEqual({ code, out: "zzangdori: kept", err: "bridges: tab of zzangdori failed: broken skill" });
+});
+
+test("a refresh that fails does not fail the host unit's start, and fails the timer's run", async () => {
+  const run = (args: string[]) => bridgeWithFakeHc([], args, { DORITERM_BRIDGES: "Bad" }).then((r) => r.code);
+  expect([await run(["start"]), await run([])]).toEqual([0, 1]);
+});
+
+test("with a skill that does not load, stop ends the row, keeps its record for the tab, and does not fail the host unit", async () => {
+  const r = await bridgeWithFakeHc([{ name: "zzangdori", state: "live", argv: ATTACH }], ["stop"], {}, { ...BROKEN, "run/herdr-core/default.sock": "" });
+  expect({ code: r.code, err: r.err.trim() }).toEqual({ code: 0, err: "bridges: tab of zzangdori failed: broken skill" });
+  expect(r.calls).toEqual(["ls --all --json", "get --json t1", "kill t1"]);
+});
+
 test("leaves a live bridge alone", async () => {
   // Given: the bridge is already attached
   const r = await bridgeWithFakeHc([{ name: "zzangdori", state: "live", argv: ATTACH }]);

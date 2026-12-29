@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { type Ran, run, type Runner } from "../../scripts/src/run.ts";
 import { HC_ADDRESS } from "../../scripts/src/runtime/types.ts";
 import { LANE_KEY } from "../../scripts/src/registry.ts";
+import { openTabs, type Tabs } from "./bridge-tabs.ts";
 
 type Terminal = { readonly name?: string; readonly state?: string; readonly address?: string; readonly argv?: readonly unknown[] | undefined; readonly labels?: Readonly<Record<string, string>> | undefined };
 type Local = Terminal & { readonly address: string };
@@ -92,7 +93,24 @@ export function bridgeCommand(bridge: Bridge): string[] {
   return ["/bin/sh", join(import.meta.dir, "attach.sh"), ...(bridge.lane ? [bridge.account ?? "", bridge.lane.terminal] : bridge.account ? [bridge.account] : [])];
 }
 
-export async function ensureBridges(runner: Runner, bridges: readonly Bridge[]): Promise<string[]> {
+// Every row is as it should be, only tabs are not.
+class TabsFailed extends Error {
+  constructor(failed: readonly string[], readonly rows: readonly string[]) {
+    super(failed.join("; "));
+  }
+}
+
+// Each row gets its tab once. The label on the row remembers that, so a tab the owner took out of the window stays out.
+const TABBED = "dori.tab";
+
+async function showRow(runner: Runner, tabs: Tabs, bridge: Bridge, row: Local, at?: number): Promise<void> {
+  if (row.labels?.[TABBED]) return;
+  await tabs.show(row.address, bridge.lane?.key ?? `${bridge.name} (lead)`, at);
+  const r = await runner(["hc", "label", row.address, `${TABBED}=1`]);
+  if (r.code !== 0) throw new Error(`hc label ${row.address} failed: ${r.err || r.out}`);
+}
+
+export async function ensureBridges(runner: Runner, bridges: readonly Bridge[], tabs?: Tabs): Promise<string[]> {
   const desired: Bridge[] = [];
   for (const bridge of bridges) {
     // The host units keep NoNewPrivileges; sudo discovery runs in their independent, already-running hc core.
@@ -112,7 +130,8 @@ export async function ensureBridges(runner: Runner, bridges: readonly Bridge[]):
   }
   const terminals = await localRows(runner);
   const stale = terminals.filter((t) => bridges.some((b) => laneOwner(t, b)) && !desired.some((b) => owned(t, b)));
-  await removeRows(runner, stale);
+  // a tab that cannot change must not keep a row from starting: its failure is thrown after the rows
+  const failed = await removeRows(runner, stale, tabs);
   const active = terminals.filter((t) => !stale.includes(t));
   const held = new Set(active.filter((t) => t.state === "live").map((t) => t.name));
   const reserved = new Set(desired.map(nameOf));
@@ -124,12 +143,10 @@ export async function ensureBridges(runner: Runner, bridges: readonly Bridge[]):
     // bridge that took its name, so the live holder decides (review 12 of #404)
     const rows = active.filter((t) => owned(t, bridge));
     const live = rows.find((t) => t.state === "live");
+    // a finished bridge's record is removed (also one a failed tab left behind beside the live row), a finished foreign one
+    // keeps its record; the name is free for the bridge anyway
+    failed.push(...await removeRows(runner, rows.filter((t) => t !== live), tabs));
     if (live) { results.push(`${bridge.name}: kept`); continue; }
-    // a finished bridge's record is removed, a finished foreign one keeps its record; the name is free for the bridge anyway
-    for (const t of rows) {
-      const rm = await runner(["hc", "rm", t.address]);
-      if (rm.code !== 0) throw new Error(`hc rm ${bridge.name} failed: ${rm.err || rm.out}`);
-    }
     const preferred = nameOf(bridge);
     let name = preferred;
     // Keep the preferred name when free; otherwise suffix -row, then -row-2, etc., truncating only the prefix to 32.
@@ -143,6 +160,21 @@ export async function ensureBridges(runner: Runner, bridges: readonly Bridge[]):
     held.add(name);
     results.push(`${bridge.name}: started`);
   }
+  if (tabs) {
+    // read again: the rows started above have an address only now
+    const rows = (await localRows(runner)).filter((t) => t.state === "live");
+    for (const bridge of desired) {
+      const row = rows.find((t) => owned(t, bridge));
+      if (!row) continue;
+      try {
+        // the leads come first, in the order they are listed
+        await showRow(runner, tabs, bridge, row, bridge.lane ? undefined : bridges.indexOf(bridge));
+      } catch (e) {
+        failed.push(`tab of ${row.name} failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+  }
+  if (failed.length) throw new TabsFailed(failed, results);
   return results;
 }
 
@@ -159,13 +191,16 @@ const RM_WAIT_MS = 300;
 
 // ends each listed bridge that still runs and removes its row, waiting for a program that takes a moment to exit (rm answers
 // live meanwhile); one that will not go is named after every other bridge was tried; every other terminal is left alone
-export async function stopBridges(runner: Runner, bridges: readonly Bridge[], sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms)): Promise<void> {
+export async function stopBridges(runner: Runner, bridges: readonly Bridge[], tabs?: Tabs, sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms)): Promise<void> {
   const terminals = await localRows(runner);
-  await removeRows(runner, terminals.filter((t) => bridges.some((b) => owned(t, b) || laneOwner(t, b))), sleep);
+  const failed = await removeRows(runner, terminals.filter((t) => bridges.some((b) => owned(t, b) || laneOwner(t, b))), tabs, sleep);
+  if (failed.length) throw new TabsFailed(failed, []);
 }
 
-async function removeRows(runner: Runner, terminals: readonly Local[], sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms)): Promise<void> {
+// Returns the tabs that could not be taken out, for the caller to throw once its rows are done; a row that will not go throws.
+async function removeRows(runner: Runner, terminals: readonly Local[], tabs?: Tabs, sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms)): Promise<string[]> {
   const failed: string[] = [];
+  const tabsLeft: string[] = [];
   for (const found of terminals) {
     const target = found.address;
     if (found.state === "live") {
@@ -174,6 +209,14 @@ async function removeRows(runner: Runner, terminals: readonly Local[], sleep: (m
         failed.push(`hc kill ${found.name} failed: ${k.err || k.out}`);
         continue;
       }
+    }
+    // The tab goes before the record: once hc no longer knows the terminal, nobody can tell whose tab it was and the SDK
+    // refuses it. After a failure the ended record stays, so the next run finds the row and tries again.
+    try {
+      await tabs?.hide(target);
+    } catch (e) {
+      tabsLeft.push(`tab of ${found.name} failed: ${e instanceof Error ? e.message : String(e)}`);
+      continue;
     }
     for (let i = 1; ; i++) {
       const r = await runner(["hc", "rm", target]);
@@ -185,7 +228,8 @@ async function removeRows(runner: Runner, terminals: readonly Local[], sleep: (m
       await sleep(RM_WAIT_MS);
     }
   }
-  if (failed.length) throw new Error(failed.join("; "));
+  if (failed.length) throw new Error([...failed, ...tabsLeft].join("; "));
+  return tabsLeft;
 }
 
 // The bridges live in this host's own hc core (its HC_SESSION, else the default core), the one coreRunning checks and
@@ -194,10 +238,23 @@ export const bridgeRun: Runner = (argv, opts = {}) => run(argv, { ...opts, env: 
 
 if (import.meta.main) {
   const bridges = () => parseBridges(process.env["DORITERM_BRIDGES"] || process.env["DORITERM_BRIDGE_NAME"] || "zzangdori");
-  if (process.argv[2] === "stop") {
-    if (coreRunning()) await stopBridges(bridgeRun, bridges());
-    console.log("bridges: stopped");
-  } else if (coreRunning()) {
-    for (const line of await ensureBridges(bridgeRun, bridges())) console.log(line);
+  const mode = process.argv[2];
+  const tabs = coreRunning() ? await openTabs(process.env["HC_SESSION"] || "default") : undefined;
+  try {
+    if (mode === "stop") {
+      if (coreRunning()) await stopBridges(bridgeRun, bridges(), tabs);
+      console.log("bridges: stopped");
+    } else if (coreRunning()) {
+      for (const line of await ensureBridges(bridgeRun, bridges(), tabs)) console.log(line);
+    }
+  } catch (e) {
+    // start is the host unit's ExecStartPost, and a failure there takes the host and its relay line down: it only logs, and
+    // the timer's run a minute later fails for the same fault. A failed tab does not fail stop either.
+    if (mode !== "start" && !(e instanceof TabsFailed)) throw e;
+    if (e instanceof TabsFailed) for (const line of e.rows) console.log(line);
+    console.error(`bridges: ${e instanceof Error ? e.message : String(e)}`);
+    if (mode === undefined) process.exitCode = 1;
+  } finally {
+    await tabs?.close();
   }
 }

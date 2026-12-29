@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { bridgeCommand, ensureBridges, stopBridges } from "./bridge.ts";
+import { tabsOf, type Workspace } from "./bridge-tabs.ts";
 import type { Runner } from "../../scripts/src/run.ts";
 
 type Row = {
   readonly address: string;
   readonly name: string;
   readonly argv: readonly string[];
-  readonly labels: Readonly<Record<string, string>>;
+  labels: Readonly<Record<string, string>>;
   state: string;
 };
 const bridge = { name: "zzangdori" };
@@ -41,6 +42,12 @@ function core(initial: readonly Row[] = [], lanes: { key: string; terminal: stri
         if (rows.some((r) => r.name === name && r.state === "live")) return { code: 1, out: "", err: "name held" };
         const entries = args.slice(0, separator).flatMap((a, i) => a === "--label" ? [args[i + 1] ?? ""] : []);
         rows.push({ address: `t${rows.length + 10}`, name, argv: args.slice(separator + 1), labels: Object.fromEntries(entries.map((f) => f.split("="))), state: "live" });
+        break;
+      }
+      case "label": {
+        const row = rows.find((r) => r.address === args[2]);
+        const [k = "", v = ""] = (args[3] ?? "").split("=");
+        if (row) row.labels = { ...row.labels, [k]: v };
         break;
       }
       case "kill": {
@@ -151,4 +158,101 @@ test("a lane row never takes another listed row's name (review 2 of #456)", asyn
   await ensureBridges(hc.run, [{ name: "aa" }, { name: "aa-bb" }]);
   expect(hc.rows.find((r) => r.name === "aa-bb")?.labels).toEqual({ ...labels, "dori.row": "aa-bb" });
   expect(hc.rows.find((r) => r.labels["dori.row"] === "aa" && r.labels["dori.lane"] === "bb")?.name).toBe("aa-bb-row");
+});
+
+// The window as the SDK shows it: spaces of tabs, each tab the terminals in it. As the SDK does, hidePane refuses a tab that
+// also shows a terminal the owner opened, and one whose terminal hc no longer knows.
+function windowOf(hc: ReturnType<typeof core>, spaces: Record<string, string[][]> = {}) {
+  let broken = false;
+  const workspace: Workspace = {
+    spaces: async () => Object.values(spaces).map((tabs) => ({ tabs: tabs.map((t) => ({ terminals: t.map((address) => ({ address, known: true, protected: address.startsWith("own") })) })) })),
+    ensureSpace: async (name) => { spaces[name] ??= []; },
+    show: async (terminal, space, { at }) => { spaces[space]?.splice(at ?? Infinity, 0, [terminal]); },
+    hidePane: async (pane) => {
+      if (broken) throw new Error("core busy");
+      for (const tabs of Object.values(spaces)) {
+        const i = tabs.findIndex((t) => t.includes(pane));
+        if (i < 0) continue;
+        if (tabs[i]?.some((t) => t.startsWith("own") || !hc.rows.some((r) => r.address === t))) throw Object.assign(new Error("protected"), { kind: "protected" });
+        tabs.splice(i, 1);
+      }
+    },
+  };
+  return { spaces, tabs: tabsOf(workspace), breakHide: (on: boolean) => { broken = on; } };
+}
+const laneRow = (hc: ReturnType<typeof core>, key: string) => hc.rows.find((r) => r.labels["dori.lane"] === key)?.address ?? "none";
+const leadRow = (hc: ReturnType<typeof core>) => hc.rows.find((r) => r.name === bridge.name)?.address ?? "none";
+
+test("an open lane gets a tab in the dori space after the lead's, and the tab goes when the lane closes", async () => {
+  const hc = core([], [{ key: "work-one", terminal: "t7" }, { key: "work-two", terminal: "t8" }]);
+  const w = windowOf(hc, { "": [["own1"]] });
+  await ensureBridges(hc.run, [bridge], w.tabs);
+  const two = laneRow(hc, "work-two");
+  expect(w.spaces).toEqual({ "": [["own1"]], dori: [[leadRow(hc)], [laneRow(hc, "work-one")], [two]] });
+  hc.lanes.splice(0, 1);
+  await ensureBridges(hc.run, [bridge], w.tabs);
+  expect(w.spaces).toEqual({ "": [["own1"]], dori: [[leadRow(hc)], [two]] });
+  await stopBridges(hc.run, [bridge], w.tabs);
+  expect(w.spaces).toEqual({ "": [["own1"]], dori: [] });
+});
+
+test("the leads' tabs come first, in the listed order", async () => {
+  const hc = core([], [{ key: "work-one", terminal: "t7" }]);
+  const w = windowOf(hc);
+  await ensureBridges(hc.run, [{ name: "aa" }, { name: "bb" }], w.tabs);
+  const names = w.spaces["dori"]?.map(([address]) => hc.rows.find((r) => r.address === address)?.name);
+  expect(names).toEqual(["aa", "bb", "aa-work-one", "bb-work-one"]);
+});
+
+test("tabs that cannot be taken out keep no row from starting, and the run still fails", async () => {
+  const hc = core([], [{ key: "work-one", terminal: "t7" }]);
+  const w = windowOf(hc);
+  await ensureBridges(hc.run, [bridge], w.tabs);
+  const lead = hc.rows.find((r) => r.name === bridge.name);
+  if (lead) lead.state = "finished";
+  hc.lanes.splice(0, 1, { key: "work-two", terminal: "t8" });
+  w.breakHide(true);
+  await expect(ensureBridges(hc.run, [bridge], w.tabs)).rejects.toThrow("core busy");
+  const live = () => hc.rows.filter((r) => r.state === "live").map((r) => r.name);
+  expect(live()).toEqual(["zzangdori", "zzangdori-work-two"]);
+  w.breakHide(false);
+  await ensureBridges(hc.run, [bridge], w.tabs);
+  expect(hc.rows.map((r) => r.name)).toEqual(live());
+  expect(w.spaces["dori"]?.flat().sort()).toEqual(hc.rows.map((r) => r.address).sort());
+});
+
+test("a tab the owner moved stays there, and one the owner took out does not come back", async () => {
+  const hc = core([], [{ key: "work-one", terminal: "t7" }, { key: "work-two", terminal: "t8" }]);
+  const w = windowOf(hc);
+  await ensureBridges(hc.run, [bridge], w.tabs);
+  const moved = { mine: [[laneRow(hc, "work-one")]], dori: [[leadRow(hc)]] };
+  Object.assign(w.spaces, structuredClone(moved));
+  await ensureBridges(hc.run, [bridge], w.tabs);
+  expect(w.spaces).toEqual(moved);
+});
+
+test("a closed lane's tab that also shows the owner's terminal is left alone while the row still ends", async () => {
+  const hc = core([], [{ key: "work-one", terminal: "t7" }]);
+  const w = windowOf(hc);
+  await ensureBridges(hc.run, [bridge], w.tabs);
+  const shared = [laneRow(hc, "work-one"), "own1"];
+  w.spaces["dori"] = [shared];
+  hc.lanes.splice(0);
+  await ensureBridges(hc.run, [bridge], w.tabs);
+  expect(w.spaces["dori"]).toEqual([shared]);
+  expect(laneRow(hc, "work-one")).toBe("none");
+});
+
+test("a tab that could not be taken out keeps the ended row, so the next run finds and removes both", async () => {
+  const hc = core([], [{ key: "work-one", terminal: "t7" }]);
+  const w = windowOf(hc);
+  await ensureBridges(hc.run, [bridge], w.tabs);
+  const row = laneRow(hc, "work-one");
+  hc.lanes.splice(0);
+  w.breakHide(true);
+  await expect(ensureBridges(hc.run, [bridge], w.tabs)).rejects.toThrow("core busy");
+  expect(hc.rows.find((r) => r.address === row)?.state).toBe("finished");
+  w.breakHide(false);
+  await ensureBridges(hc.run, [bridge], w.tabs);
+  expect({ row: laneRow(hc, "work-one"), tabs: w.spaces["dori"] }).toEqual({ row: "none", tabs: [[leadRow(hc)]] });
 });

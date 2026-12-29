@@ -41,7 +41,7 @@ esac
   const env = {
     ...process.env, HOME: dir, PATH: `${dir}:${process.env["PATH"]}`, XDG_RUNTIME_DIR: join(dir, "run"),
     DORI_CONFIG: join(dir, ".dori", "config.json"), DORI_ENV_FILE: join(dir, ".dori", "dori.env"),
-    DORI_STATE_DIR: undefined, DORI_LEAD_TMUX: undefined, DORI_LEAD_PANE: undefined, HC_SESSION: "foreign", HC_SOCKET: "/tmp/foreign.sock",
+    DORI_STATE_DIR: undefined, DORI_HOME: undefined, DORI_LEAD_TMUX: undefined, DORI_LEAD_PANE: undefined, HC_SESSION: "foreign", HC_SOCKET: "/tmp/foreign.sock",
   };
   const lane = (key: string, pane: string, status = "working") => writeFileSync(join(dir, "state", "lanes", `${key}.json`), JSON.stringify({ key, pane, status, title: key, thread: "none", brief: "", done: "", openedAt: "" }));
   const invoke = async (args: readonly string[]) => {
@@ -67,6 +67,37 @@ test("lanes mode reads open live hc lanes from this Dori's configured state and 
   expect(r.code).toBe(0);
   expect(JSON.parse(r.out)).toEqual([{ key: "live-one", terminal: "t7", core: "agents" }, { key: "paused-one", terminal: "t1b", core: "agents" }]);
   expect(r.calls).toEqual(["agents ls --json"]);
+});
+
+test("lanes mode adds the lanes the upstream core opened, each terminal once and without its done ones", async () => {
+  const f = await fixture();
+  f.lane("own-one", "hc:t7");
+  f.lane("own-two", "hc:t1b");
+  mkdirSync(join(f.dir, ".dori-up", "lanes", "briefs"), { recursive: true });
+  const upstream = (key: string, id: string, status: string, runtime = "hc") => writeFileSync(join(f.dir, ".dori-up", "lanes", `${key}.json`), JSON.stringify({ key, status, sessionRef: { runtime, id }, paneId: id }));
+  upstream("up-one", "t7", "waiting");
+  upstream("up-done", "t1b", "done");
+  upstream("up-ended", "t8", "lost");
+  upstream("up-herdr", "w1:p2", "working", "herdr");
+  const r = await f.helper("lanes");
+  expect(JSON.parse(r.out)).toEqual([{ key: "own-two", terminal: "t1b", core: "agents" }, { key: "up-one", terminal: "t7", core: "agents" }]);
+});
+
+test("DORI_HOME in the account's dori.env names the upstream home", async () => {
+  const f = await fixture();
+  for (const [home, key] of [[".dori-up", "wrong-one"], ["core", "right-one"]] as const) {
+    mkdirSync(join(f.dir, home, "lanes"), { recursive: true });
+    writeFileSync(join(f.dir, home, "lanes", `${key}.json`), JSON.stringify({ key, status: "working", sessionRef: { runtime: "hc", id: "t7" } }));
+  }
+  writeFileSync(join(f.dir, ".dori", "dori.env"), `HC_SESSION=agents\nDORI_HOME=${join(f.dir, "core")}\n`);
+  expect(JSON.parse((await f.helper("lanes")).out)).toEqual([{ key: "right-one", terminal: "t7", core: "agents" }]);
+});
+
+test("an unreadable upstream lane fails discovery instead of reading as a closed lane", async () => {
+  const f = await fixture();
+  mkdirSync(join(f.dir, ".dori-up", "lanes"), { recursive: true });
+  writeFileSync(join(f.dir, ".dori-up", "lanes", "broken.json"), "{");
+  expect((await f.helper("lanes")).code).not.toBe(0);
 });
 
 test.each([["hc:t4", false], ["hc:t4", "stale"], ["w1:p2", false]] as const)("lanes mode asks hc nothing for lead %s with socket %s", async (lead, socket) => {
