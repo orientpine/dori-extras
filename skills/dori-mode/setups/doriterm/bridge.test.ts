@@ -68,6 +68,12 @@ test("starts the herdr client terminal when the account has none", async () => {
   expect(r.calls).toEqual([discover(), "ls --all --json", "get --json t1", start("zzangdori")]);
 });
 
+test("a doriterm-ultimate skill that does not load fails the run, but the row still starts", async () => {
+  const r = await bridgeWithFakeHc([], [], {}, { ".agents/skills/doriterm-ultimate/scripts/sdk.ts": 'throw new Error("broken skill");\n' });
+  expect({ code: r.code, out: r.out, err: r.err.trim() }).toEqual({ code: 1, out: "zzangdori: started", err: "bridges: no tabs: broken skill" });
+  expect(r.calls.at(-1)).toBe(start("zzangdori"));
+});
+
 test("leaves a live bridge alone", async () => {
   // Given: the bridge is already attached
   const r = await bridgeWithFakeHc([{ name: "zzangdori", state: "live", argv: ATTACH }]);

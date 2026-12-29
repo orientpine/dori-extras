@@ -17,17 +17,17 @@ export type Workspace = {
 
 export type Tabs = {
   // a terminal already in a tab, in any space, stays where the owner put it
-  show(address: string, name: string, first: boolean): Promise<void>;
+  show(address: string, name: string, at?: number): Promise<void>;
   hide(address: string): Promise<void>;
 };
 
 export function tabsOf(workspace: Workspace): Tabs {
   const shown = async (address: string) => (await workspace.spaces()).some((s) => s.tabs.some((t) => t.terminals.some((x) => x.address === address)));
   return {
-    async show(address, name, first) {
+    async show(address, name, at) {
       if (await shown(address)) return;
       await workspace.ensureSpace(SPACE);
-      await workspace.show(address, SPACE, first ? { name, at: 0 } : { name });
+      await workspace.show(address, SPACE, at === undefined ? { name } : { name, at });
     },
     async hide(address) {
       if (!(await shown(address))) return;

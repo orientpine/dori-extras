@@ -196,6 +196,31 @@ test("an open lane gets a tab in the dori space after the lead's, and the tab go
   expect(w.spaces).toEqual({ "": [["own1"]], dori: [] });
 });
 
+test("the leads' tabs come first, in the listed order", async () => {
+  const hc = core([], [{ key: "work-one", terminal: "t7" }]);
+  const w = windowOf(hc);
+  await ensureBridges(hc.run, [{ name: "aa" }, { name: "bb" }], w.tabs);
+  const names = w.spaces["dori"]?.map(([address]) => hc.rows.find((r) => r.address === address)?.name);
+  expect(names).toEqual(["aa", "bb", "aa-work-one", "bb-work-one"]);
+});
+
+test("tabs that cannot be taken out keep no row from starting, and the run still fails", async () => {
+  const hc = core([], [{ key: "work-one", terminal: "t7" }]);
+  const w = windowOf(hc);
+  await ensureBridges(hc.run, [bridge], w.tabs);
+  const lead = hc.rows.find((r) => r.name === bridge.name);
+  if (lead) lead.state = "finished";
+  hc.lanes.splice(0, 1, { key: "work-two", terminal: "t8" });
+  w.breakHide(true);
+  await expect(ensureBridges(hc.run, [bridge], w.tabs)).rejects.toThrow("core busy");
+  const live = () => hc.rows.filter((r) => r.state === "live").map((r) => r.name);
+  expect(live()).toEqual(["zzangdori", "zzangdori-work-two"]);
+  w.breakHide(false);
+  await ensureBridges(hc.run, [bridge], w.tabs);
+  expect(hc.rows.map((r) => r.name)).toEqual(live());
+  expect(w.spaces["dori"]?.flat().sort()).toEqual(hc.rows.map((r) => r.address).sort());
+});
+
 test("a tab the owner moved stays there, and one the owner took out does not come back", async () => {
   const hc = core([], [{ key: "work-one", terminal: "t7" }, { key: "work-two", terminal: "t8" }]);
   const w = windowOf(hc);
