@@ -2255,17 +2255,24 @@ class Gate:
             return stat.st_mtime_ns, stat.st_size
         return None
 
+    def gateway_busy(self) -> bool:
+        """Whether the last hour already held as many identifies as an hour may."""
+        hour_ago = time.monotonic() - 3600
+        self.gateway_identifies = [at for at in self.gateway_identifies if at > hour_ago]
+        return len(self.gateway_identifies) >= GATEWAY_IDENTIFIES_PER_HOUR
+
     async def gateway_loop(self) -> None:
         delay = 5
-        refusals = 0
+        refused_wait = 0
         while True:
             stamp = self.gateway_token_stamp()
+            self.gateway_busy()
             try:
                 await self.gateway_session()
                 delay = 5
             except GatewayRefused as error:
-                refusals = refusals + 1 if self.gateway_refused else 1
-                wait = min(GATEWAY_REFUSED_WAIT * 2 ** (refusals - 1), GATEWAY_REFUSED_WAIT_MAX)
+                wait = refused_wait = (min(refused_wait * 2, GATEWAY_REFUSED_WAIT_MAX) if self.gateway_refused
+                                       else GATEWAY_REFUSED_WAIT)
                 if not self.gateway_refused:
                     print(f"GATE_GATEWAY_REFUSED Discord refuses the gate bot's connection ({error}): button presses on "
                           "cards do not work until it is fixed. Put a working token in owner_proof.token_file; the gate "
@@ -2281,10 +2288,7 @@ class Gate:
             except (OSError, ValueError, KeyError, TypeError, UnicodeError, asyncio.IncompleteReadError,
                     asyncio.LimitOverrunError, TimeoutError, ssl.SSLError) as error:
                 print(f"GATE_GATEWAY_DOWN {type(error).__name__}", file=sys.stderr, flush=True)
-            hour_ago = time.monotonic() - 3600
-            self.gateway_identifies = [at for at in self.gateway_identifies if at > hour_ago]
-            busy = len(self.gateway_identifies) >= GATEWAY_IDENTIFIES_PER_HOUR
-            await asyncio.sleep(GATEWAY_IDENTIFY_WAIT if busy else delay)
+            await asyncio.sleep(GATEWAY_IDENTIFY_WAIT if self.gateway_busy() else delay)
             delay = min(delay * 2, 120)
 
     async def gateway_session(self) -> None:
@@ -4205,7 +4209,8 @@ class Gate:
         if self.forwarding():
             if (method, path) == ("GET", "/_admin/status"):
                 return dict(mode="forward", forward=self.config["google_forward"]["unix"], token_present=False,
-                            changes=len(self.records()), denials=len(self.records("denials.jsonl")))
+                            changes=len(self.records()), denials=len(self.records("denials.jsonl")),
+                            gateway_refused=self.gateway_refused)
             raise Refused("keys-on-node", 409)
         if (method, path) == ("GET", "/_admin/status"):
             present = (self.state / "google-token.json").exists()

@@ -2463,6 +2463,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         config["owner_proof"]["gateway_url"] = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/?v=10&encoding=json"
         config["listen"] = dict(connect=0, google=0, discord=0)
         service = gate.Gate(config)
+        service.gateway_refused = "close 4004, the bot token is not accepted"
         seen = asyncio.Event()
         original = service.saw_interaction
         service.saw_interaction = lambda event, app: (original(event, app), seen.set())
@@ -2471,6 +2472,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         hello = await asyncio.wait_for(identified, 5)
         self.assertEqual((hello["op"], hello["d"]["token"], hello["d"]["intents"]), (2, "MTIz.fake.fake", 0))
         await asyncio.wait_for(seen.wait(), 5)
+        self.assertEqual((len(service.gateway_identifies), service.gateway_refused), (1, ""))
         interaction = sent.result()
         self.assertEqual({k: v for k, v in service.taps[interaction].items() if k != "at"},
                          {"user": "1", "kind": 3, "component": 2, "custom_id": "q:Q13:0", "message": CARD,
@@ -5897,8 +5899,8 @@ class NodeGateTests(unittest.IsolatedAsyncioTestCase):
         self.pc_config["admins"] = [os.getuid()]
         status, body = await self.request("GET", "/_admin/status", proof=False, port="pc")
         self.assertEqual(status, 200)
-        self.assertEqual({k: json.loads(body)[k] for k in ("mode", "token_present")},
-                         {"mode": "forward", "token_present": False})
+        self.assertEqual({k: json.loads(body)[k] for k in ("mode", "token_present", "gateway_refused")},
+                         {"mode": "forward", "token_present": False, "gateway_refused": ""})
         status, body = await self.request(path="/_admin/auth-url", proof=False, port="pc")
         self.assertEqual((status, json.loads(body)["error"]), (409, "keys-on-node"))
 
@@ -6002,6 +6004,7 @@ class NodeGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.state / "google-token.json").read_bytes(), default_before)
         status, content = await self.request("GET", "/_admin/status", proof=False)
         self.assertEqual(json.loads(content)["grants"], {"jobs": {"token_present": True, "scopes": ["openid", send]}})
+        self.assertEqual(json.loads(content)["gateway_refused"], "")
         self.assertNotIn("refresh", content.decode())
 
     async def test_a_null_listener_stays_off(self):
