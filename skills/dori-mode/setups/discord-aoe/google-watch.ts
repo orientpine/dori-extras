@@ -151,7 +151,11 @@ if (import.meta.main) {
       const { ms, note } = waitAfter(options.intervalMs, fails, error);
       if (note) {
         console.error(`GOOGLE_WATCH_SLOW ${note}`);
-        appendFileSync(options.out, `${JSON.stringify({ at: new Date().toISOString(), kind: "google-watch-slow", content: note })}\n`, { mode: 0o600 });
+        try {
+          appendFileSync(options.out, `${JSON.stringify({ at: new Date().toISOString(), kind: "google-watch-slow", content: note })}\n`, { mode: 0o600 });
+        } catch (e) {
+          console.error(`GOOGLE_WATCH_NOTICE_FAIL ${e instanceof Error ? e.message : String(e)}`); // the watcher goes on
+        }
       }
       await Bun.sleep(ms);
     }
