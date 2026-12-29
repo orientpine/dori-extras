@@ -2536,7 +2536,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.approve()
         real_call, failed = self.service.bot_call, []
 
-        async def call(method, path, data=None):
+        async def call(method, path, data=None, file=None):
             if method == "GET" and path == "/channels/100" and not failed:
                 failed.append(path)
                 return 503, {}, b"{}"
@@ -2571,7 +2571,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.thread_meta["100"] = {"id": "100"}  # Discord says the message has a thread ...
         real_call = self.service.bot_call
 
-        async def call(method, path, data=None):  # ... but reading it fails
+        async def call(method, path, data=None, file=None):  # ... but reading it fails
             if method == "GET" and path == "/channels/100":
                 return 503, {}, b"{}"
             return await real_call(method, path, data)
@@ -2795,6 +2795,130 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         await self.service.poll_approvals()
         self.assertFalse(self.writes())
         self.assertEqual(len(self.service.pending()), 1)
+
+    MAIL = {"to": ["friend@example.net"], "cc": ["team@example.net"], "bcc": ["quiet@example.net"],
+            "subject": "회의 시간", "text": "안녕하세요.\n||내일|| [세 시](https://example.net)에 뵙겠습니다."}
+
+    def mail_on(self):
+        self.approval()
+        self.config["mail_send"] = {"grant": "mail-send"}
+        self.config["grants"] = {"mail-send": {"scopes": ["https://www.googleapis.com/auth/gmail.send"]}}
+        (self.state / "mail-send-token.json").write_text('{"refresh_token":"mail-refresh"}')
+
+    async def mail(self, **changed):
+        status, body = await self.request(path="/_gate/mail", data={**self.MAIL, **changed}, proof=False)
+        return status, json.loads(body)
+
+    def sent(self):
+        return [json.loads(w[3]) for w in self.writes() if urlsplit(w[1]).path == "/gmail/v1/users/me/messages/send"]
+
+    async def test_mail_stays_refused_everywhere_without_mail_send(self):
+        self.approval()
+        self.assertEqual(await self.mail(), (403, {"error": "mail-send-off"}))
+        status, body = await self.request(path="/gmail.googleapis.com/gmail/v1/users/me/messages/send", data={"raw": "eA"})
+        self.assertEqual((status, json.loads(body)["error"]), (403, "mail-send-not-here"))
+        self.assertFalse(self.cards or self.writes() or self.service.pending())
+
+    async def test_mail_goes_once_as_shown_and_only_after_the_owners_approval(self):
+        self.mail_on()
+        status, answer = await self.mail()
+        self.assertEqual((status, answer["status"]), (202, "pending_approval"))
+        await self.service.poll_approvals()
+        self.assertFalse(self.sent())
+        entry = self.service.pending()[0]
+        card = self.cards[entry["message"]]
+        top = card.splitlines()
+        self.assertIn("모두 3명", top[0])
+        self.assertEqual(top[2:6], ["받는 사람: friend@example.net", "참조: team@example.net",
+                                    "숨은 참조: quiet@example.net", "제목: 회의 시간"])
+        self.assertIn(self.MAIL["text"], card)
+        self.approve()
+        await self.service.poll_approvals()
+        await self.service.poll_approvals()
+        (sent,) = self.sent()
+        message = email.parser.BytesParser(policy=email.policy.default).parsebytes(base64.urlsafe_b64decode(sent["raw"]))
+        self.assertEqual([message[h] for h in ("To", "Cc", "Bcc", "Subject")],
+                         ["friend@example.net", "team@example.net", "quiet@example.net", "회의 시간"])
+        self.assertEqual((message.get_content_type(), message.get_content().splitlines()),
+                         ("text/plain", self.MAIL["text"].splitlines()))
+        self.assertTrue(self.cards[entry["message"]].startswith("✅ 실행됨\n"))
+        self.assertEqual(self.changes()[0]["approved_by"], entry["card"])
+        self.assertNotIn("friend@example.net", (self.state / "changes.jsonl").read_text())
+
+    async def test_mail_has_no_second_way_out_when_it_is_on(self):
+        self.mail_on()
+        self.config["token_clients"] = [os.getuid()]
+        for method, path, reason in (
+                ("POST", "/gmail.googleapis.com/gmail/v1/users/me/messages/send", "mail-send-not-here"),
+                ("POST", "/www.googleapis.com/gmail/v1/users/me/messages/send", "mail-send-not-here"),
+                ("POST", "/www.googleapis.com/upload/gmail/v1/users/me/messages/send", "write-not-allowed"),
+                ("GET", "/_gate/access-token?grant=mail-send", "mail-grant-stays-in-gate")):
+            status, body = await self.request(method, path, data={"raw": "eA"} if method == "POST" else None)
+            self.assertEqual((status, json.loads(body)["error"]), (403, reason))
+        self.config.update(clients=[], admins=[os.getuid()])
+        self.assertEqual(await self.mail(), (403, {"error": "client-uid-required"}))
+        self.assertFalse(self.cards or self.writes())
+
+    async def test_a_cancelled_or_expired_mail_never_goes_and_the_card_says_so(self):
+        self.mail_on()
+        for case, mark in (("cancel", "⛔ 취소됨"), ("expire", gate.MAIL_EXPIRED)):
+            with self.subTest(case=case):
+                await self.mail()
+                if case == "cancel":
+                    entry = self.approve()
+                    self.reactions[(entry["message"], quote("⛔"))] = [{"id": "1", "bot": False}]
+                else:
+                    entry = self.approve()  # the owner's ✅ after the day is over does not send either
+                    path = self.state / "pending" / (entry["id"] + ".json")
+                    entry["ts"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=25)).isoformat()
+                    path.write_text(json.dumps(entry))
+                await self.service.poll_approvals()
+                self.assertFalse(self.sent() or self.service.pending())
+                self.assertTrue(self.cards[entry["message"]].startswith(mark + "\n"))
+
+    async def test_a_mail_without_a_clear_answer_is_not_sent_again_and_the_card_says_so(self):
+        self.mail_on()
+        for case in ("5xx", "restart"):
+            with self.subTest(case=case):
+                before = len(self.sent())
+                await self.mail()
+                entry = self.approve()
+                if case == "5xx":
+                    self.response_status = 503
+                else:
+                    (self.state / "pending" / (entry["id"] + ".json")).write_text(json.dumps({**entry, "status": "executing"}))
+                await self.service.poll_approvals()
+                await self.service.poll_approvals()
+                self.assertEqual(len(self.sent()) - before, 1 if case == "5xx" else 0)
+                self.assertFalse(self.service.pending())
+                self.assertTrue(self.cards[entry["message"]].startswith(gate.MAIL_UNSURE + "\n"))
+
+    async def test_a_mail_the_card_cannot_show_as_written_is_refused_or_attached_whole(self):
+        self.mail_on()
+        for changed in ({"to": []}, {"to": "friend@example.net"}, {"to": ["a@example.net\nBcc: b@example.net"]},
+                        {"to": ["Name <a@example.net>"]}, {"cc": [f"{n}@example.net" for n in range(20)]},
+                        {"bcc": [f"{'a' * 60}{n}@{'b' * 60}.example.net" for n in range(18)]},
+                        {"subject": "두 줄\nBcc: b@example.net"}, {"subject": "```"}, {"text": "보임\u202e숨김"},
+                        {"text": "숨은\u200b글"}, {"text": " "}, {"html": "<b>x</b>"}):
+            with self.subTest(changed=changed):
+                self.assertEqual(await self.mail(**changed), (400, {"error": "invalid-mail"}))
+        self.assertFalse(self.cards)
+        for text in ("가" * 3000, "앞\n```\n||뒤||"):
+            with self.subTest(text=text[:5]):
+                self.assertEqual((await self.mail(text=text))[0], 202)
+                post = [s for s in self.seen if s[2].get("content-type", "").startswith("multipart/form-data")][-1]
+                self.assertIn(b'filename="mail.txt"', post[3])
+                self.assertIn(b"\r\n\r\n" + text.encode() + b"\r\n--", post[3])
+                self.assertIn("첨부한 mail.txt", self.cards[self.service.pending()[-1]["message"]])
+
+    async def test_a_second_mail_with_the_same_subject_to_someone_else_keeps_both_cards(self):
+        self.mail_on()
+        for to in ("one@example.net", "two@example.net"):
+            await self.request(path="/_gate/mail", data={**self.MAIL, "to": [to]})
+        self.assertEqual(len(self.service.pending()), 2)
+        await self.request(path="/_gate/mail", data={**self.MAIL, "to": ["two@example.net"], "text": "새 글"})
+        self.assertEqual([json.loads(base64.b64decode(e["body"]))["text"] for e in self.service.pending()],
+                         [self.MAIL["text"], "새 글"])
 
     async def test_nonowner_approval_is_ignored(self):
         self.approval()
@@ -3848,7 +3972,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request(path=tasks, data={"title": "0"}))[0], 200)
         real_call = self.service.bot_call
 
-        async def no_threads(method, path, data=None):
+        async def no_threads(method, path, data=None, file=None):
             if method == "POST" and path.endswith("/threads"):
                 return 503, {}, b"{}"
             return await real_call(method, path, data)

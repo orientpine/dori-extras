@@ -492,7 +492,7 @@ drive and a file that is not the owner's still need one.
 | Docs | Create and owned/private batchUpdate, images and links by URL included | Public/non-owned documents | Other writes |
 | Sheets | Create and writes on owned/private spreadsheets | Public/shared/non-owned spreadsheets, also as a `copyTo` destination | Non-API routes, `copyTo` without a valid destination |
 | Forms (`forms.googleapis.com`) | GET `v1/forms/<id>` and POST `v1/forms/<id>:batchUpdate` (info, settings, item create, move, delete, update) on the owner's own form, also one open to responders; writes need owner proof and keep the whole form as a snapshot, no one-call restore | Never | Other people's, shared-drive and anyone-can-edit forms, also reads (`drive-not-owned`, `public-drive-target`); responses, `setPublishSettings`, watches, `forms.create` (`forms-route-not-allowed`). Responses stay shut because they are other people's data and no owner task needs them. The Drive scope is enough; no `forms.body` consent |
-| Gmail | Reads | Never | Every write; send-capable OAuth scopes |
+| Gmail | Reads | A plain-text mail through `POST /_gate/mail`, only with `mail_send` (see [Mail](#mail)) | Every write on the Gmail API routes, with `mail_send` on or off; send-capable scopes in the default grant |
 | Contacts (`people.googleapis.com`) | GET `people:searchContacts`, `people:batchGet`, `people/<id>`, `people/me/connections`, `otherContacts`, `otherContacts:search` | Never | Every write, contact groups, directory, other paths (`403 contacts-read-only`) |
 | Vault | Owner-initiated Markdown writes | Configured limits only | Delete API, traversal, hidden paths, symlinks |
 
@@ -502,6 +502,37 @@ Drive uploads support media and multipart; resumable sessions are refused becaus
 their opaque upload URLs do not preserve the checked metadata endpoint.
 Other unlisted endpoints are denied. Request bodies are capped at 25 MiB;
 vault writes at 1 MiB. Chunked requests are decoded; trailers cannot alter headers.
+
+## Mail
+
+Off unless the config has `mail_send`; without it `POST /_gate/mail` answers `403 mail-send-off` and nothing changes.
+With it, a `clients` UID may ask for one plain-text mail and the owner's ✅ on its card sends it:
+
+```json
+"mail_send": {"grant": "mail-send"},
+"grants": {"mail-send": {"scopes": ["https://www.googleapis.com/auth/gmail.send"]}}
+```
+
+```sh
+gatectl.py mail --to friend@example.net --subject '회의 시간' --text-file body.txt
+```
+
+- **What is asked.** `{"to", "cc", "bcc", "subject", "text"}` and nothing else: at most 20 addresses in all, a one-line
+  subject and up to 100,000 characters of text. No attachments, HTML, display names or reply threading. Characters a card
+  would not show (controls, direction changes, zero-width and blank letters) are refused with `400 invalid-mail`.
+- **What the owner sees.** Every mail parks on a card, whoever it goes to. The first line counts all recipients; To, Cc,
+  Bcc and the subject follow in full, then the text as written in a code block. Text that does not fit goes whole into the
+  card's `mail.txt`, and the card says so.
+- **What goes.** The gate writes the MIME itself from the parked fields, so what was shown is what goes. A caller's own
+  MIME is never taken, and the Gmail send routes stay refused.
+- **Once.** ✅ sends it one time. ⛔, a day without an answer (`💤 시간이 지나 취소됨`), a deleted card or an edited card
+  never sends. When Gmail gives no clear answer, or the gate stopped while sending, the mail may have gone: it is not sent
+  again and the card says to look in the sent mail folder.
+- **Keys.** The send consent is a grant of its own (`gatectl.py auth-url --grant mail-send`). Its token never leaves the
+  gate: `/_gate/access-token` refuses that grant, also for `token_clients`. Do not list a second grant with a send scope
+  for `token_clients` on a host that relies on these cards.
+- **The card's bot.** `owner_proof.token_file` must hold a bot of the gate's own. With the Dori's bot, the Dori could
+  reword a card while the owner reads it and put the text back before the gate checks it.
 
 ## Web window
 

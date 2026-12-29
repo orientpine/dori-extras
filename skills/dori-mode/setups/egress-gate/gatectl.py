@@ -3,6 +3,8 @@
 import argparse
 import http.client
 import json
+from pathlib import Path
+import sys
 from urllib.parse import quote, urlencode
 
 
@@ -35,12 +37,24 @@ def main() -> None:
     finish.add_argument("--grant", help="must match the grant auth-url was started for")
     changes = sub.add_parser("changes")
     changes.add_argument("--since", default="24h")
+    mail = sub.add_parser("mail", help="ask for a mail; it goes only when the owner presses the card")
+    mail.add_argument("--to", action="append", required=True)
+    mail.add_argument("--cc", action="append", default=[])
+    mail.add_argument("--bcc", action="append", default=[])
+    mail.add_argument("--subject", required=True)
+    mail.add_argument("--text-file", required=True, help="the body as UTF-8 text; - reads standard input")
+    mail.add_argument("--owner-message")
     restore = sub.add_parser("restore")
     restore.add_argument("id")
     restore.add_argument("--owner-message")
     args = parser.parse_args()
     if args.command == "changes":
         result = request(args.port, "GET", "/_gate/changes?" + urlencode({"since": args.since}))
+    elif args.command == "mail":
+        source = sys.stdin.buffer.read() if args.text_file == "-" else Path(args.text_file).read_bytes()
+        text = source.decode("utf-8").replace("\r\n", "\n")
+        result = request(args.port, "POST", "/_gate/mail", dict(to=args.to, cc=args.cc, bcc=args.bcc,
+                                                               subject=args.subject, text=text), args.owner_message)
     elif args.command == "restore":
         result = request(args.port, "POST", "/_gate/restore/" + quote(args.id, safe=""),
                          proof=args.owner_message)
