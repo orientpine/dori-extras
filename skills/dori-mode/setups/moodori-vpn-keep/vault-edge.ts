@@ -129,12 +129,13 @@ export function needed(nowMs: number, path = needPath, grant: (nowMs: number) =>
   const until = grantUntil(path, st => st.uid === process.geteuid?.() && (st.mode & 0o777) === 0o600 && st.nlink === 1);
   return until > nowMs && until - nowMs <= NEED_MS || grant(nowMs);
 }
-// A read's first step on demand: say that the VPN is needed, then wait until the keeper publishes a usable session. When
-// that does not come the read goes on and answers vpn_unavailable by its own check.
-export async function needVpn(allowed: () => boolean, sleep: (ms: number) => Promise<void>, now: () => number = Date.now, path = needPath): Promise<void> {
+// A read's first step on demand: say that the VPN is needed, then wait until the keeper publishes a usable session.
+// False when that does not come.
+export async function needVpn(allowed: () => boolean, sleep: (ms: number) => Promise<void>, now: () => number = Date.now, path = needPath): Promise<boolean> {
   markNeed(now(), path);
   const ready = () => { try { return allowed(); } catch { return false; } };
-  for (const end = now() + VPN_WAIT_MS; !ready() && now() < end;) await sleep(500);
+  for (const end = now() + VPN_WAIT_MS; now() < end; await sleep(500)) if (ready()) return true;
+  return ready();
 }
 
 export function tryEdgeLock(path: string, create = false): (() => void) | undefined {

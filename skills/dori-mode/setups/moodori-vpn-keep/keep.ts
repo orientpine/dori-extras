@@ -836,24 +836,31 @@ export const edgeThrottled = (list: string, profile: string): boolean =>
 export const configPath = (env: Record<string, string | undefined>, home: string = homedir()): string =>
   env["DORI_VPN_KEEP_CONFIG"] || join(home, ".dori", "vpn-keep.json");
 
-// A vault read on demand: ask for the VPN and wait for it. Not when no login could follow (outside the window, paused).
-const readNeedsVpn = async (o: KeepOptions, allowed: () => boolean): Promise<void> => {
-  if (o.onDemand && inWindowOrGranted(new Date(), o) && !existsSync(o.pauseFile)) await needVpn(allowed, (ms) => Bun.sleep(ms));
-};
+// Whether the VPN came for a vault read on demand. Not asked for when no login could follow (outside the window, paused).
+const readNeedsVpn = async (o: KeepOptions, allowed: () => boolean): Promise<boolean> =>
+  inWindowOrGranted(new Date(), o) && !existsSync(o.pauseFile) && await needVpn(allowed, (ms) => Bun.sleep(ms));
 
-// One vault read on demand: the VPN first, then the read. The ready file can be a minute old, so a read that finds the
-// VPN gone after all waits for the keeper's next good check and is done once more.
+const BUSY_WAIT_MS = 90_000;
+// One vault read on demand: the VPN first, then the read. Reads that waited for the same login all start at once, and the
+// keeper may still hold the browser for an SSO login, so keeper_busy is tried again for a while. The ready file can be a
+// minute old, so a read that finds the VPN gone after all waits for the keeper's next good check and is done once more.
 export async function onDemandRead<T>(o: KeepOptions, allowed: () => boolean, fresh: () => void, read: () => Promise<T>,
-  wait = (ok: () => boolean) => readNeedsVpn(o, ok), ready = readyPath): Promise<T> {
+  wait = (ok: () => boolean) => readNeedsVpn(o, ok), ready = readyPath, clock: Clock = realClock): Promise<T> {
   if (!o.onDemand) return await read();
-  await wait(allowed);
-  fresh();
-  try { return await read(); }
-  catch (e) { if (!(e instanceof Error && e.message === "vpn_unavailable")) throw e; }
+  const is = (e: unknown, what: string) => e instanceof Error && e.message === what;
+  const whenFree = async (): Promise<T> => {
+    for (const end = clock.now() + BUSY_WAIT_MS; ; await clock.sleep(1000)) {
+      fresh();
+      try { return await read(); }
+      catch (e) { if (!is(e, "keeper_busy") || clock.now() >= end) throw e; }
+    }
+  };
+  if (!(await wait(allowed))) throw new Error("vpn_unavailable");
   const since = Date.now();
-  await wait(() => allowed() && statSync(ready).mtimeMs > since);
-  fresh();
-  return await read();
+  try { return await whenFree(); }
+  catch (e) { if (!is(e, "vpn_unavailable")) throw e; }
+  if (!(await wait(() => allowed() && statSync(ready).mtimeMs > since))) throw new Error("vpn_unavailable");
+  return await whenFree();
 }
 
 export type KeepRunOptions = {

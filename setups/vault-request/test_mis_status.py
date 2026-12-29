@@ -700,3 +700,19 @@ class OnDemandReady(unittest.TestCase):
                 cfg.write_text(json.dumps({"onDemand": on}))
                 with self.subTest(on=on), patch.dict(wait.__globals__, KEEP_CFG=str(cfg)):
                     self.assertIs(wait(0), on)
+
+    def test_the_last_lines_an_on_demand_keeper_rests_on_count_as_idle(self):
+        at = "2026-12-29T09:00:00.000Z "
+        for line, idle in (("SSO_LOGIN OK", True), ("SSO_LOGIN OK already", True), ("GIVEUP 16 VPN logins today, the daily limit: no more until midnight", True),
+                           ("RELOGIN OK", True), ("SSO_LOGIN FAIL", False), ("DOWN", False), ("RELOGIN_DIRECT OK", False)):
+            with self.subTest(line=line):
+                self.assertIs(bool(INSTALL["IDLE"].fullmatch(at + line)), idle)
+
+    def test_a_probe_the_vpn_did_not_come_for_is_deferred_and_any_other_failure_is_not(self):
+        run = INSTALL["probe_and_policy"]
+        for why, error in (("menu-tree vpn_unavailable", SystemExit), ("menu-tree owner_auth_required", RuntimeError)):
+            def vault_json(*_, why=why):
+                raise RuntimeError(why)
+            with self.subTest(why=why), patch.dict(run.__globals__, wait_ready=lambda _: True, vault_json=vault_json), self.assertRaises(error) as caught:
+                run("https://mis.example.invalid/x", Path("/nonexistent"))
+            self.assertEqual("probe deferred" in str(caught.exception), error is SystemExit)

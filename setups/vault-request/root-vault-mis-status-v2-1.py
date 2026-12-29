@@ -43,16 +43,17 @@ PRE_COMBINED_KEEP = "80a58c885cf3eb22975b4c44f98e389873cd4bf3f8a77c4801dc348dde4
 BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a"
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
-    "vault-edge.ts": "e7dc5cee5ade618feef8f0dcbf1713924634b99378c69bcbbb9bb94f0fbce4cc",
-    "mis-status.ts": "3481bf3299cc869a0d526bf19328c172340a683d3b5ca170b94f257ca9a4917d",
+    "vault-edge.ts": "dd1e3c2f61b2f235e4215a73952a4ed331729a3f868e195b045dc432e23ea2ac",
+    "mis-status.ts": "a37322f3c0c0ca8032922c90feeaf0e017412544ba3db52dedb069a0c2695ebe",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
-    "keep.ts": "e046ee78593114c41449f67ab8b5066a3b05e25a2876cd46970500ccf8ab2455",
-    "mis-request.json": "3c8c0c92f80ca0871be318f16b469d7fe131f2e01f89def5fc94ce6a502e9c0a",
+    "keep.ts": "b1cc85b75142ffc040cf47210af66269f34d6e5f410b98340318f27fe7c39583",
+    "mis-request.json": "d49e0e99ab96fe78f02c4fdfc0661720b06173035a50680141744c954e13cd6c",
 }
 STATES = ("draft", "pending", "in_progress", "completed", "returned", "withdrawn")
 NAME = re.compile(r"[A-Za-z_]\w{0,63}")
 MARKER = b"mis-status install maintenance\n"
-IDLE = re.compile(r"\S+ (VPN_KEEP_ON .*|RELOGIN OK(?: connected .*)?|UP after \d+ failed rounds?|GIVEUP after .*)")
+IDLE = re.compile(r"\S+ (VPN_KEEP_ON .*|RELOGIN OK(?: connected .*)?|UP after \d+ failed rounds?|GIVEUP after .*"
+                  r"|GIVEUP \d+ VPN logins today, .*|SSO_LOGIN OK(?: already)?)")
 URL = re.compile(r"https://[^\s@/]+/\S{0,2000}")
 
 
@@ -669,7 +670,7 @@ def vault_json(args, stage, name, stdin=b""):
     p = subprocess.run([BUN, str(Path("/") / KEEP / "mis-status.ts"), *args], user=VAULT_UID, group=vault.pw_gid,
                        extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir, "USER": vault.pw_name,
                                              "LANG": "C.UTF-8"}, cwd=vault.pw_dir, input=stdin,
-                       capture_output=True, timeout=720)
+                       capture_output=True, timeout=900)
     need(len(p.stdout) <= 1 << 20, "probe output must be at most 1 MiB")
     out = json.loads(p.stdout)
     replace(stage / name, p.stdout, 0o600)
@@ -681,10 +682,16 @@ def vault_json(args, stage, name, stdin=b""):
 
 
 def probe_and_policy(url, stage, defaults=None):
+    deferred = ("INSTALLED; probe deferred: keeper not ready (outside the keep window or VPN down). Later run "
+                "the MIS v2.1 probe line")
     if not wait_ready(180):
-        sys.exit("INSTALLED; probe deferred: keeper not ready (outside the keep window or VPN down). Later run "
-                 "the MIS v2.1 probe line")
-    tree = vault_json(["--menu-tree", url], stage, "mis-menu-tree.json")
+        sys.exit(deferred)
+    try:
+        tree = vault_json(["--menu-tree", url], stage, "mis-menu-tree.json")
+    except RuntimeError as e:  # an on-demand keeper is asked by the probe itself
+        if not str(e).endswith(" vpn_unavailable"):
+            raise
+        sys.exit(deferred)
     if INDEXQ.fullmatch(url):
         url, tree = indexq_target(url, tree, defaults, input, print), {"menus": [], "calls": []}
         print(f"list URL {url} (no menu call)", flush=True)

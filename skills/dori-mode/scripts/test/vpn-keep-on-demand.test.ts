@@ -98,29 +98,36 @@ test("a login count that cannot be saved never keeps a refused login from stoppi
   expect(capped.calls.filter((c) => c.startsWith("log:GIVEUP"))).toHaveLength(1);
 });
 
-test("a read that finds the VPN just cut waits for a newer good check and reads once more; other errors and an always-on keeper do not wait", async () => {
+test("a read just after a cut waits for a newer good check and reads once more; a VPN that never comes is vpn_unavailable without a read; a busy keeper is waited for", async () => {
   const dir = mkdtempSync(join(tmpdir(), "vpn-read-"));
   const ready = join(dir, "ready");
   writeFileSync(ready, "1");
-  utimesSync(ready, 1, 1);
-  const gone = () => Promise.reject(new Error("vpn_unavailable"));
-  const run = async (reads: (() => Promise<string>)[], onDemand = true) => {
-    const waits: boolean[] = [];
-    let n = 0;
-    const wait = async (ok: () => boolean) => {
-      waits.push(ok());
-      const later = Date.now() / 1000 + 60;
-      if (!waits.at(-1)) utimesSync(ready, later, later); // the keeper's next good check
-    };
-    const r = await onDemandRead(options(onDemand ? { onDemand } : {}), () => true, () => {}, () => reads[n++]!(), wait, ready).catch((e: Error) => e.message);
+  const fail = (why: string) => () => Promise.reject(new Error(why));
+  const list = async () => "list";
+  const run = async (reads: (() => Promise<string>)[], opts: { onDemand?: false; comes?: boolean[] } = {}) => {
     utimesSync(ready, 1, 1);
+    const comes = [...(opts.comes ?? [true, true])];
+    let n = 0, waits = 0, t = 0;
+    const wait = async (ok: () => boolean) => {
+      waits++;
+      if (!comes.shift()) return false;
+      if (!ok()) { const later = Date.now() / 1000 + 60; utimesSync(ready, later, later); } // the keeper's next good check
+      return ok();
+    };
+    const clock = { now: () => t, sleep: async (ms: number) => { t += ms; } };
+    const r = await onDemandRead(options(opts.onDemand === false ? {} : { onDemand: true }), () => true, () => {}, () => (reads[n++] ?? reads.at(-1)!)(), wait, ready, clock).catch((e: Error) => e.message);
     return [r, n, waits];
   };
-  expect(await run([async () => "list"])).toEqual(["list", 1, [true]]);
-  expect(await run([gone, async () => "list"])).toEqual(["list", 2, [true, false]]);
-  expect(await run([gone, gone])).toEqual(["vpn_unavailable", 2, [true, false]]);
-  expect(await run([() => Promise.reject(new Error("keeper_busy"))])).toEqual(["keeper_busy", 1, [true]]);
-  expect(await run([gone], false)).toEqual(["vpn_unavailable", 1, []]);
+  const gone = fail("vpn_unavailable"), busy = fail("keeper_busy");
+  expect(await run([list])).toEqual(["list", 1, 1]);
+  expect(await run([gone, list])).toEqual(["list", 2, 2]);
+  expect(await run([gone])).toEqual(["vpn_unavailable", 2, 2]);
+  expect(await run([list], { comes: [false] })).toEqual(["vpn_unavailable", 0, 1]);
+  expect(await run([gone, list], { comes: [true, false] })).toEqual(["vpn_unavailable", 1, 2]);
+  expect(await run([busy, busy, list])).toEqual(["list", 3, 1]);
+  expect(await run([busy])).toEqual(["keeper_busy", 91, 1]);
+  expect(await run([fail("owner_auth_required")])).toEqual(["owner_auth_required", 1, 1]);
+  expect(await run([gone], { onDemand: false })).toEqual(["vpn_unavailable", 1, 0]);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -128,9 +135,9 @@ test.skipIf(process.platform === "win32")("a read marks the need for 20 minutes 
   const dir = mkdtempSync(join(tmpdir(), "vpn-need-"));
   const path = join(dir, "vpn-need"), none = () => false;
   let t = MON_10_KST.getTime(), looks = 0;
-  await needVpn(() => ++looks > 3, async (ms) => { t += ms; }, () => t, path);
+  expect(await needVpn(() => ++looks > 3, async (ms) => { t += ms; }, () => t, path)).toBe(true);
   expect([looks, needed(t, path, none), needed(t + NEED_MS, path, none), needed(t + NEED_MS, path, () => true)]).toEqual([4, true, false, true]);
-  await needVpn(() => { throw new Error("no ready file"); }, async (ms) => { t += ms; }, () => t, path);
+  expect(await needVpn(() => { throw new Error("no ready file"); }, async (ms) => { t += ms; }, () => t, path)).toBe(false);
   expect(readFileSync(path, "utf8")).toMatch(/^\d{13}\n$/);
   markNeed(t + 60 * MIN, path); // further ahead than any need reaches
   expect(needed(t, path, none)).toBe(false);
