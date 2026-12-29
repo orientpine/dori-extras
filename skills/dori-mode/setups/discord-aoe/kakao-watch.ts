@@ -37,7 +37,7 @@ const LOCK_STUCK_MS = 20 * MINUTE;
 
 // One login that was tried: when, what for, when and how its connection ended (no end: still up, or the process died).
 // lifted: from before a stop that someone lifted, so it no longer counts.
-export type Login = { at: number; why: string; end?: number; how?: string; lifted?: boolean };
+export type Login = { at: number; why: string; end?: number; how?: string; stopped?: boolean; lifted?: boolean }; // stopped: the watcher stopped itself after it
 export const loginsInDay = (logins: readonly Login[], now: number): number => logins.filter((l) => !l.lifted && l.at > now - DAY).length;
 // When the next login may be tried: 1 min after the last connection ended, doubled for every connection in a row that did
 // not last 30 min, up to 1 h.
@@ -143,33 +143,32 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     });
   };
   // The server's own mark can be read only once in a session, so a mark is confirmed by the room's unread count.
-  const markOnSession = (client: SessionClient, id: string, target: string, from: string): Promise<MarkBack> =>
-    client.executeWithReconnect(async ({ session }) => {
-      const info = async () => {
-        const reply = await session.getChannelInfo(deps.long(id));
-        if (reply.statusCode !== 0) throw new Error(`CHATINFO failed: statusCode=${reply.statusCode}`);
-        return (reply.body["chatInfo"] ?? {}) as Record<string, unknown>;
-      };
-      const { type } = await info();
-      if (typeof type === "string" && NO_READ_MARK_TYPES.has(type)) return { status: 0, watermark: null, type };
-      const link = typeof type === "string" && OPEN_CHAT_TYPES.has(type) ? await openLinkId(session, deps.long(id)) : null;
-      const status = await syncAndMark(session, deps.long, id, target, from, link);
-      const after = await info();
-      // a newer message since then is unread by right; a count KakaoTalk itself calls invalid is no count, as the library reads it
-      if (after["newMessageCount"] === 0) return { status, watermark: target };
-      const unsure = after["invalidNewMessageCount"] === true ? "KakaoTalk has no valid unread count for the room" : BigInt(idString(after["lastLogId"]) ?? "0") > BigInt(target) ? "a newer message came in" : undefined;
-      return unsure === undefined ? { status, watermark: null } : { status, watermark: target, unsure };
-    });
+  const markOnSession = async (session: KakaoSession, id: string, target: string, from: string): Promise<MarkBack> => {
+    const info = async () => {
+      const reply = await session.getChannelInfo(deps.long(id));
+      if (reply.statusCode !== 0) throw new Error(`CHATINFO failed: statusCode=${reply.statusCode}`);
+      return (reply.body["chatInfo"] ?? {}) as Record<string, unknown>;
+    };
+    const { type } = await info();
+    if (typeof type === "string" && NO_READ_MARK_TYPES.has(type)) return { status: 0, watermark: null, type };
+    const link = typeof type === "string" && OPEN_CHAT_TYPES.has(type) ? await openLinkId(session, deps.long(id)) : null;
+    const status = await syncAndMark(session, deps.long, id, target, from, link);
+    const after = await info();
+    // a newer message since then is unread by right; a count KakaoTalk itself calls invalid is no count, as the library reads it
+    if (after["newMessageCount"] === 0) return { status, watermark: target };
+    const unsure = after["invalidNewMessageCount"] === true ? "KakaoTalk has no valid unread count for the room" : BigInt(idString(after["lastLogId"]) ?? "0") > BigInt(target) ? "a newer message came in" : undefined;
+    return unsure === undefined ? { status, watermark: null } : { status, watermark: target, unsure };
+  };
   const mark = async (id: string): Promise<void> => {
     const name = nameOf(id);
     const target = s.cursors[id];
     if (!up || name === undefined || !target || NO_READ_MARK_TYPES.has(s.rooms[name]?.type ?? "")) return;
     if (s.marked[id] === target || s.gaveUp[id] === target) return;
-    const { client } = up;
+    const { client, session } = up;
     let back: MarkBack | null = null;
     let why = "";
     try {
-      back = await markOnSession(client, id, target, s.marked[id] ?? (BigInt(target) - 1n).toString());
+      back = await markOnSession(session, id, target, s.marked[id] ?? (BigInt(target) - 1n).toString());
     } catch (e) {
       if (up?.client !== client) return; // the connection ended: tried again after the next login
       why = e instanceof Error ? e.message : String(e);
@@ -392,11 +391,15 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     let missedAt = 0;
     let lockSince: number | undefined;
     let lockSaid = false;
-    let halted = s.expiredLogin !== null;
+    const latest = logins.at(-1);
+    let halted = s.expiredLogin !== null || (latest?.stopped === true && !latest.lifted); // the stop may be lifted while no watcher runs
     const halt = (text: string) => {
       off = `it stopped itself: ${text}`;
       stopWatching(o, s, now, log, text);
       halted = true;
+      const login = logins.at(-1);
+      if (login) login.stopped = true;
+      save(o.logins, logins);
     };
     while (!quit) {
       if (stopped(o, s, log)) {
@@ -504,7 +507,11 @@ export const listen = async (path: string, command: (words: readonly string[], b
     let asked = false;
     let gone = false; // no caller closes its side before the answer: one that does has ended or stopped waiting
     socket.setEncoding("utf8");
-    for (const event of ["end", "close"] as const) socket.on(event, () => (gone = true));
+    for (const event of ["end", "close"] as const)
+      socket.on(event, () => {
+        gone = true;
+        if (!asked) socket.end();
+      });
     socket.on("error", () => socket.destroy());
     socket.on("data", (part: string) => {
       text += part;

@@ -93,9 +93,10 @@ test.each([
 
 test("an expired token (-950) is refreshed once; the refreshed login refused again, or a refresh that fails, stops the watcher", async () => {
   const good = fakeKakao({}, [refused(-950)]);
-  const w = watch(setup({ rooms }), good, async () => ({ ok: true }));
+  const o = setup({ rooms });
+  const w = watch(o, good, async () => ({ ok: true }));
   await w.pass(10 * MIN);
-  expect([minutes(good.at), w.kinds().includes("KAKAO_SESSION_UP"), inbox(setup({})).length]).toEqual([[0, 2], true, 0]);
+  expect([minutes(good.at), w.kinds().includes("KAKAO_SESSION_UP"), inbox(o).length]).toEqual([[0, 2], true, 0]);
   await w.quit();
   let refreshes = 0;
   const twice = fakeKakao({}, [refused(-950), refused(-950)]);
@@ -206,4 +207,20 @@ test("a new sign-in after a stop starts afresh: its token is refreshed once too,
   await w.pass(70 * MIN);
   expect([k.at.length, (await w.ask(["whoami"])).code]).toEqual([4, 0]);
   await w.quit();
+});
+
+test("a daily-limit stop lifted while no watcher runs is lifted for the next one too", async () => {
+  const o = setup({ rooms }, { DORI_KAKAO_LOGINS_A_DAY: "1" });
+  const k = fakeKakao({});
+  const w = watch(o, k);
+  await w.pass(MIN);
+  k.event("disconnected");
+  await w.pass(5 * MIN);
+  expect([k.at.length, existsSync(o.expired)]).toEqual([1, true]);
+  await w.quit();
+  rmSync(o.expired);
+  const again = watch(o, k, undefined, w.time);
+  await again.pass(5 * MIN);
+  expect([k.at.length, existsSync(o.expired), (await again.ask(["whoami"])).code]).toEqual([2, false, 0]);
+  await again.quit();
 });

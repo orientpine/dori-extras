@@ -48,6 +48,7 @@ export class KakaoTalkClient {
   lookupAuthorName() { return null; }
   async getChats() { return []; }
   async getMessages() { return [{ log_id: "5", author_id: 2, message: "x".repeat(300000), sent_at: 0 }]; }
+  async sendAttachment(chat, data, name) { log("file " + chat + " " + name + " " + data.length); return { success: true, status_code: 0, log_id: "8" }; }
   async sendMessage(chat, text) { log("send " + chat + " " + text); return { success: true, status_code: 0, log_id: "7" }; }
 }
 `,
@@ -91,6 +92,12 @@ test("the watcher as a process: off without an id; one login serves commands of 
     expect([a.code, b.code, JSON.parse(list.out)[0].message.length]).toEqual([0, 0, 300000]);
     expect([second.code, second.err.trim()]).toEqual([1, "KAKAO_WATCH_OFF another watcher already runs with this state directory"]);
     expect(calls().sort()).toEqual(["login", "send 100 one", "send 200 -two"]);
+    // a file is named from the caller's folder, and may be called like the room
+    const elsewhere = join(dir, "elsewhere");
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, "100"), "abc");
+    const file = await runScript("kakao-watch.ts", ["message", "upload", "100", "100"], env, elsewhere);
+    expect([file.code, file.err, calls().at(-1)]).toEqual([0, "", "file 100 100 3"]);
     // a sign-in beside a running watcher would evict it: the login's lock is taken
     expect(holdKakaoLock(join(dir, "am", "kakao.lock"))).toBeUndefined();
   } finally {
@@ -124,7 +131,7 @@ test("the watcher knows when a caller has left before its answer, and answers on
     await waits;
     return { code: 0, out: "", err: "" };
   });
-  const left = new Promise<void>((r) => server.once("connection", (s) => s.once("end", () => r())));
+  const left = new Promise<void>((r) => server.once("connection", (s) => { s.once("end", () => r()); s.once("close", () => r()); }));
   const caller = connect(path, () => caller.write(`${JSON.stringify({ args: ["message", "send"], budget: 5 })}\n`));
   const gone = await begun;
   expect(gone()).toBe(false);
