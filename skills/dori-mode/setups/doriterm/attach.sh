@@ -27,7 +27,7 @@ e=$HOME/.$(id -un)/dori.env
 unset DORI_LEAD_PANE DORI_LEAD_TMUX DORI_LEAD_AOE_ID
 resolve() { DORI_CONFIG=$c DORI_ENV_FILE=$e "$HOME/.bun/bin/bun" "$HOME/.dori/extras/skills/dori-mode/scripts/src/hc-lead-core.ts"; }
 if [ "${1:-}" = "--lanes" ]; then
-  unset DORI_STATE_DIR
+  unset DORI_STATE_DIR DORI_HOME
   exec env DORI_CONFIG="$c" DORI_ENV_FILE="$e" "$HOME/.bun/bin/bun" "$HOME/.dori/extras/skills/dori-mode/scripts/src/hc-lead-core.ts" lanes
 fi
 if [ -n "${1:-}" ]; then

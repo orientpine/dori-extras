@@ -65,6 +65,18 @@ With no `config.json` the account's `dori.env` and the defaults choose the lead 
 With no accepting Dori core socket (including a stale path) it calls no hc command and returns no lanes. With no host core socket the bridge timer
 also asks hc nothing. Discovery failures leave existing rows alone and fail the refresh instead of treating an unreadable registry as empty.
 
+Lanes that the upstream core's `dori start` opened are read too, from `<DORI_HOME>/lanes` (`DORI_HOME` in the account's
+`dori.env`, else `~/.dori-up`): every hc lane there whose status is not `done`. A terminal both registries name is one row,
+under the upstream key.
+
+**Tabs.** The window draws the layout document of the host's own hc core, so a row is on screen only with a tab there.
+`bridge-tabs.ts` gives each new row a tab in the space `dori` (made when missing), the lead first, and takes the tab out
+before it removes a row whose lane closed or ended. It writes through the SDK of the `doriterm-ultimate` skill
+(`~/.agents/skills/doriterm-ultimate`), which refuses to change a tab that shows a terminal the owner opened and journals
+each change; without the skill the rows run with no tabs. Each row gets a tab once (label `dori.tab`): one the owner moved
+stays where it is, and one the owner took out does not come back. When a tab cannot be taken out, the ended row's record stays and the next
+timer run tries again.
+
 Lane row names are `<row>-<lane key>`, with characters outside `a-z 0-9 - _` replaced by `-` and truncated to 32.
 Name collisions use the same fallback rule. Each carries `dori.doriterm=bridge`, `dori.row=<configured row>`, and
 `dori.lane=<original lane key>` and `dori.core=<the Dori's hc core>`; the original key in the label keeps truncated or sanitized
