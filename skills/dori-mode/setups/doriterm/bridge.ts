@@ -53,7 +53,8 @@ function owned(t: Local, bridge: Bridge): boolean {
   const want = bridgeCommand(bridge);
   return row && Array.isArray(t.argv) && t.argv.length === want.length && want.every((a, i) => t.argv?.[i] === a);
 }
-export type Bridge = { readonly name: string; readonly account?: string; readonly lane?: HcLane };
+// tab: the lead tab's name, when the host sets one (leadTabs)
+export type Bridge = { readonly name: string; readonly account?: string; readonly tab?: string; readonly lane?: HcLane };
 // core: the hc core the lane's terminal is in; a Dori whose dori.env names another core can reuse the same tN there, and a
 // row of the old core must not be kept for it (review 2 of #456)
 type HcLane = { readonly key: string; readonly terminal: string; readonly core: string };
@@ -89,6 +90,20 @@ export function parseBridges(spec: string): Bridge[] {
   return bridges;
 }
 
+// DORITERM_LEAD_TABS: <row>=<tab name> items, for a lead the owner knows by another name than its row's
+export function leadTabs(bridges: readonly Bridge[], spec: string): Bridge[] {
+  const names = new Map(spec.split(/\s+/).filter(Boolean).map((item) => {
+    const at = item.indexOf("=");
+    const row = item.slice(0, at);
+    if (at < 1 || at === item.length - 1 || !bridges.some((b) => b.name === row)) throw new Error(`bad lead tab ${JSON.stringify(item)}: want <listed row>=<tab name>`);
+    return [row, item.slice(at + 1)] as const;
+  }));
+  return bridges.map((b) => {
+    const tab = names.get(b.name);
+    return tab ? { ...b, tab } : b;
+  });
+}
+
 export function bridgeCommand(bridge: Bridge): string[] {
   return ["/bin/sh", join(import.meta.dir, "attach.sh"), ...(bridge.lane ? [bridge.account ?? "", bridge.lane.terminal] : bridge.account ? [bridge.account] : [])];
 }
@@ -105,7 +120,7 @@ const TABBED = "dori.tab";
 
 async function showRow(runner: Runner, tabs: Tabs, bridge: Bridge, row: Local, at?: number): Promise<void> {
   if (row.labels?.[TABBED]) return;
-  await tabs.show(row.address, bridge.lane?.key ?? `${bridge.name} (lead)`, at);
+  await tabs.show(row.address, bridge.lane?.key ?? bridge.tab ?? `${bridge.name} (lead)`, at);
   const r = await runner(["hc", "label", row.address, `${TABBED}=1`]);
   if (r.code !== 0) throw new Error(`hc label ${row.address} failed: ${r.err || r.out}`);
 }
@@ -237,15 +252,15 @@ async function removeRows(runner: Runner, terminals: readonly Local[], tabs?: Ta
 export const bridgeRun: Runner = (argv, opts = {}) => run(argv, { ...opts, env: { HC_SESSION: process.env["HC_SESSION"], HC_SOCKET: undefined, ...opts.env } });
 
 if (import.meta.main) {
-  const bridges = () => parseBridges(process.env["DORITERM_BRIDGES"] || process.env["DORITERM_BRIDGE_NAME"] || "zzangdori");
+  const listed = () => parseBridges(process.env["DORITERM_BRIDGES"] || process.env["DORITERM_BRIDGE_NAME"] || "zzangdori");
   const mode = process.argv[2];
   const tabs = coreRunning() ? await openTabs(process.env["HC_SESSION"] || "default") : undefined;
   try {
     if (mode === "stop") {
-      if (coreRunning()) await stopBridges(bridgeRun, bridges(), tabs);
+      if (coreRunning()) await stopBridges(bridgeRun, listed(), tabs);
       console.log("bridges: stopped");
     } else if (coreRunning()) {
-      for (const line of await ensureBridges(bridgeRun, bridges(), tabs)) console.log(line);
+      for (const line of await ensureBridges(bridgeRun, leadTabs(listed(), process.env["DORITERM_LEAD_TABS"] ?? ""), tabs)) console.log(line);
     }
   } catch (e) {
     // start is the host unit's ExecStartPost, and a failure there takes the host and its relay line down: it only logs, and

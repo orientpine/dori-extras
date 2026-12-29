@@ -79,6 +79,9 @@ timer run tries again. A tab that fails makes only the timer's run fail (`dorite
 `bridge.ts start` and `stop` log it and exit 0, because a failed `ExecStartPost` would take the host down; `start` does so for
 any fault. A host that pulls a change to a unit file needs `systemctl --user daemon-reload` before the next restart.
 
+A lead's tab is named `<row> (lead)`, or as `DORITERM_LEAD_TABS="<row>=<tab name> ..."` in `~/.config/doriterm/bridges.env`
+says (no spaces in a name). It is read when the tab is made, so a new name shows after the next restart of the rows.
+
 Lane row names are `<row>-<lane key>`, with characters outside `a-z 0-9 - _` replaced by `-` and truncated to 32.
 Name collisions use the same fallback rule. Each carries `dori.doriterm=bridge`, `dori.row=<configured row>`, and
 `dori.lane=<original lane key>` and `dori.core=<the Dori's hc core>`; the original key in the label keeps truncated or sanitized

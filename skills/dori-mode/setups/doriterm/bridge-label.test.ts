@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { bridgeCommand, ensureBridges, stopBridges } from "./bridge.ts";
+import { bridgeCommand, ensureBridges, leadTabs, stopBridges } from "./bridge.ts";
 import { tabsOf, type Workspace } from "./bridge-tabs.ts";
 import type { Runner } from "../../scripts/src/run.ts";
 
@@ -164,10 +164,11 @@ test("a lane row never takes another listed row's name (review 2 of #456)", asyn
 // also shows a terminal the owner opened, and one whose terminal hc no longer knows.
 function windowOf(hc: ReturnType<typeof core>, spaces: Record<string, string[][]> = {}) {
   let broken = false;
+  const names: string[] = [];
   const workspace: Workspace = {
     spaces: async () => Object.values(spaces).map((tabs) => ({ tabs: tabs.map((t) => ({ terminals: t.map((address) => ({ address, known: true, protected: address.startsWith("own") })) })) })),
     ensureSpace: async (name) => { spaces[name] ??= []; },
-    show: async (terminal, space, { at }) => { spaces[space]?.splice(at ?? Infinity, 0, [terminal]); },
+    show: async (terminal, space, { name, at }) => { names.push(name); spaces[space]?.splice(at ?? Infinity, 0, [terminal]); },
     hidePane: async (pane) => {
       if (broken) throw new Error("core busy");
       for (const tabs of Object.values(spaces)) {
@@ -178,7 +179,7 @@ function windowOf(hc: ReturnType<typeof core>, spaces: Record<string, string[][]
       }
     },
   };
-  return { spaces, tabs: tabsOf(workspace), breakHide: (on: boolean) => { broken = on; } };
+  return { spaces, names, tabs: tabsOf(workspace), breakHide: (on: boolean) => { broken = on; } };
 }
 const laneRow = (hc: ReturnType<typeof core>, key: string) => hc.rows.find((r) => r.labels["dori.lane"] === key)?.address ?? "none";
 const leadRow = (hc: ReturnType<typeof core>) => hc.rows.find((r) => r.name === bridge.name)?.address ?? "none";
@@ -202,6 +203,21 @@ test("the leads' tabs come first, in the listed order", async () => {
   await ensureBridges(hc.run, [{ name: "aa" }, { name: "bb" }], w.tabs);
   const names = w.spaces["dori"]?.map(([address]) => hc.rows.find((r) => r.address === address)?.name);
   expect(names).toEqual(["aa", "bb", "aa-work-one", "bb-work-one"]);
+});
+
+test("a lead's tab carries the name the host sets, each time its row is made again", async () => {
+  const hc = core([], [{ key: "work-one", terminal: "t7" }]);
+  const w = windowOf(hc);
+  const named = leadTabs([{ name: "aa" }, { name: "bb" }], "aa=짱돌(리드)");
+  await ensureBridges(hc.run, named, w.tabs);
+  await stopBridges(hc.run, [{ name: "aa" }, { name: "bb" }], w.tabs);
+  await ensureBridges(hc.run, named, w.tabs);
+  const once = ["짱돌(리드)", "work-one", "bb (lead)", "work-one"];
+  expect(w.names).toEqual([...once, ...once]);
+});
+
+test.each(["aa", "aa=", "=x", "cc=x"])("a lead tab setting %s that names no listed row or no tab is refused", (spec) => {
+  expect(() => leadTabs([{ name: "aa" }], spec)).toThrow("bad lead tab");
 });
 
 test("tabs that cannot be taken out keep no row from starting, and the run still fails", async () => {
