@@ -2536,9 +2536,11 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
     async def test_gateway_sessions_that_keep_ending_stay_far_below_discords_daily_identifies(self):
         async def ends(_):
             return  # Discord's reconnect or invalid-session request, right after the identify
-        tries, _ = await self.gateway_day(ends)
+        tries, said = await self.gateway_day(ends)
         self.assertEqual([b - a for a, b in zip(tries, tries[1:])][:9], [5] * 9)
         self.assertLess(len(tries), 350)
+        self.assertEqual(said.splitlines()[0].split()[0], "GATE_GATEWAY_THROTTLED")
+        self.assertLess(said.count("GATE_GATEWAY_THROTTLED"), 25)  # once per throttled stretch, not per try
 
     async def test_a_4004_close_from_discord_is_a_refusal_and_any_other_close_is_not(self):
         for code, error in ((4004, gate.GatewayRefused), (4014, gate.GatewayRefused), (4000, ConnectionResetError)):

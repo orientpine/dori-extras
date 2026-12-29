@@ -2264,9 +2264,10 @@ class Gate:
     async def gateway_loop(self) -> None:
         delay = 5
         refused_wait = 0
+        throttled = False
         while True:
             stamp = self.gateway_token_stamp()
-            self.gateway_busy()
+            self.gateway_busy()  # drops the times older than an hour; a refusal skips the check below
             try:
                 await self.gateway_session()
                 delay = 5
@@ -2289,7 +2290,13 @@ class Gate:
             except (OSError, ValueError, KeyError, TypeError, UnicodeError, asyncio.IncompleteReadError,
                     asyncio.LimitOverrunError, TimeoutError, ssl.SSLError) as error:
                 print(f"GATE_GATEWAY_DOWN {type(error).__name__}", file=sys.stderr, flush=True)
-            await asyncio.sleep(GATEWAY_IDENTIFY_WAIT if self.gateway_busy() else delay)
+            busy = self.gateway_busy()
+            if busy and not throttled:
+                print(f"GATE_GATEWAY_THROTTLED Discord ended the gate bot's connection {GATEWAY_IDENTIFIES_PER_HOUR} times "
+                      "within an hour, so it is opened again only every 5 minutes: button presses in between do not work. "
+                      "It is back to normal by itself once the connection holds.", file=sys.stderr, flush=True)
+            throttled = busy
+            await asyncio.sleep(GATEWAY_IDENTIFY_WAIT if busy else delay)
             delay = min(delay * 2, 120)
 
     async def gateway_session(self) -> None:
