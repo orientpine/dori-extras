@@ -322,6 +322,11 @@ sudo systemctl restart dori-gate.service  # reload config on an existing install
 systemctl is-active dori-gate-answer.socket
 ```
 
+**When the lead runs in a named hc core** (`HC_SESSION` in its `dori.env`), add `"hc_session": "<that name>"` to
+`ask_worker`. A systemd unit does not inherit it, and without it `hc` looks in the default core, finds no such
+terminal and every answer ends `delivery: "failed"` (2026-12-29: 73 of 73 on one host; they reached the lead only by
+another way, up to 98 s later). Leave it out for the default core.
+
 The installer copies `gate-answer-handoff.mjs` beside `gate.py` (admin-owned, 0644), renders both units,
 checks `ListenStream` against the staged `ask_socket`, and enables only the socket; each connection starts
 one intake worker. Empty or absent `ask_clients` needs no worker configuration. To roll back, run

@@ -5971,24 +5971,37 @@ class IdentityTests(unittest.TestCase):
 
 
 class AnswerUnitTests(unittest.TestCase):
-    def test_the_answer_unit_runs_with_the_intake_users_path(self):
-        # 2026-12-12: every gate-owned answer hand-off exited 1, `dori send` found no `hc` (~/.local/bin) on the
-        # unit's PATH. The unit's PATH is the intake's own (dori-tools live.env).
+    def render(self, **worker):
+        """The rendered worker unit's lines, or None when the renderer refused."""
         user = pwd.getpwuid(os.getuid())
         if not user.pw_uid:
             self.skipTest("needs an unprivileged user as the intake")
         here = Path(__file__).parent
         with tempfile.TemporaryDirectory() as dest:
             worker = dict(intake_user=user.pw_name, intake_home="/home/i", tools_dir="/home/i/tools", bun_dir="/home/i/.bun/bin",
-                          dori_home="/home/i/.dori-up", dori_tools_state="/home/i/state", dori_upstream_cli="/home/i/cli.ts")
+                          dori_home="/home/i/.dori-up", dori_tools_state="/home/i/state", dori_upstream_cli="/home/i/cli.ts", **worker)
             proof = dict(ask_clients=[1], ask_socket="/run/answer.sock", ask_worker=worker)
             Path(dest, "config.json").write_text(json.dumps({"owner_proof": proof}))
-            subprocess.run([sys.executable, "-I", str(here / "render-answer-units.py"), dest, str(here / "systemd")], check=True)
-            unit = Path(dest, "dori-gate-answer@.service").read_text().splitlines()
+            done = subprocess.run([sys.executable, "-I", str(here / "render-answer-units.py"), dest, str(here / "systemd")],
+                                  check=False, capture_output=True)
+            return None if done.returncode else Path(dest, "dori-gate-answer@.service").read_text().splitlines()
+
+    def test_the_answer_unit_runs_with_the_intake_users_path(self):
+        # 2026-12-12: every gate-owned answer hand-off exited 1, `dori send` found no `hc` (~/.local/bin) on the
+        # unit's PATH. The unit's PATH is the intake's own (dori-tools live.env).
+        unit = self.render()
         self.assertEqual([line for line in unit if line.startswith("Environment=PATH=")],
                          ["Environment=PATH=/home/i/.bun/bin:/home/i/.local/bin:/usr/local/bin:/usr/bin:/bin"])
         # the core it calls (DORI_UPSTREAM_CLI) reports usage counts unless told not to (owner Q19)
         self.assertLessEqual({"Environment=DORI_TELEMETRY=0", "Environment=DO_NOT_TRACK=1"}, set(unit))
+
+    def test_the_answer_unit_names_the_hc_core_the_lead_runs_in(self):
+        # 2026-12-29: with the lead in a named core every hand-off failed, hc looked for its terminal in the default one.
+        self.assertIn("Environment=HC_SESSION=my-dori", self.render(hc_session="my-dori"))
+        self.assertFalse([line for line in self.render() if "HC_SESSION" in line])
+        for bad in ("a b", "x\nExecStart=/bin/sh", "../x", "-x", 5, "", None):
+            with self.subTest(core=bad):
+                self.assertIsNone(self.render(hc_session=bad))
 
 
 class FirewallTemplateTests(unittest.TestCase):
