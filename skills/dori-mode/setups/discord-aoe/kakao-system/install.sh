@@ -120,6 +120,9 @@ start() {
     if grep -q ' KAKAO_SESSION_UP ' <<< "$new" && systemctl is-active --quiet dori-kakao-watch.service; then
       echo "KAKAO_SYSTEM_STARTED"; return 0
     fi
+    if grep -q ' KAKAO_SESSION_WAIT ' <<< "$new"; then
+      echo "KAKAO_SYSTEM_WAITING started; $(grep -o 'next login in .*' <<< "$new" | tail -1)"; return 0
+    fi
     if grep -qE ' KAKAO_AUTH_(EXPIRED|WAIT) ' <<< "$new"; then break; fi
     sleep 1
   done

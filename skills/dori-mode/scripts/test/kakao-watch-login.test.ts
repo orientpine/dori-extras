@@ -74,8 +74,11 @@ test.each([
   await w.pass(DAY);
   expect([k.at.length, refreshes, w.kinds().filter((l) => l === "KAKAO_AUTH_EXPIRED").length, inbox(o).map((r) => r.kind), w.locks.held]).toEqual([1, 0, 1, ["kakao-auth-expired"], 0]);
   expect(w.lines.find((l) => l.startsWith("KAKAO_AUTH_EXPIRED"))).toContain(said);
-  const off = await w.ask(["message", "send", "100", "x"]);
-  expect([off.code, off.err]).toEqual([3, expect.stringContaining(said)]);
+  for (const words of [["message", "send", "100", "x"], ["message", "upload", "100", o.rooms], ["message", "upload", "--as", "multi", "100", o.rooms, o.expired], ["message", "list", "100"], ["whoami"]]) {
+    const off = await w.ask(words);
+    expect([off.code, off.err]).toEqual([3, expect.stringContaining(said)]);
+  }
+  expect(k.calls.filter((c) => /^(send|file|album)/.test(c))).toEqual([]);
   await w.quit();
   const again = watch(o, k, refresh);
   await again.pass(DAY);

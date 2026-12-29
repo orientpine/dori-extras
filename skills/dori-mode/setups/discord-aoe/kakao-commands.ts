@@ -100,8 +100,8 @@ const chats = async (client: CommandClient, options: Readonly<Record<string, str
   const listed = new Set(list.map((c) => c.chat_id));
   for (const id of active) {
     if (listed.has(id)) continue;
-    const chat = await client.getChat(id);
-    if (search === undefined || chat.display_name?.toLowerCase().includes(search.toLowerCase())) list.push(chat);
+    const chat = await client.getChat(id).catch(() => undefined); // a room that is gone does not take the list with it
+    if (chat && (search === undefined || chat.display_name?.toLowerCase().includes(search.toLowerCase()))) list.push(chat);
   }
   return list;
 };

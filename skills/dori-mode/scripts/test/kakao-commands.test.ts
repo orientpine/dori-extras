@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { MAX_FILE_BYTES, parseCommand } from "../../setups/discord-aoe/kakao-commands.ts";
-import { cleanScratch, fakeKakao, MIN, msg, setup, watch } from "./fixtures/kakao-watch.ts";
+import { cleanScratch, fakeKakao, json, MIN, msg, setup, watch } from "./fixtures/kakao-watch.ts";
 
 afterEach(cleanScratch);
 const up = async (env: Record<string, string> = {}, rooms = {}) => {
@@ -28,7 +28,7 @@ test("a command's words are read as agent-messenger reads them; --account, unkno
 });
 
 test("the answers have agent-messenger's shape, and all come from the one login", async () => {
-  const { k, w } = await up({}, { "100": [msg("5", 2, "hi")] });
+  const { o, k, w } = await up({}, { "100": [msg("5", 2, "hi")] });
   expect(JSON.parse((await w.ask(["message", "list", "100", "-n", "1"])).out)).toEqual([expect.objectContaining({ log_id: "5", message: "hi" })]);
   expect(await w.ask(["message", "send", "100", "yes"])).toEqual({ code: 0, out: '{"success":true,"status_code":0,"log_id":"700"}\n', err: "" });
   expect((await w.ask(["message", "send", "--reply-to", "9", "100", "yes"])).err).toContain("Reply target log-id 9 not found");
@@ -36,6 +36,8 @@ test("the answers have agent-messenger's shape, and all come from the one login"
   k.arrive("200", msg("6", 2, "new"));
   await w.pass(MIN);
   expect(JSON.parse((await w.ask(["chat", "list"])).out)).toEqual([{ chat_id: "200", display_name: "name of 200" }]);
+  expect((await w.ask(["chat", "leave", "200"])).code).toBe(0);
+  expect([(await w.ask(["chat", "list"])).out, json(o.rooms)]).toEqual(["[]\n", { A: { id: "100" } }]);
   expect(k.at.length).toBe(1);
   await w.quit();
 });

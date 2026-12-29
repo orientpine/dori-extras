@@ -148,3 +148,47 @@ test("a broken sync state is said once a login and the missed messages still com
   expect([w.kinds().filter((l) => l === "KAKAO_DISCOVER_FAIL").length, w.lines.find((l) => l.startsWith("KAKAO_MSG"))]).toEqual([1, `KAKAO_MSG OM 2 ${big}: hi`]);
   await w.quit();
 });
+
+test("missed messages that cannot be fetched at first are fetched again on the same connection, and a message pushed meanwhile waits for them", async () => {
+  const o = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" } });
+  const k = fakeKakao({ "100": [msg("6", 2, "missed")] });
+  k.failPages["100"] = 2;
+  const w = watch(o, k);
+  await w.pass(1000);
+  k.arrive("100", msg("7", 2, "live"));
+  await w.pass(1000);
+  expect([inbox(o), json(o.cursors)]).toEqual([[], { "100": "5" }]);
+  await w.pass(MIN);
+  expect([inbox(o).map((r) => r.id), k.at.length, w.kinds().filter((l) => l === "KAKAO_POLL_FAIL").length]).toEqual([["6", "7"], 1, 1]);
+  await w.quit();
+});
+
+test("when they cannot be fetched at all the gap is said once and new messages come in; a connection that ends first leaves them to the next login", async () => {
+  const o = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" } });
+  const k = fakeKakao({ "100": [msg("6", 2, "missed")] });
+  k.failPages["100"] = 3;
+  const w = watch(o, k);
+  await w.pass(1000);
+  k.arrive("100", msg("7", 2, "live"));
+  k.event("disconnected");
+  await w.pass(10 * MIN);
+  expect(inbox(o).map((r) => r.id)).toEqual(["6", "7"]);
+  k.failPages["100"] = 99;
+  k.event("disconnected");
+  await w.pass(5 * MIN);
+  k.arrive("100", msg("8", 2, "later"));
+  await w.pass(5 * MIN);
+  k.arrive("100", msg("9", 2, "last"));
+  await w.pass(MIN);
+  expect([inbox(o).map((r) => r.id), w.lines.filter((l) => l.startsWith("KAKAO_MISSED_FAIL")).length]).toEqual([["6", "7", "8", "9"], 1]);
+  await w.quit();
+});
+
+test("a long absence is fetched to its end, page by page", async () => {
+  const o = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" } });
+  const k = fakeKakao({ "100": Array.from({ length: 2500 }, (_, i) => msg(String(6 + i), i === 2499 ? 2 : 9, "x")) });
+  const w = watch(o, k);
+  await w.pass(MIN);
+  expect([inbox(o).map((r) => r.id), json(o.cursors), k.calls.filter((c) => c.startsWith("page")).length]).toEqual([["2505"], { "100": "2505" }, 25]);
+  await w.quit();
+});

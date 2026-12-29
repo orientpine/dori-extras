@@ -27,7 +27,9 @@ const LOGIN_LIMIT_MS = MINUTE;
 const STOPPED_LOOK_MS = 10_000;
 const MARK_DELAY_MS = 1000;
 const PAGE = 100;
-const PAGES = 20;
+// 5 s, doubled: about 2.5 min in all
+const FETCH_TRIES = 6;
+const FETCH_WAIT_MS = 5000;
 
 // One login that was tried: when, what for, when and how its connection ended (no end: still up, or the process died).
 // lifted: from before a stop that someone lifted, so it no longer counts.
@@ -105,6 +107,8 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
   // Rooms whose missed messages this connection has not fetched yet: a pushed message there would move the cursor past
   // them, and the fetch brings it anyway.
   const behind = new Set<string>();
+  const held = new Map<string, KMsg[]>();
+  let missed = 0;
   const nameOf = (id: string): string | undefined => Object.entries(s.rooms).find(([, r]) => String(r.id) === id)?.[0];
   const take = (name: string, id: string, msgs: readonly KMsg[]): void => {
     if (msgs.length > 0) takeIn(o, s, name, id, msgs, now, log);
@@ -133,7 +137,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       const status = await syncAndMark(session, deps.long, id, target, from, link);
       const after = await info();
       // a newer message since then is unread by right
-      const read = after["newMessageCount"] === 0 || after["invalidNewMessageCount"] === true || idString(after["lastLogId"]) !== target;
+      const read = after["newMessageCount"] === 0 || after["invalidNewMessageCount"] === true || BigInt(idString(after["lastLogId"]) ?? "0") > BigInt(target);
       return { status, watermark: read ? target : null };
     });
   const mark = async (id: string): Promise<void> => {
@@ -154,14 +158,37 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     if (s.retryAt[id] !== undefined) markSoon(id, Math.max(s.retryAt[id] - now(), 0));
   };
 
-  const catchUpRoom = async (client: SessionClient, name: string, id: string): Promise<void> => {
-    if (!s.cursors[id]) take(name, id, await client.getMessages(id, { count: 15 }));
-    else
-      for (let page = 0; page < PAGES; page++) {
-        const { messages, complete } = await client.getMessagePage(id, { count: PAGE, from: s.cursors[id] as string });
-        take(name, id, messages);
-        if (complete || messages.length === 0) break;
+  // Fetches what a room has after its cursor. While that fails its pushed messages wait in `held`: taking one in would move
+  // the cursor past the missing ones. After FETCH_TRIES they are taken in without them, and the gap is said.
+  const fetchRoom = async (client: SessionClient, id: string, tried = 0): Promise<void> => {
+    const name = nameOf(id);
+    if (up?.client !== client || name === undefined) return; // still behind: the next login fetches it
+    const before = s.cursors[id];
+    try {
+      if (!before) take(name, id, await client.getMessages(id, { count: 15 }));
+      else
+        for (let complete = false; !complete; ) {
+          const from = s.cursors[id] as string;
+          const page = await client.getMessagePage(id, { count: PAGE, from });
+          take(name, id, page.messages);
+          complete = page.complete;
+          if (!complete && s.cursors[id] === from) throw new Error("an incomplete page without a new message");
+        }
+    } catch (e) {
+      if (up?.client !== client) return;
+      const why = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+      if (tried + 1 < FETCH_TRIES) {
+        if (tried === 0) log(`KAKAO_POLL_FAIL ${id} ${why}: tried again`);
+        void deps.sleep(FETCH_WAIT_MS * 2 ** tried).then(() => enqueue(() => fetchRoom(client, id, tried + 1)));
+        return;
       }
+      log(`KAKAO_MISSED_FAIL ${name} ${id} what came after ${before ?? "its start"} could not be fetched in ${FETCH_TRIES} tries, look in the room; new messages come in from here: ${why}`);
+    }
+    behind.delete(id);
+    take(name, id, held.get(id) ?? []);
+    held.delete(id);
+    if (s.cursors[id] !== before) missed += 1;
+    markSoon(id, MARK_DELAY_MS);
   };
   const catchUp = async (client: SessionClient): Promise<void> => {
     // new rooms: the ones this login brought, and every room an earlier login heard of
@@ -174,21 +201,10 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     } catch (e) {
       log(`KAKAO_DISCOVER_FAIL ${(e instanceof Error ? e.message : String(e)).slice(0, 150)}`);
     }
-    let missed = 0;
-    for (const [name, { id }] of Object.entries(s.rooms)) {
-      if (up?.client !== client) return;
-      const before = s.cursors[id];
-      try {
-        await catchUpRoom(client, name, id);
-      } catch (e) {
-        if (up?.client !== client) return; // still behind: the next login fetches it
-        log(`KAKAO_POLL_FAIL ${id} ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
-      }
-      behind.delete(id);
-      if (s.cursors[id] !== before) missed += 1;
-      markSoon(id, MARK_DELAY_MS);
-    }
-    log(`KAKAO_CAUGHT_UP ${Object.keys(s.rooms).length} rooms looked at once, ${missed} had messages`);
+    missed = 0;
+    const ids = Object.values(s.rooms).map((r) => String(r.id));
+    for (const id of ids) await fetchRoom(client, id);
+    if (up?.client === client) log(`KAKAO_CAUGHT_UP ${ids.length} rooms looked at once, ${missed} had messages`);
   };
 
   // The client answers chat list and an empty message page from what the login brought: kept current with each push.
@@ -210,9 +226,12 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       up?.active.add(id);
       await noteLast(client, id, entry).catch(() => {}); // the connection has just ended: that list goes with it
     }
-    if (behind.has(id)) return;
     const known = client.lookupAuthorName(id, entry.authorId);
     const msg: KMsg = { log_id: logId, author_id: entry.authorId, message: typeof entry.message === "string" ? entry.message : null, sent_at: entry.sendAt ?? Math.floor(now() / 1000), ...(known ? { author_name: known } : {}) };
+    if (behind.has(id)) {
+      held.set(id, [...(held.get(id) ?? []), msg]);
+      return;
+    }
     let name = nameOf(id);
     let earlier: KMsg[] = [];
     if (name === undefined) {
@@ -264,6 +283,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       return finish({ how: "no login", text: e instanceof Error ? (e.message.split("\n")[0] ?? "") : String(e) });
     }
     behind.clear();
+    held.clear();
     for (const { id } of Object.values(s.rooms)) behind.add(String(id));
     try {
       const first = await Promise.race([
@@ -361,6 +381,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     if (name === "chat leave" && answer.code === 0) {
       const left = nameOf(room);
       if (left !== undefined) delete s.rooms[left];
+      up?.active.delete(room);
       save(o.rooms, s.rooms);
     }
     return answer;
@@ -425,7 +446,13 @@ export const ask = (path: string, args: readonly string[], budgetS: number): Pro
     socket.on("data", (part: string) => {
       text += part;
     });
-    socket.on("end", () => over(text ? (JSON.parse(text) as Answer) : no(1, "KAKAO_FAIL the watcher ended before it answered: look in the room before asking again")));
+    socket.on("end", () => {
+      try {
+        over(JSON.parse(text) as Answer);
+      } catch {
+        over(no(1, "KAKAO_FAIL the watcher ended before it answered: look in the room before asking again")); // nothing, or half an answer
+      }
+    });
     socket.on("error", (e: NodeJS.ErrnoException) =>
       over(e.code === "ENOENT" || e.code === "ECONNREFUSED" ? no(OFF, "KAKAO_OFF the KakaoTalk watcher is not running; nothing was done, and no command logs in by itself") : no(1, `KAKAO_FAIL ${e.message}`)));
   });

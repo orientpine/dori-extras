@@ -97,6 +97,8 @@ WATCH_BACKUP = Path("opt/dori-kakao/src.before-kakao-vault")
 WATCH_UNIT = "dori-kakao-watch.service"
 WATCH_LOG = Path("var/lib/dori-kakao-out/watch.log")
 WATCH_FILE = Path("setups/discord-aoe/kakao-watch.ts")
+# The rest of the watcher since it holds one login; a release before that has only WATCH_FILE.
+WATCH_PARTS = (Path("setups/discord-aoe/kakao-core.ts"), Path("setups/discord-aoe/kakao-commands.ts"))
 # The live kakao-watch.ts a redeploy may replace: the release before, or t5q's new-room patch (fork PR #616, 78d3e01d)
 # only when this tree carries #616 (build.py sets NEWROOM_IN_TREE from git ancestry).
 WATCH_RELEASE_BEFORE = "579954e195091313d329c8da2fa5718a380d14f16153d46711497ebe0225a55a"
@@ -823,8 +825,11 @@ def log_mark(root: Path) -> tuple[int, int]:
 
 
 def watcher_up(root: Path, ids: Ids, run: Callable[..., subprocess.CompletedProcess], mark: tuple[int, int]) -> bool:
-    """Restart only dori-kakao-watch; up = active and a KAKAO_PROOF_READY written after `mark` (size, inode) of its log.
-    A log that shrank or is another file (rotated during the restart) is read from its start."""
+    """Restart only dori-kakao-watch; up = active, and after `mark` (size, inode) of its log its login was taken or waits
+    its turn, not stopped. A release from before the one login prints only KAKAO_PROOF_READY. A log that shrank or is
+    another file (rotated during the restart) is read from its start."""
+    signs = ((b"KAKAO_SESSION_UP", b"KAKAO_SESSION_WAIT") if (root / WATCH_SRC / WATCH_PARTS[0]).exists()
+             else (b"KAKAO_PROOF_READY",))
     if run(["/usr/bin/systemctl", "restart", WATCH_UNIT]).returncode != 0:
         return False
     end = time.monotonic() + 60
@@ -832,8 +837,10 @@ def watcher_up(root: Path, ids: Ids, run: Callable[..., subprocess.CompletedProc
         with open(root / WATCH_LOG, "rb") as log:
             st = os.fstat(log.fileno())
             log.seek(mark[0] if st.st_ino == mark[1] and st.st_size >= mark[0] else 0)
-            ready = b"KAKAO_PROOF_READY" in log.read()
-        if ready and run(["/usr/bin/systemctl", "is-active", "--quiet", WATCH_UNIT]).returncode == 0:
+            seen = log.read()
+        if b"KAKAO_AUTH_EXPIRED" in seen or b"KAKAO_AUTH_WAIT" in seen:
+            return False
+        if any(sign in seen for sign in signs) and run(["/usr/bin/systemctl", "is-active", "--quiet", WATCH_UNIT]).returncode == 0:
             return True
         time.sleep(1)
     return False
@@ -862,10 +869,12 @@ def reports_name_calls(ids: Ids, run: Callable[..., subprocess.CompletedProcess]
 
 def live_watcher(root: Path, stage: Path, say: Callable[[str], None]) -> None:
     """The live kakao-watch.ts is one this release may replace; anything else is a newer live patch it would drop."""
-    live = sha((root / WATCH_SRC / WATCH_FILE).read_bytes())
+    src = root / WATCH_SRC
+    live = sha(b"".join((src / part).read_bytes() for part in (WATCH_FILE, *WATCH_PARTS) if (src / part).exists()))
     with tarfile.open(stage / "dori-mode-src.tar") as archive:
-        member = archive.extractfile(str(WATCH_FILE))
-        ours = sha(member.read()) if member else ""
+        names = set(archive.getnames())
+        members = [archive.extractfile(str(part)) for part in (WATCH_FILE, *WATCH_PARTS) if str(part) in names]
+        ours = sha(b"".join(member.read() for member in members if member))
     if live == WATCH_T5Q and not NEWROOM_IN_TREE:
         raise Stop("the live kakao-watch.ts carries t5q's new-room patch and this release's tree does not include it "
                    "yet (fork PR #616): a redeploy would drop it")

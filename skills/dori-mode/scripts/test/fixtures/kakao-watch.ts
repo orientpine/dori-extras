@@ -57,6 +57,7 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
   const read: Record<string, string> = {};
   const types: Record<string, string> = {};
   const dropMarks: Record<string, number> = {};
+  const failPages: Record<string, number> = {};
   const at: number[] = [];
   let now = () => 0;
   let live: { event: (type: string) => void; push: (method: string, body?: object) => void } | undefined;
@@ -115,10 +116,18 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
       },
       executeWithReconnect: async (run) => (await connect(), run({ session, loginResult: {} })),
       lookupAuthorName: () => null,
-      getChats: () => ask("chats", () => chats),
+      getChats: () => ask("chats", () => [...chats]),
       getChat: (id) => ask(`chat ${id}`, () => ({ chat_id: id, display_name: `name of ${id}` })),
       getMessages: (id, { count }) => ask(`messages ${id}`, () => (rooms[id] ?? []).slice(-count).map((m) => ({ ...m, type: 1 }))),
-      getMessagePage: (id, { from }) => ask(`page ${id} ${from}`, () => ({ messages: (rooms[id] ?? []).filter((m) => BigInt(m.log_id) > BigInt(from)), complete: true })),
+      getMessagePage: (id, { from }) => ask(`page ${id} ${from}`, () => {
+        if ((failPages[id] ?? 0) > 0) {
+          failPages[id] = (failPages[id] ?? 0) - 1;
+          throw new Error("LOCO packet timeout: MCHATLOGS (15000ms)");
+        }
+        // as KakaoTalk: at most `count`, oldest first
+        const after = (rooms[id] ?? []).filter((m) => BigInt(m.log_id) > BigInt(from));
+        return { messages: after.slice(0, 100), complete: after.length <= 100 };
+      }),
       getMembers: (id) => ask(`members ${id}`, () => []),
       getProfile: () => ask("profile", () => ({ user_id: "9" })),
       leaveChat: (id) => ask(`leave ${id}`, () => ({ success: true })),
@@ -133,7 +142,7 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
     };
   };
   return {
-    client, calls, at, types, dropMarks, rooms,
+    client, calls, at, types, dropMarks, failPages, rooms,
     marks: () => calls.filter((c) => c.startsWith("NOTIREAD")).map((c) => c.slice(9)),
     clock: (f: () => number) => {
       now = f;

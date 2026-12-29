@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loginArgv, phoneLogin, readAccount } from "../../setups/discord-aoe/kakao-login.ts";
-import { holdKakaoLock } from "../../setups/discord-aoe/kakao-core.ts";
+import { holdKakaoLock, kakaoOptions } from "../../setups/discord-aoe/kakao-core.ts";
+import { ask } from "../../setups/discord-aoe/kakao-watch.ts";
 import { viaEnvFile } from "./fakes.ts";
 
 const SETUP = join(import.meta.dir, "..", "..", "setups", "discord-aoe");
@@ -108,6 +110,17 @@ test.skipIf(process.platform === "win32")("a socket that cannot be opened keeps 
   const cli = fakeCli(dir);
   const r = await runScript("kakao-watch.ts", [], { DORI_KAKAO_SELF_ID: "9", DORI_KAKAO_STATE_DIR: dir, DORI_KAKAO_CLI: cli, AGENT_MESSENGER_CONFIG_DIR: join(dir, "am"), DORI_KAKAO_PROOF_SOCKET: "off" }, dir);
   expect([r.code, r.err.trim(), existsSync(join(dir, "calls.log"))]).toEqual([1, expect.stringMatching(/^KAKAO_WATCH_OFF its local socket .* cannot be opened/), false]);
+});
+
+test("an answer that is cut off, or never comes, is a named failure", async () => {
+  const path = kakaoOptions({ DORI_KAKAO_STATE_DIR: scratch() }).socket;
+  for (const [says, code, word] of [["", 1, "KAKAO_FAIL"], ['{"code":0,"out":"half', 1, "KAKAO_FAIL"], [undefined, 124, "KAKAO_TIMEOUT"]] as const) {
+    const server = createServer((s) => void s.once("data", () => says !== undefined && s.end(says)));
+    await new Promise<void>((up) => server.listen(path, up));
+    const a = await ask(path, ["message", "send", "100", "secret body"], says === undefined ? 0.2 : 5);
+    expect([a.code, a.err.split(" ")[0], a.err.includes("secret")]).toEqual([code, word, false]);
+    await new Promise((down) => server.close(down));
+  }
 });
 
 test("login reads the account file, formats a phone login, and hands the password over only in a file it removes", async () => {
