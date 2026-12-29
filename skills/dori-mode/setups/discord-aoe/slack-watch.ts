@@ -364,6 +364,7 @@ export const startWatch = async (o: SlackWatchOptions, log: (line: string) => vo
   for (let wait = 1000; !me; wait = Math.min(wait * 2, 60_000)) {
     try {
       me = await bot("auth.test", {});
+      refused.over(); // the bot token works; the app token is told on its own
     } catch (e) {
       const refusedMs = refused.wait(e);
       log(`SLACK_AUTH_FAIL ${e instanceof Error ? e.message : String(e)}, retry in ${(refusedMs ?? wait) / 1000}s`);

@@ -623,7 +623,7 @@ In the Dori's own session, arm these as persistent monitors (`references/setup.m
 | lane sweeps | `tail -n 0 -F ~/.dori/dori-lanes.log` | `LANE_\|HOST_GUARD ALERT\|HOST_GUARD HEAVY_OUTSIDE\|NUDGED\|NO-REPORT\|FAIL\|NOT_SUBMITTED` |
 | listener health | `tail -n 0 -F ~/.dori/inbound.log ~/.dori/session-watch.log` | `FATAL\|_FAIL\|SESSION-WATCH-FAIL` |
 | KakaoTalk (only with `DORI_KAKAO_SELF_ID`) | `PATH=/absolute/node/bin:$PATH bun <fork>/skills/dori-mode/setups/discord-aoe/kakao-watch.ts` | `KAKAO_(MSG\|NEW_ROOM\|WATCH_OFF\|AUTH_EXPIRED\|[A-Z_]*FAIL)` |
-| Slack as a bot (only with `DORI_SLACK_APP_TOKEN`, or `--wait` until it is set) | `bun <fork>/skills/dori-mode/setups/discord-aoe/slack-watch.ts --wait` | `SLACK_(MSG\|WATCH_OFF\|WATCH_READY\|[A-Z_]*FAIL)` |
+| Slack as a bot (only with `DORI_SLACK_APP_TOKEN`, or `--wait` until it is set) | `bun <fork>/skills/dori-mode/setups/discord-aoe/slack-watch.ts --wait` | `SLACK_(MSG\|REFUSED\|WATCH_OFF\|WATCH_READY\|[A-Z_]*FAIL)` |
 
 `DISCORD_LISTENER_CLOSED` alone is not worth a ping: the gateway asks for reconnects several times a day. Only alert when no `DISCORD_LISTENER_READY` follows within a minute.
 

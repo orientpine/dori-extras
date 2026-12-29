@@ -8,14 +8,18 @@ const APP = ["xapp", "1", "fake"].join("-");
 const BOT = ["xoxb", "1", "fake"].join("-");
 
 // A fake Slack that refuses one method for its first calls, then works; the waits are recorded and skipped.
-const refusing = async (method: "auth.test" | "apps.connections.open", error: string, times: number) => {
-  let left = times;
+const refusing = async (methods: readonly ("auth.test" | "apps.connections.open")[], error: string, times: number) => {
+  const left = new Map<string, number>(methods.map((m) => [`/api/${m}`, times]));
   const server = Bun.serve({
     port: 0,
     fetch: (req, srv) => {
       const path = new URL(req.url).pathname;
       if (path === "/ws") return srv.upgrade(req) ? undefined : new Response("no", { status: 400 });
-      if (path === `/api/${method}` && left-- > 0) return Response.json({ ok: false, error });
+      const n = left.get(path) ?? 0;
+      if (n > 0) {
+        left.set(path, n - 1);
+        return Response.json({ ok: false, error });
+      }
       return Response.json({ ok: true, user_id: "UBOT", url: `ws://localhost:${srv.port}/ws` });
     },
     websocket: { open: (ws) => { ws.send(JSON.stringify({ type: "hello" })); }, message: () => {} },
@@ -36,9 +40,15 @@ const refusing = async (method: "auth.test" | "apps.connections.open", error: st
 };
 
 test.each(["auth.test", "apps.connections.open"] as const)("tokens Slack refuses at %s are tried slowly, told once, and work again by themselves", async (method) => {
-  const { waits, rows } = await refusing(method, "token_revoked", 5);
+  const { waits, rows } = await refusing([method], "token_revoked", 5);
   expect(waits.slice(0, 5)).toEqual([5, 10, 20, 40, 60].map((min) => min * 60_000));
   expect(rows).toEqual([expect.objectContaining({ kind: "slack-refused", content: expect.stringContaining("token_revoked") })]);
+});
+
+test("an app token refused after the bot token recovered is a new problem: told again, from the first wait", async () => {
+  const { waits, rows } = await refusing(["auth.test", "apps.connections.open"], "invalid_auth", 2);
+  expect(waits.slice(0, 4)).toEqual([5, 10, 5, 10].map((min) => min * 60_000));
+  expect(rows.map((r) => r.kind)).toEqual(["slack-refused", "slack-refused"]);
 });
 
 test("an outage is no refusal, and a refusal after a working connection is told again", () => {
