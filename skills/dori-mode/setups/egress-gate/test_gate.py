@@ -5992,10 +5992,24 @@ class AnswerUnitTests(unittest.TestCase):
 
 
 class FirewallTemplateTests(unittest.TestCase):
-    def out_chain(self):
+    def chain(self, name):
         text = Path(__file__).with_name("nft").joinpath("dori-gate.nft.in").read_text()
-        body = text.split("chain out {", 1)[1].split("\n\t}", 1)[0]
-        return [line.strip() for line in body.splitlines() if line.strip() and not line.strip().startswith("#")][1:]
+        body = text.split(f"chain {name} {{", 1)[1].split("\n\t}", 1)[0]
+        return [line.strip() for line in body.splitlines() if line.strip() and not line.strip().startswith("#")]
+
+    def out_chain(self):
+        return self.chain("out")[1:]
+
+    def test_loopback_judges_every_new_connection_and_lets_a_judged_tcp_one_finish(self):
+        # On a new VM the Dori's own connection was reset at the handshake's last packet (2026-12-29).
+        self.assertEqual(self.chain("yd_lo"), [
+            "meta l4proto tcp ct state established accept",
+            "tcp dport @gate_ports accept",
+            "@SELF_LO@",
+            'limit rate 30/minute log prefix "DORI_GATE_LO_DROP " level info',
+            "meta l4proto tcp reject with tcp reset",
+            "reject with icmpx admin-prohibited",
+        ])
 
     def test_kernel_neighbor_discovery_leaves_before_the_reject_and_nothing_else_is_opened(self):
         rules = self.out_chain()
