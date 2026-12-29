@@ -24,6 +24,7 @@ export type KakaoOptions = {
   readonly marked: string;
   readonly gaveUp: string;
   readonly expired: string;
+  readonly refused: string;
   readonly syncDir: string;
   readonly inbox: string;
   readonly pollMs: number;
@@ -31,6 +32,7 @@ export type KakaoOptions = {
   readonly discoverMs: number;
   readonly newRoomBacklogS: number;
   readonly authFails: number;
+  readonly loginRefusals: number;
   // process.platform, or the platform a test runs the watcher as: on native Windows and macOS kakao.lock is taken in this runtime (ownsLock)
   readonly platform: string;
 };
@@ -50,10 +52,10 @@ export type KakaoState = {
   unread: Set<string>;
   lastSweep: number;
   lastDiscover: number;
-  // -950 replies in a row; whether this run of them already had its one refresh; the login file stamp the login
-  // expired at (null: not expired), saved in kakao-auth-expired.json so a restart with the same login stays idle.
-  authFails: number;
-  refreshed: boolean;
+  // The current run of refused logins (null: the last login was taken), saved in kakao-login-refused.json so a restart
+  // does not start the waits over; the login file stamp polling stopped at (null: not stopped), saved in
+  // kakao-auth-expired.json so a restart with the same login stays idle.
+  refused: Refused | null;
   expiredLogin: string | null;
   waitNoted: boolean;
   // When flock first gave up waiting in the current run of busy replies (null: the lock was free at the last call), and
@@ -61,6 +63,9 @@ export type KakaoState = {
   lockBusySince: number | null;
   lockNoted: boolean;
 };
+// n: refusals in a row; invalid: how many of the last ones in a row were -950; refreshed: whether this run had its one
+// refresh; until: no login before this time; login: the login file stamp that was refused.
+type Refused = { n: number; invalid: number; refreshed: boolean; until: number; login: string };
 type KMsg = { log_id: string; author_id: number | string | { low: number; high: number }; author_name?: string; message: string | null; sent_at: number };
 type KChat = { chat_id: string; type?: string | number; display_name?: string; unread_count?: number };
 
@@ -114,6 +119,7 @@ export const kakaoOptions = (env: Record<string, string | undefined>, platform: 
     marked: join(dir, "kakao-markread.json"),
     gaveUp: join(dir, "kakao-markread-giveup.json"),
     expired: join(dir, "kakao-auth-expired.json"),
+    refused: join(dir, "kakao-login-refused.json"),
     syncDir,
     inbox: env["DORI_KAKAO_INBOX"] || env["DORI_DISCORD_INBOX"] || join(stateDir, "discord", "inbox.jsonl"),
     pollMs: positive(env["DORI_KAKAO_POLL_MS"], 8000),
@@ -121,6 +127,7 @@ export const kakaoOptions = (env: Record<string, string | undefined>, platform: 
     discoverMs: positive(env["DORI_KAKAO_DISCOVER_MS"], 20_000),
     newRoomBacklogS: positive(env["DORI_KAKAO_NEW_ROOM_BACKLOG_S"], 600),
     authFails: positive(env["DORI_KAKAO_AUTH_FAILS"], 3),
+    loginRefusals: positive(env["DORI_KAKAO_LOGIN_REFUSALS"], 8),
     platform,
   };
 };
@@ -272,8 +279,7 @@ export const loadKakaoState = (o: KakaoOptions): KakaoState => {
     unread: new Set(Object.values(rooms).map((r) => String(r.id))),
     lastSweep: -Infinity,
     lastDiscover: -Infinity,
-    authFails: 0,
-    refreshed: false,
+    refused: readJson<Refused | null>(o.refused, null),
     expiredLogin: readJson<{ login?: string } | null>(o.expired, null)?.login ?? null,
     waitNoted: false,
     lockBusySince: null,
@@ -281,8 +287,12 @@ export const loadKakaoState = (o: KakaoOptions): KakaoState => {
   };
 };
 
-// The server's answer to a login whose access token is no longer valid (agent-messenger protocol/login-response.js).
-const INVALID_TOKEN = /invalid access token \(status -950\)/;
+// The server's refusal of a login (agent-messenger protocol/login-response.js): -950 is an access token that is no longer
+// valid, which a refresh can renew; what any other status means is not known.
+const LOGIN_REFUSED = /LOGINLIST (?:invalid access token|rejected) \(status (-?\d+)\)/;
+const INVALID_TOKEN = -950;
+const REFUSED_WAIT_MS = 60_000;
+const REFUSED_WAIT_MAX_MS = 60 * 60_000;
 // The login file agent-messenger writes only when it signs in or refreshes; its mtime and size tell a new login.
 const loginStamp = (o: KakaoOptions): string => {
   const file = join(o.syncDir, "kakaotalk-credentials.json");
@@ -455,46 +465,67 @@ const noteType = (o: KakaoOptions, s: KakaoState, name: string, type: string, lo
   if (NO_READ_MARK_TYPES.has(type)) log(`KAKAO_MARKREAD_SKIP ${name} ${room.id} ${type}: the server keeps no read mark in this room type, it is not marked read`);
 };
 
-// After authFails -950 replies in a row a tick runs --refresh once; when that fails, or the refreshed login gets authFails
-// more, the watcher stops calling KakaoTalk (more logins with a dead token risk the account being restricted) and stays
-// up without polling until the login file changes: exiting would only make systemd (Restart=always) start it again.
-// One KAKAO_AUTH_EXPIRED line and one inbox row per expired login; a restart with that login prints KAKAO_AUTH_WAIT.
-async function authReply(o: KakaoOptions, s: KakaoState, r: Ran, runner: Runner, now: () => number, log: (line: string) => void): Promise<boolean> {
+// Every call is a login of its own, so a refused one ends the tick (true) instead of asking again for the next room, and
+// the next login waits: 1 min, doubled with every refusal in a row up to 1 h. On 2026-12-29 status -329 was read as one
+// room's failure and the watcher logged in about 40 times a minute for 31 minutes.
+// After authFails -950 in a row --refresh runs once, and polling goes on when it works. Any other status never leads to a
+// refresh or a new sign-in. When the refresh fails, the refreshed login gets authFails -950 more, or loginRefusals
+// refusals of any kind came in a row, the watcher stops calling KakaoTalk (more logins risk the account being restricted)
+// and stays up without polling until the login file changes or kakao-auth-expired.json is removed: exiting would only
+// make systemd (Restart=always) start it again. One KAKAO_AUTH_EXPIRED line and one inbox row per stop; a restart with
+// that login prints KAKAO_AUTH_WAIT.
+async function loginRefused(o: KakaoOptions, s: KakaoState, r: Ran, runner: Runner, now: () => number, log: (line: string) => void): Promise<boolean> {
   if (r.code === 0) {
-    s.authFails = 0;
-    s.refreshed = false;
+    if (s.refused) rmSync(o.refused, { force: true });
+    s.refused = null;
     return false;
   }
-  if (!INVALID_TOKEN.test(`${r.err}\n${r.out}`)) return false;
-  s.authFails += 1;
-  if (s.authFails < o.authFails) return false;
-  const n = s.authFails;
-  let why = "the refreshed login got -950 again";
-  if (!s.refreshed) {
-    s.refreshed = true;
-    const rr = await locked(runner, o, 60, [process.execPath, import.meta.path, "--refresh"]);
-    if (lockBusy(o, s, rr, now, log)) {
-      s.refreshed = false;
-      return true;
+  const found = LOGIN_REFUSED.exec(`${r.err}\n${r.out}`);
+  if (!found) return false;
+  const status = Number(found[1]);
+  const run = s.refused ?? { n: 0, invalid: 0, refreshed: false, until: 0, login: "" };
+  run.n += 1;
+  run.invalid = status === INVALID_TOKEN ? run.invalid + 1 : 0;
+  run.login = loginStamp(o);
+  s.refused = run;
+  const wait = Math.min(REFUSED_WAIT_MS * 2 ** (run.n - 1), REFUSED_WAIT_MAX_MS);
+  run.until = now() + wait;
+  save(o.refused, run);
+  if (run.invalid >= o.authFails) {
+    let why = "the refreshed login got -950 again";
+    if (!run.refreshed) {
+      const rr = await locked(runner, o, 60, [process.execPath, import.meta.path, "--refresh"]);
+      if (lockBusy(o, s, rr, now, log)) return true;
+      const back = rr.code === 0 ? parseRefreshBack(rr.out) : null;
+      if (back?.ok) {
+        log(`KAKAO_AUTH_REFRESHED after ${run.invalid} invalid access token replies in a row: polling goes on`);
+        s.refused = { n: 0, invalid: 0, refreshed: true, until: 0, login: loginStamp(o) };
+        save(o.refused, s.refused);
+        return false;
+      }
+      why = back ? back.why : `refresh did not run: ${oneLine(rr, 150)}`;
     }
-    const back = rr.code === 0 ? parseRefreshBack(rr.out) : null;
-    if (back?.ok) {
-      s.authFails = 0;
-      log(`KAKAO_AUTH_REFRESHED after ${n} invalid access token replies in a row: polling goes on`);
-      return false;
-    }
-    why = back ? back.why : `refresh did not run: ${oneLine(rr, 150)}`;
+    stopPolling(o, s, now, log, `after ${run.invalid} invalid access token replies in a row, refresh failed (${why})`);
+  } else if (run.n >= o.loginRefusals) {
+    stopPolling(o, s, now, log, `after ${run.n} refused logins in a row, the last with status ${status}, no refresh or new sign-in tried for it`);
+  } else {
+    log(`KAKAO_LOGIN_REFUSED status ${status}, ${run.n} in a row: this tick stops, next login in ${wait / 60_000} min`);
   }
+  return true;
+}
+
+const stopPolling = (o: KakaoOptions, s: KakaoState, now: () => number, log: (line: string) => void, why: string): void => {
   s.expiredLogin = loginStamp(o);
   s.waitNoted = true;
   const ts = new Date(now()).toISOString();
   save(o.expired, { login: s.expiredLogin, at: ts });
-  const line = `KAKAO_AUTH_EXPIRED after ${n} invalid access token replies in a row, refresh failed (${why}): polling stopped until the login file changes`;
+  s.refused = null;
+  rmSync(o.refused, { force: true });
+  const line = `KAKAO_AUTH_EXPIRED ${why}: polling stopped until the login file changes`;
   log(line);
-  const content = `${line}. The watcher makes no KakaoTalk call until someone signs the account in again as root; it then polls again by itself. Pass this on in the pair channel to the Dori that handles the KakaoTalk login.`;
+  const content = `${line}. The watcher makes no KakaoTalk call until someone signs the account in again as root, or removes ${o.expired} to try the same login once more; it then polls again by itself. Pass this on in the pair channel to the Dori that handles the KakaoTalk login.`;
   appendInboxRow(o.inbox, { ts, id: `kakao-auth-expired-${ts}`, kind: "kakao-auth-expired", content });
-  return true;
-}
+};
 
 // True when flock gave up waiting for the lock; the tick then stops, as every further call would wait as long. The
 // first busy reply of a run prints KAKAO_LOCK_BUSY; once the lock has been busy LOCK_STUCK_MS, one KAKAO_LOCK_STUCK
@@ -534,17 +565,20 @@ const parseRefreshBack = (out: string): RefreshBack | null => {
 export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, now: () => number, log: (line: string) => void): Promise<void> {
   pruneKakaoProof(s.proofRecords, now() / 1000);
   if (s.expiredLogin !== null) {
-    if (loginStamp(o) === s.expiredLogin) {
-      if (!s.waitNoted) log("KAKAO_AUTH_WAIT the login expired and its file has not changed since: not polling");
+    if (loginStamp(o) === s.expiredLogin && existsSync(o.expired)) {
+      if (!s.waitNoted) log("KAKAO_AUTH_WAIT the login expired or was refused and its file has not changed since: not polling");
       s.waitNoted = true;
       return;
     }
     s.expiredLogin = null;
-    s.authFails = 0;
-    s.refreshed = false;
     rmSync(o.expired, { force: true });
-    log("KAKAO_AUTH_RESUMED the login file changed: polling again");
+    log("KAKAO_AUTH_RESUMED the login file changed or the stop was lifted: polling again");
   }
+  if (s.refused && s.refused.login !== loginStamp(o)) {
+    s.refused = null; // a new sign-in is tried at once
+    rmSync(o.refused, { force: true });
+  }
+  if (s.refused && now() < s.refused.until) return;
   const kakao = (args: string[], limitS: number) => locked(runner, o, limitS, [o.cli, "kakaotalk", ...args]);
 
   if (now() - s.lastDiscover >= o.discoverMs) {
@@ -552,8 +586,8 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
     if (lockBusy(o, s, r, now, log)) return;
     s.lastDiscover = now();
     const chats = r.code === 0 ? parseList<KChat>(r.out, "chats") : null;
+    if (await loginRefused(o, s, r, runner, now, log)) return;
     if (r.code !== 0) log(`KAKAO_DISCOVER_FAIL ${oneLine(r, 150)}`);
-    if (await authReply(o, s, r, runner, now, log)) return;
     const known = new Map(Object.entries(s.rooms).map(([name, v]) => [String(v.id), name]));
     for (const c of chats ?? []) {
       // chat list returns only chats changed since the account's last sync, so an unread count here is a hint, not a census.
@@ -594,9 +628,11 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
   for (const [name, { id }] of Object.entries(s.rooms)) {
     const r = await kakao(["message", "list", id, "-n", "15"], 60);
     if (lockBusy(o, s, r, now, log)) return;
-    if (r.code !== 0) log(`KAKAO_POLL_FAIL ${id} ${oneLine(r, 200)}`);
-    if (await authReply(o, s, r, runner, now, log)) return;
-    if (r.code !== 0) continue;
+    if (await loginRefused(o, s, r, runner, now, log)) return;
+    if (r.code !== 0) {
+      log(`KAKAO_POLL_FAIL ${id} ${oneLine(r, 200)}`);
+      continue;
+    }
     const msgs = parseList<KMsg>(r.out, "messages");
     if (!msgs) {
       log(`KAKAO_PARSE_FAIL ${id}`);
@@ -648,6 +684,7 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
     const from = sorted.find((m) => BigInt(m.log_id) < BigInt(target))?.log_id ?? "0";
     const mr = await locked(runner, o, 60, [process.execPath, import.meta.path, "--mark-read", id, target, from]);
     if (lockBusy(o, s, mr, now, log)) return;
+    const refused = await loginRefused(o, s, mr, runner, now, log);
     const back = mr.code === 0 ? parseMarkBack(mr.out) : null;
     if (back?.type && NO_READ_MARK_TYPES.has(back.type)) {
       delete s.fails[id];
@@ -679,12 +716,14 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
       s.gaveUp[id] = target;
       save(o.gaveUp, s.gaveUp);
       log(`KAKAO_MARKREAD_GIVEUP ${name} ${target} after ${n} failed, not marked again until a newer message: ${why}`);
+      if (refused) return;
       continue;
     }
     const wait = Math.min(o.pollMs * 2 ** (n - 1), 2 * o.sweepMs);
     s.fails[id] = n;
     s.retryAt[id] = now() + wait;
     log(`KAKAO_MARKREAD_FAIL ${name} ${target} attempt ${n}, retry in ${Math.round(wait / 1000)}s: ${why}`);
+    if (refused) return; // counted as this room's failed mark too, so the rooms after it get their turn
   }
 }
 

@@ -68,7 +68,7 @@ test("a refresh that finds the lock busy stops the tick and is tried again, neve
   };
   const w = ticker(o, runner);
   // When: the third -950 reply asks for the refresh, then a later -950 asks again
-  for (const t of [0, 10_000, 20_000]) await w.at(t);
+  for (const t of [0, 60_000, 180_000, 420_000]) await w.at(t);
   // Then: one busy line, then the refresh that got the lock; no expired login and no inbox alert
   expect(w.lines.filter((l) => /^KAKAO_(LOCK|AUTH)_/.test(l)).map((l) => l.split(" ")[0])).toEqual(["KAKAO_LOCK_BUSY", "KAKAO_AUTH_REFRESHED"]);
   expect(w.state.expiredLogin).toBeNull();
