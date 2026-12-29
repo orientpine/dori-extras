@@ -522,8 +522,8 @@ gatectl.py mail --to friend@example.net --subject '회의 시간' --text-file bo
 - **What is asked.** `{"to", "cc", "bcc", "subject", "text"}` and nothing else: at most 20 addresses in all, a one-line
   subject and up to 100,000 characters of text. No attachments, HTML, display names or reply threading. Characters a card
   would not show (controls, direction changes, zero-width and blank letters) are refused with `400 invalid-mail`. Emoji and
-  some scripts need a joiner (U+200C, U+200D) or a variation selector (U+FE00-FE0F): one may follow a visible character,
-  never a run of them. An address may not hold `=?`; a subject may, and arrives as those very characters.
+  some scripts need a joiner (U+200C, U+200D) or a variation selector (U+FE00-FE0F): a selector, a joiner or both in that order may
+  follow a visible character, never a longer run. An address may not hold `=?`; a subject may, and arrives as those very characters.
 - **What the owner sees.** Every mail parks on a card, whoever it goes to. The first line counts all recipients; To, Cc,
   Bcc and the subject follow in full, then the text as written in a code block. Text that does not fit goes whole into the
   card's `mail.txt`, and the card says so.

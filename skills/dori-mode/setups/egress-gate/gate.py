@@ -949,6 +949,12 @@ def private_write(path: Path, data: bytes) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
+        # The new name must survive a power cut too: an approved write is marked before it runs, so it never runs twice.
+        folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1126,7 +1132,8 @@ MAIL_ADDRESS = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_{|}~-]+(?:\.[A-Za-z0-9!#$%&'*
                           r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}")
 # Characters a card does not show or shows in another order: controls (tab and newline aside), direction changes,
 # blank letters, tags, lone surrogates. Emoji and some scripts need the joiners U+200C and U+200D and the variation
-# selectors U+FE00-FE0F, so one of them may follow a visible character; a run of them could carry text nobody sees.
+# selectors U+FE00-FE0F, so a selector, a joiner or the two in that order may follow a visible character; a longer run could
+# carry text nobody sees.
 MAIL_HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u200e\u200f"
                          "\u2028-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff0-\ufffb\ud800-\udfff\U000e0000-\U000e0fff]"
                          "|(?:^|[\\s\u200c\u200d\ufe00-\ufe0f])[\ufe00-\ufe0f]|(?:^|[\\s\u200c\u200d])[\u200c\u200d]")
@@ -3563,7 +3570,7 @@ class Gate:
         try:
             raw = json_bytes({"raw": base64.urlsafe_b64encode(mail_mime(mail_fields(base64.b64decode(entry["body"])))).decode()})
             token, _, _ = await self.grant_token(self.grant(self.config["mail_send"]["grant"]))
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
             raise Refused("mail-not-ready", 503) from None  # before the send starts: surely not sent
         status, response = 502, b"{}"
         with contextlib.suppress(Refused, OSError, http.client.HTTPException):
@@ -3670,8 +3677,9 @@ class Gate:
             posted = json_object(response)
             message = str(posted["id"])
             attached = card_files(posted)
-            if [size for _, size in attached] != ([len(file)] if file is not None else []):
-                # The owner could not read the whole mail, and a card without a record would take a press for nothing.
+            if ([size for _, size in attached] != ([len(file)] if file is not None else [])
+                    or api == "gmail" and str(posted.get("content")).strip() != content):
+                # The card does not show the mail as it would go. Without a record it would take a press for nothing.
                 await self.bot_call("DELETE", f"/channels/{channel}/messages/{message}")
                 raise Refused("approval-post-failed", 502)
             identity = f"{time.time_ns():020d}-{secrets.token_hex(6)}"

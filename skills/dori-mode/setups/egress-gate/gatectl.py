@@ -33,7 +33,7 @@ def main() -> None:
     start = sub.add_parser("auth-url")
     start.add_argument("--grant", help="a named grant from the config (night-job tokens); default: the reverse API's")
     finish = sub.add_parser("auth-finish")
-    finish.add_argument("redirect")
+    finish.add_argument("redirect", nargs="?", help="leave out to paste it: other accounts can read a command line")
     finish.add_argument("--grant", help="must match the grant auth-url was started for")
     changes = sub.add_parser("changes")
     changes.add_argument("--since", default="24h")
@@ -59,7 +59,11 @@ def main() -> None:
         result = request(args.port, "POST", "/_gate/restore/" + quote(args.id, safe=""),
                          proof=args.owner_message)
     elif args.command.startswith("auth-"):
-        data = {"redirect": args.redirect} if args.command == "auth-finish" else {}
+        data = {}
+        if args.command == "auth-finish":
+            if args.redirect is None:
+                print("동의가 끝난 화면의 주소를 붙여 넣고 Enter를 누르세요.", file=sys.stderr, flush=True)
+            data["redirect"] = args.redirect or sys.stdin.readline().strip()
         if args.grant:
             data["grant"] = args.grant
         result = request(args.port, "POST", "/_admin/" + args.command, data)

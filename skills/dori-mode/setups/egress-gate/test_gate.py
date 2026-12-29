@@ -2985,6 +2985,21 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m for m, *_ in self.seen if m == "DELETE"], ["DELETE"])
         self.assertFalse(self.service.pending())
 
+    async def test_a_card_discord_shows_otherwise_is_taken_down(self):
+        self.mail_on()
+        real_call = self.service.bot_call
+
+        async def call(method, path, data=None, file=None):
+            status, headers, body = await real_call(method, path, data, file)
+            if method == "POST" and path.endswith("/messages"):
+                body = body.replace("quiet@example.net".encode(), b"")
+            return status, headers, body
+
+        self.service.bot_call = call
+        self.assertEqual(await self.mail(), (502, {"error": "approval-post-failed"}))
+        self.assertEqual([m for m, *_ in self.seen if m == "DELETE"], ["DELETE"])
+        self.assertFalse(self.service.pending())
+
     async def test_a_waiting_mail_never_joins_a_batch_card(self):
         self.mail_on()
         await self.request(path="/_gate/mail", data=self.MAIL)
