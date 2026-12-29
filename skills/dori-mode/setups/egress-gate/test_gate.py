@@ -922,6 +922,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             ("lead-uid-missing: only the accounts it can sudo into", lambda: (
                 self.config["owner_proof"].pop("lead_uid"), proof(lead_reachable_uids=[4243])()), None, 4242, refused),
             ("lead-uid-missing: a name", proof(lead_uid="lead"), None, 4242, refused),
+            ("no handoff clients and a list for lead_uid", proof(handoff_clients=[], lead_uid=[1]), None, 4242, refused),
             ("lead-uid-missing: a boolean", proof(lead_uid=True), None, 4242, refused),
             ("overlap: the lead's own uid", proof(lead_uid=4242), None, 4242, refused),
             ("overlap: a lead-reachable uid", proof(lead_reachable_uids=[4242]), None, 4242, refused),
@@ -2511,7 +2512,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                                     "owner_id": owner, "name": name}
 
     async def test_a_card_joining_a_thread_a_dori_opened_gives_it_the_waiting_mark_and_the_card_kind(self):
-        # 2026-11-04 05:28Z: YooDori opened "🔔 문의 답장" on the owner's message, the card joined it
+        # 2026-11-04 05:28Z: a Dori opened "🔔 문의 답장" on the owner's message, the card joined it
         # and the name stayed without the kind, so the owner could not tell a card waits there.
         for origin, thread in (("20/100", "100"), ("556/100", "556")):
             with self.subTest(origin=origin):
@@ -2902,7 +2903,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                                     "thread_metadata": {"archived": archived}}
 
     async def test_a_message_into_a_closed_decided_thread_puts_it_back_in_the_archive(self):
-        # 2026-10-19: a mail card's thread was renamed and archived, then YooDori's follow-up line
+        # 2026-10-19: a mail card's thread was renamed and archived, then a Dori's follow-up line
         # reopened it (Discord reopens an archived thread on any new message).
         self.decided_thread("⛔ 취소 · ✉️ 메일 발신 · FW: 자료", archived=True)
         status, _ = await self.request("POST", "/api/v10/channels/555/messages", data={"content": "취소됐어"},
@@ -3493,7 +3494,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.approval()
         self.config["limits"] = {"writes_per_owner_message": 1}
         self.assertEqual((await self.request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
-        # When: YooDori hands in the cleanup list.
+        # When: a Dori hands in the cleanup list.
         status, answer = await self.submit_batch()
         # Then: one card, first line says in-account and no deletes, with counts, size, tree and the owner message.
         self.assertEqual((status, answer["status"]), (202, "pending_approval"))
@@ -3766,7 +3767,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         return items, files
 
     async def test_a_76_file_tree_past_the_limit_is_one_batch_card_not_a_card_per_write(self):
-        # Owner 2026-11-23 "낱개로 쏟아지는거 다 수정해야해": YooDori sent 76 files one by one past the limit and the
+        # Owner 2026-11-23 "낱개로 쏟아지는거 다 수정해야해": a Dori sent 76 files one by one past the limit and the
         # owner got ~40 cards, the same file again on each retry, and every file under a parked folder failed.
         # Given: the owner message already used its one write.
         self.approval()
