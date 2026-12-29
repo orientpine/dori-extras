@@ -3682,7 +3682,9 @@ class Gate:
             if ([size for _, size in attached] != ([len(file)] if file is not None else [])
                     or api == "gmail" and str(posted.get("content")).strip() != content):
                 # The card does not show the mail as it would go. Without a record it would take a press for nothing.
-                await self.bot_call("DELETE", f"/channels/{channel}/messages/{message}")
+                status, _, _ = await self.bot_call("DELETE", f"/channels/{channel}/messages/{message}")
+                if not 200 <= status < 300:
+                    self.deny(uid, "google", method, path, "approval-card-left-behind", status)
                 raise Refused("approval-post-failed", 502)
             identity = f"{time.time_ns():020d}-{secrets.token_hex(6)}"
             link = f"https://discord.com/channels/{self.config['owner_guild']}/{channel}/{message}"
