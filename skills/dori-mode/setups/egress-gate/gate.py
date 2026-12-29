@@ -1580,9 +1580,10 @@ class Gate:
         code = ""
         with contextlib.suppress(ValueError, AttributeError):
             code = json.loads(answer).get("error")
+        flag = "" if name == "default" else f" --grant {name}"
         fix = ("The OAuth client is not accepted: check the gate's client file"
                if code in ("invalid_client", "unauthorized_client")
-               else "Approve it again (gatectl: auth-url, then auth-finish)")
+               else f"Approve it again (gatectl: auth-url{flag}, then auth-finish{flag} '<redirect>')")
         message = (f"Google no longer accepts the gate's approval (grant {name}), so nothing that uses it works. {fix}; it "
                    "works at once after that, no restart needed. Until then a call asks Google again only after a wait "
                    "of 5 minutes, which grows to an hour at most.")

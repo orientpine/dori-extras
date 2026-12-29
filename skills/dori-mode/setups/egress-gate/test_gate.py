@@ -5921,7 +5921,7 @@ class NodeGateTests(unittest.IsolatedAsyncioTestCase):
                 clock[0] += minutes * 60
                 answer, body = await self.request("GET", "/_gate/access-token?grant=jobs", proof=False)
                 self.assertEqual((answer, json.loads(body)["error"]), (503, "google-approval-refused"))
-                self.assertIn("auth-url", json.loads(body)["message"])
+                self.assertIn("auth-url --grant jobs, then auth-finish --grant jobs", json.loads(body)["message"])
                 counts.append(asked())
             self.assertEqual(counts, [1, 1, 2, 2, 3, 3])
             self.assertEqual(err.getvalue().count("GATE_GOOGLE_REFUSED"), 1)
