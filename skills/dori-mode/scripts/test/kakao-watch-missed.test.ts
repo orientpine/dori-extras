@@ -72,6 +72,16 @@ test("a room known from before that the login brings back, whose messages cannot
   await w.quit();
 });
 
+test("a room KakaoTalk refuses is asked once a login and named as that, not as missed messages", async () => {
+  const o = setup({ rooms: { Gone: { id: "300" }, R: { id: "100" } }, cursors: { "300": "5", "100": "5" } });
+  const k = fakeKakao({ "100": [msg("6", 2, "hi")] });
+  k.shut.add("300");
+  const w = watch(o, k);
+  await w.pass(10 * MIN);
+  expect([k.calls.filter((c) => c.startsWith("page 300")).length, w.kinds().filter((l) => /^KAKAO_(ROOM_REFUSED|MISSED_FAIL|POLL_FAIL)$/.test(l ?? "")), k.at.length, inbox(o).map((r) => r.id)]).toEqual([1, ["KAKAO_ROOM_REFUSED"], 1, ["6"]]);
+  await w.quit();
+});
+
 test("a burst in a room never seen before comes in whole, though the room is asked for its latest messages meanwhile", async () => {
   const o = setup({});
   const k = fakeKakao({});
@@ -110,5 +120,21 @@ test("a new room whose earlier messages cannot be asked for at first still bring
   k.arrive("400", msg("8", 2, "pushed", w.time.now() / 1000));
   await w.pass(MIN);
   expect(inbox(o).map((r) => r.id)).toEqual(["7", "8"]);
+  await w.quit();
+});
+
+test("a message that cannot be written as its connection ends is not passed over by the one after it", async () => {
+  const o = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" } });
+  const k = fakeKakao({});
+  const w = watch(o, k);
+  await w.pass(MIN);
+  mkdirSync(o.inbox);
+  k.arrive("100", msg("6", 2, "first"));
+  k.arrive("100", msg("7", 2, "second"));
+  k.event("disconnected");
+  await w.idle();
+  rmdirSync(o.inbox);
+  await w.pass(5 * MIN);
+  expect(inbox(o).map((r) => r.id)).toEqual(["6", "7"]);
   await w.quit();
 });

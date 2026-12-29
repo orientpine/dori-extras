@@ -93,6 +93,8 @@ class NotWritten extends Error {}
 
 // The library's word for a room without any message.
 const isEmptyRoom = (why: string): boolean => why.includes("missing lastLogId");
+// KakaoTalk refuses to tell about the room: most likely the account has left it.
+const isShut = (why: string): boolean => why.includes("CHATINFO failed: body.status=-401");
 const ifEmpty = (e: unknown): KMsg[] => {
   if (isEmptyRoom(e instanceof Error ? e.message : String(e))) return [];
   throw e;
@@ -133,11 +135,13 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     }
   };
 
-  const markTimers = new Set<string>();
+  const markTimers = new Map<string, number>(); // when each room is marked next: the earliest wish stands
   const markSoon = (id: string, ms: number): void => {
-    if (markTimers.has(id)) return;
-    markTimers.add(id);
+    const due = now() + ms;
+    if ((markTimers.get(id) ?? Number.POSITIVE_INFINITY) <= due) return;
+    markTimers.set(id, due);
     void deps.sleep(ms).then(() => {
+      if (markTimers.get(id) !== due) return;
       markTimers.delete(id);
       enqueue(() => mark(id));
     });
@@ -147,6 +151,8 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     const info = async () => {
       const reply = await session.getChannelInfo(deps.long(id));
       if (reply.statusCode !== 0) throw new Error(`CHATINFO failed: statusCode=${reply.statusCode}`);
+      const status = reply.body["status"];
+      if (typeof status === "number" && status !== 0) throw new Error(`CHATINFO failed: body.status=${status}`);
       return (reply.body["chatInfo"] ?? {}) as Record<string, unknown>;
     };
     const { type } = await info();
@@ -172,6 +178,12 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     } catch (e) {
       if (up?.client !== client) return; // the connection ended: tried again after the next login
       why = e instanceof Error ? e.message : String(e);
+      if (isShut(why)) {
+        s.gaveUp[id] = target;
+        save(o.gaveUp, s.gaveUp);
+        log(`KAKAO_MARKREAD_GIVEUP ${name} ${target} KakaoTalk refuses the room (status -401), not marked again until a newer message`);
+        return;
+      }
       void checkLine(client);
     }
     noteMark(o, s, name, id, target, back, why, now, log);
@@ -216,6 +228,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       if (tried === 0) log(`KAKAO_POLL_FAIL ${id} ${why}: tried again`);
       void deps.sleep(Math.min(FETCH_WAIT_MS * 2 ** tried, FETCH_WAIT_MAX_MS)).then(() => enqueue(() => fetchRoom(client, id, tried + 1)));
     };
+    let shut = false;
     try {
       if (!before) take(name, id, [...(await client.getMessages(id, { count: 15 })), ...(held.get(id) ?? [])]);
       else
@@ -233,9 +246,11 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       const why = (e instanceof Error ? e.message : String(e)).slice(0, 200);
       if (e instanceof NotWritten) return later(why);
       const empty = isEmptyRoom(why);
-      if (!empty) void checkLine(client);
-      if (!empty && tried + 1 < FETCH_TRIES) return later(why);
-      if (!empty) log(`KAKAO_MISSED_FAIL ${name} ${id} what came after ${before ?? "its start"} could not be fetched in ${FETCH_TRIES} tries, look in the room; new messages come in from here: ${why}`);
+      shut = isShut(why); // after an answer with no message: the library asks this only then
+      if (!empty && !shut) void checkLine(client);
+      if (!empty && !shut && tried + 1 < FETCH_TRIES) return later(why);
+      if (shut) log(`KAKAO_ROOM_REFUSED ${name} ${id} KakaoTalk gave no message and refuses the room (status -401), as one the account is no longer in; asked again at the next login`);
+      else if (!empty) log(`KAKAO_MISSED_FAIL ${name} ${id} what came after ${before ?? "its start"} could not be fetched in ${FETCH_TRIES} tries, look in the room; new messages come in from here: ${why}`);
     }
     try {
       take(name, id, held.get(id) ?? []);
@@ -245,6 +260,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     behind.delete(id);
     held.delete(id);
     if (s.cursors[id] !== before) missed += 1;
+    else if (shut) return; // nothing new to mark
     markSoon(id, MARK_DELAY_MS);
   };
   const catchUp = async (client: SessionClient): Promise<void> => {
@@ -302,14 +318,17 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       take(name, id, [...earlier.filter((m) => BigInt(m.log_id) < BigInt(logId)), msg]);
     } catch (e) {
       log(`KAKAO_WATCH_FAIL ${id} ${logId}: ${e instanceof Error ? e.message : String(e)}`);
-      if (up?.client !== client) return; // the next login fetches it
       // this message waits with whatever comes after it, so the cursor does not move past it
       behind.add(id);
       held.set(id, [msg]);
+      if (up?.client !== client) return; // the next login fetches it
       void deps.sleep(FETCH_WAIT_MS).then(() => enqueue(() => fetchRoom(client, id, 1)));
       return;
     }
-    if (userId(entry.authorId) !== o.self) markSoon(id, MARK_DELAY_MS);
+    if (userId(entry.authorId) === o.self) return;
+    delete s.fails[id]; // a newer message has its own tries, now
+    delete s.retryAt[id];
+    markSoon(id, MARK_DELAY_MS);
   };
 
   // One login and the connection it brings, until that ends.
@@ -350,6 +369,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     try {
       await client.login();
     } catch (e) {
+      if (gone) return finish(await ended); // stopped meanwhile, not a missing sign-in
       client.close();
       return finish({ how: "no login", text: e instanceof Error ? (e.message.split("\n")[0] ?? "") : String(e) });
     }

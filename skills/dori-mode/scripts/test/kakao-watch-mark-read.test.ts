@@ -74,3 +74,23 @@ test("a mark that nothing can confirm, because a newer message came in, is not c
   expect(w.lines.filter((l) => l.startsWith("KAKAO_MARKREAD"))).toEqual(["KAKAO_MARKREAD_SENT R 6 not confirmed: a newer message came in"]);
   await w.quit();
 });
+
+test("a room KakaoTalk refuses is not marked again until a newer message; a newer message has its own tries at once", async () => {
+  const o = setup(room);
+  const k = fakeKakao({});
+  const w = watch(o, k);
+  await w.pass(MIN);
+  k.shut.add("100");
+  k.arrive("100", msg("6", 2, "hi"));
+  await w.pass(60 * MIN);
+  expect(w.lines.filter((l) => l.startsWith("KAKAO_MARKREAD"))).toEqual(["KAKAO_MARKREAD_GIVEUP R 6 KakaoTalk refuses the room (status -401), not marked again until a newer message"]);
+  k.shut.clear();
+  k.dropMarks["100"] = 4;
+  k.arrive("100", msg("7", 2, "hi"));
+  await w.pass(MIN);
+  k.dropMarks["100"] = 0;
+  k.arrive("100", msg("8", 2, "hi"));
+  await w.pass(3000);
+  expect(w.lines.at(-1)).toBe("KAKAO_MARKREAD_OK R 8 server 8");
+  await w.quit();
+});

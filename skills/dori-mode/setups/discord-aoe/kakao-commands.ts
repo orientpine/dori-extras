@@ -41,11 +41,12 @@ const COMMANDS: Readonly<Record<string, { readonly values?: readonly string[]; r
   "member list": { least: 1, most: 1 },
   whoami: { least: 0, most: 0 },
 };
+const KINDS = ["auto", "photo", "video", "audio", "file", "multi"];
 export type Command = { readonly name: string; readonly operands: readonly string[]; readonly options: Readonly<Record<string, string>> };
 
 export const parseCommand = (words: readonly string[]): Command | string => {
   const name = words[0] === "whoami" ? "whoami" : words.slice(0, 2).join(" ");
-  const spec = COMMANDS[name];
+  const spec = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
   if (!spec) return `unknown command '${name}'`;
   const operands: string[] = [];
   const options: Record<string, string> = {};
@@ -64,6 +65,10 @@ export const parseCommand = (words: readonly string[]): Command | string => {
     }
   }
   if (operands.length < spec.least || operands.length > spec.most) return `'${name}' takes ${spec.least === spec.most ? spec.least : `${spec.least} to ${spec.most}`} operands`;
+  const { count, as: kind } = options;
+  if (count !== undefined && !/^[1-9]\d{0,3}$/.test(count)) return `--count takes a number from 1 to 9999, not '${count}'`;
+  if (kind !== undefined && !KINDS.includes(kind)) return `--as takes ${KINDS.join(", ")}, not '${kind}'`;
+  if (kind === "multi" && operands.length < 3) return "--as=multi takes 2 or more files";
   return { name, operands, options };
 };
 
@@ -72,22 +77,24 @@ export const wordsOf = ({ name, operands, options }: Command): string[] => [
   ...name.split(" "), ...Object.entries(options).map(([long, value]) => (long === "pretty" || COMMANDS[name]?.flags?.includes(long) ? `--${long}` : `--${long}=${value}`)), "--", ...operands,
 ];
 
+// parseCommand has checked the kind and the number of files.
 const upload = (client: CommandClient, chat: string, paths: readonly string[], options: Readonly<Record<string, string>>): Promise<Sent> => {
   const files = paths.map((path) => ({ data: new Uint8Array(readFileSync(path)), filename: basename(path) }));
-  const kind = options["as"] ?? (files.length > 1 ? "multi" : "auto");
-  if (kind === "multi") {
-    if (files.length < 2) throw new Error("--as=multi requires 2 or more files");
-    return client.sendMultiPhoto(chat, files);
-  }
   const [file] = files;
-  if (!file || files.length !== 1) throw new Error(`--as=${kind} accepts exactly one file path`);
+  if (options["as"] === "multi" || !file) return client.sendMultiPhoto(chat, files);
   const { data, filename } = file;
-  if (kind === "auto") return client.sendAttachment(chat, data, filename, options["mime"]);
-  if (kind === "photo") return client.sendPhoto(chat, data, filename);
-  if (kind === "video") return client.sendVideo(chat, data, filename);
-  if (kind === "audio") return client.sendAudio(chat, data, filename);
-  if (kind === "file") return client.sendFile(chat, data, filename, options["mime"]);
-  throw new Error(`--as=${kind} is not a kind of file`);
+  switch (options["as"]) {
+    case "photo":
+      return client.sendPhoto(chat, data, filename);
+    case "video":
+      return client.sendVideo(chat, data, filename);
+    case "audio":
+      return client.sendAudio(chat, data, filename);
+    case "file":
+      return client.sendFile(chat, data, filename, options["mime"]);
+    default:
+      return client.sendAttachment(chat, data, filename, options["mime"]);
+  }
 };
 
 const send = async (client: CommandClient, chat: string, text: string, replyTo: string | undefined): Promise<Sent> => {
@@ -178,7 +185,9 @@ export const uploads = async (c: Command, send: (one: Command, files: number) =>
     const after = `; ${done} of ${batches.length} sent before it, ${batches.length - done - 1} not tried; look in the room before sending it again`;
     const a = delivered(`KAKAO_UPLOAD_FAILED ${names}: `, after, await send({ ...c, operands: [chat, ...batch] }, batch.length));
     out += a.out;
-    if (a.code !== 0) return { code: a.code, out, err: a.err.startsWith("KAKAO_UPLOAD_FAILED") || done === 0 ? a.err : `KAKAO_UPLOAD_FAILED ${names}: ${a.err.trim()}${after}\n` };
+    if (a.code !== 0 && done === 0) return a;
+    // OFF, BUSY and LIMIT say that nothing went out and it may be asked again: not once a file has
+    if (a.code !== 0) return { code: 1, out, err: a.err.startsWith("KAKAO_UPLOAD_FAILED") ? a.err : `KAKAO_UPLOAD_FAILED ${names}: ${a.err.trim().replace(/; nothing was (?:sent|done)\b.*$/s, "")}${after}\n` };
   }
   return { code: 0, out, err: "" };
 };
@@ -206,7 +215,7 @@ export class Pace {
     let dropped = false;
     const run = this.tail.then(async () => {
       const wait = Math.max(this.last + this.o.anyGapMs, (this.rooms.get(room) ?? Number.NEGATIVE_INFINITY) + this.o.roomGapMs) - this.now();
-      if (dropped || this.now() + Math.max(wait, 0) > latest) return busy;
+      if (dropped || gone() || this.now() + Math.max(wait, 0) > latest) return busy;
       if (wait > 0) await this.sleep(wait);
       if (dropped || gone()) return busy;
       begun = true;

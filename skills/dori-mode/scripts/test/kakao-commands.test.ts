@@ -24,7 +24,7 @@ test("a command's words are read as agent-messenger reads them; --account, unkno
   expect(parseCommand(["message", "send", "--", "100", "-a b"])).toEqual({ name: "message send", operands: ["100", "-a b"], options: {} });
   expect(parseCommand(["message", "list", "100", "-n", "5", "--from=7", "--pretty"])).toEqual({ name: "message list", operands: ["100"], options: { count: "5", from: "7", pretty: "yes" } });
   expect(parseCommand(["chat", "list", "--all"])).toEqual({ name: "chat list", operands: [], options: { all: "yes" } });
-  for (const words of [["auth", "login"], ["--once"], ["--mark-read", "1", "2"], ["--refresh"], [], ["message", "send", "100"], ["message", "send", "--account", "x", "100", "y"], ["message", "list", "100", "-n"]]) expect(typeof parseCommand(words)).toBe("string");
+  for (const words of [["auth", "login"], ["--once"], ["--mark-read", "1", "2"], ["--refresh"], [], ["message", "send", "100"], ["message", "send", "--account", "x", "100", "y"], ["message", "list", "100", "-n"], ["constructor"], ["message", "list", "100", "-n", "0"], ["message", "upload", "--as", "movie", "100", "a"], ["message", "upload", "--as=multi", "100", "a"]]) expect(typeof parseCommand(words)).toBe("string");
   for (const words of [["message", "upload", "--as", "photo", "100", "photo"], ["message", "upload", "--pretty", "100", "--", "--pretty", "message"], ["chat", "list", "--all", "--search=a=b"], ["whoami"]]) {
     const parsed = parseCommand(words);
     if (typeof parsed === "string") throw new Error(parsed);
@@ -68,7 +68,10 @@ test("files go one message each, in order, at most the daily number and 60 MB ea
   expect((await w.ask(["message", "upload", "--as", "multi", "100", ...paths])).code).toBe(0);
   expect(k.calls).toEqual(["file 100 1.png 3", "file 100 2.png 3", "album 100 2"]);
   const over = await w.ask(["message", "upload", "100", ...paths]);
-  expect([over.code, over.err]).toEqual([5, expect.stringMatching(/^KAKAO_UPLOAD_FAILED '2\.png': KAKAO_FILE_LIMIT 5 files .*; 1 of 2 sent before it, 0 not tried/)]);
+  // once a file has gone out it is no "nothing was sent": a caller that asks again would send it twice
+  expect([over.code, over.err]).toEqual([1, expect.stringMatching(/^KAKAO_UPLOAD_FAILED '2\.png': KAKAO_FILE_LIMIT 5 files [^;]*; 1 of 2 sent before it, 0 not tried; look in the room/)]);
+  const none = await w.ask(["message", "upload", "100", ...paths]);
+  expect([none.code, none.err]).toEqual([5, expect.stringContaining("nothing was sent")]);
   const big = await w.ask(["message", "upload", "100", paths[0] ?? "", file("big.zip", MAX_FILE_BYTES + 1)]);
   expect([big.code, big.err, (await w.ask(["message", "upload", "100", "/none.png"])).code]).toEqual([2, expect.stringContaining("'big.zip' is 60.0 MB"), 2]);
   expect(k.calls.length).toBe(4);
@@ -131,5 +134,20 @@ test("a folder is no file: refused before anything goes out", async () => {
   const { o, k, w } = await up();
   const answer = await w.ask(["message", "upload", "100", dirname(o.rooms)]);
   expect([answer.code, answer.err.includes("is not a file"), k.calls]).toEqual([2, true, []]);
+  await w.quit();
+});
+
+test("an upload cut short by its time or by the connection says what went out, and never that nothing did", async () => {
+  const { k, w, file } = await up({ DORI_KAKAO_ROOM_GAP_MS: "40000" });
+  const words = ["message", "upload", "100", file("1.png"), file("2.png")];
+  const late = await w.ask(words, 90);
+  expect([late.code, late.err]).toEqual([1, expect.stringMatching(/^KAKAO_UPLOAD_FAILED '2\.png': KAKAO_BUSY [^;]*; 1 of 2 sent before it/)]);
+  await w.pass(10 * MIN);
+  let gone: Awaited<ReturnType<typeof w.command>> | undefined;
+  void w.command(words, 580_000).then((a) => (gone = a));
+  await w.pass(1000);
+  k.event("disconnected");
+  await w.pass(MIN);
+  expect([gone?.code, gone?.err]).toEqual([1, expect.stringMatching(/^KAKAO_UPLOAD_FAILED '2\.png': KAKAO_OFF [^;]*; 1 of 2 sent before it/)]);
   await w.quit();
 });
