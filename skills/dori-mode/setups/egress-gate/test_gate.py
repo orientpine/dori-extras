@@ -3014,10 +3014,10 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_command_line_tool_asks_for_the_mail_and_reads_the_consent_address(self):
         self.mail_on()
 
-        async def tool(text, *arguments):
+        async def tool(text, *arguments, user=pwd.getpwuid(os.getuid()).pw_name):
             process = await asyncio.create_subprocess_exec(
                 sys.executable, "-I", str(Path(gate.__file__).with_name("gatectl.py")), "--port", str(self.ports["google"]),
-                *arguments, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                "--gate-user", user, *arguments, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             out, _ = await asyncio.wait_for(process.communicate(text.encode()), 20)
             return process.returncode, out.decode()
 
@@ -3033,6 +3033,11 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         state = parse_qs(urlsplit(json.loads(out)["url"]).query)["state"][0]
         code, out = await tool(f"http://localhost/?state={state}&code=c\n", "auth-finish", "--grant", "mail-send")
         self.assertEqual((code, json.loads(out)["scopes"]), (0, [gate.MAIL_SCOPE]))
+        # The port is held by an account that is not the gate's: nothing is sent to it.
+        seen = len(self.service.pending())
+        with patch.object(self.service, "handle", AsyncMock(side_effect=AssertionError)):
+            code, out = await tool("x", "mail", "--to", "a@example.net", "--subject", "s", "--text-file", "-", user="root")
+        self.assertEqual((code, out, len(self.service.pending())), (1, "", seen))
 
     async def test_a_waiting_mail_never_joins_a_batch_card(self):
         self.mail_on()

@@ -4,16 +4,32 @@ import argparse
 import http.client
 import json
 from pathlib import Path
+import pwd
 import sys
 from urllib.parse import quote, urlencode
 
 
-def request(port: int, method: str, path: str, data=None, proof=None):
+def listener_uid(port: int, table: str = "/proc/net/tcp") -> int | None:
+    """The account whose program listens on 127.0.0.1:port."""
+    with open(table, encoding="ascii") as stream:
+        for line in stream:
+            cells = line.split()
+            if len(cells) > 7 and cells[1] == f"0100007F:{port:04X}" and cells[3] == "0A":
+                return int(cells[7])
+    return None
+
+
+def request(port: int, gate_user: str, method: str, path: str, data=None, proof=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=180)
     headers = {"Content-Type": "application/json"}
     if proof:
         headers["X-Dori-Owner-Message"] = proof
     try:
+        connection.connect()
+        # Any account may open this port while the gate is down. A program in its place could show the owner a consent
+        # page of its own or take the mail, so nothing is sent before the listener is known to be the gate.
+        if listener_uid(port) != pwd.getpwnam(gate_user).pw_uid:
+            raise SystemExit(f"port {port} is not held by {gate_user}; nothing was sent. Stop that program, then restart the gate")
         connection.request(method, path, json.dumps(data).encode() if data is not None else b"", headers)
         response = connection.getresponse()
         body = response.read()
@@ -27,6 +43,7 @@ def request(port: int, method: str, path: str, data=None, proof=None):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=3129)
+    parser.add_argument("--gate-user", default="dori-gate", help="the account the gate runs as")
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("status", "tokeninfo"):
         sub.add_parser(name)
@@ -49,14 +66,14 @@ def main() -> None:
     restore.add_argument("--owner-message")
     args = parser.parse_args()
     if args.command == "changes":
-        result = request(args.port, "GET", "/_gate/changes?" + urlencode({"since": args.since}))
+        result = request(args.port, args.gate_user, "GET", "/_gate/changes?" + urlencode({"since": args.since}))
     elif args.command == "mail":
         source = sys.stdin.buffer.read() if args.text_file == "-" else Path(args.text_file).read_bytes()
         text = source.decode("utf-8").replace("\r\n", "\n")
-        result = request(args.port, "POST", "/_gate/mail", dict(to=args.to, cc=args.cc, bcc=args.bcc,
+        result = request(args.port, args.gate_user, "POST", "/_gate/mail", dict(to=args.to, cc=args.cc, bcc=args.bcc,
                                                                subject=args.subject, text=text), args.owner_message)
     elif args.command == "restore":
-        result = request(args.port, "POST", "/_gate/restore/" + quote(args.id, safe=""),
+        result = request(args.port, args.gate_user, "POST", "/_gate/restore/" + quote(args.id, safe=""),
                          proof=args.owner_message)
     elif args.command.startswith("auth-"):
         data = {}
@@ -66,9 +83,9 @@ def main() -> None:
             data["redirect"] = args.redirect or sys.stdin.readline().strip()
         if args.grant:
             data["grant"] = args.grant
-        result = request(args.port, "POST", "/_admin/" + args.command, data)
+        result = request(args.port, args.gate_user, "POST", "/_admin/" + args.command, data)
     else:
-        result = request(args.port, "GET", "/_admin/" + args.command)
+        result = request(args.port, args.gate_user, "GET", "/_admin/" + args.command)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
