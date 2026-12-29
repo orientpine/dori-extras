@@ -40,8 +40,9 @@ table inet dori_gate {
 
 	chain yd_lo {
 		# The first packet of a connection was judged below. The one that ends its handshake meets a socket that is not
-		# whole yet, which "socket cgroupv2" never matches, so without this line it would be reset.
-		ct state established accept
+		# whole yet, which "socket cgroupv2" never matches, so without this line it would be reset. TCP only: a tracked UDP flow can
+		# outlive its receiving socket, so each of its packets is judged.
+		meta l4proto tcp ct state established accept
 		tcp dport @gate_ports accept
 		@SELF_LO@
 		limit rate 30/minute log prefix "DORI_GATE_LO_DROP " level info
