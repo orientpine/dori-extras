@@ -28,6 +28,10 @@ owner thread on Discord for the lead's replies.
   A failed WebSocket handshake frees the id when its socket closes; a call id that had a session stays refused for 10
   minutes, longer than a signature stays valid, so a replayed header set cannot open a second session.
 
+- A voice server that does not answer is tried every 2 s for a minute, then less often, at least once a minute
+  (`reconnect.mjs`; each try is one SSH login on its host). `server_closed` logs `retry_ms`. A call in progress keeps its
+  own 2 s retries.
+
 ## Running
 
 `run-bot.sh` loads `dvc.env` (see `dvc.env.example`), the Discord env file (`DVC_BOT_ENV`) and the stream token
@@ -48,4 +52,4 @@ The lead's account may restart the two units and nothing else, so every code cha
 ## Tests
 
 `bun test test/phone-bridge-handoff.test.mjs` (routing and the gate client against a fake gate) and
-`test/phone-poster.test.mjs` (the spool kinds) and `test/phone-bridge-lead-file.test.mjs` (what it takes from the lead's folder).
+`test/phone-poster.test.mjs` (the spool kinds), `test/phone-bridge-reconnect.test.mjs` (the retry pace) and `test/phone-bridge-lead-file.test.mjs` (what it takes from the lead's folder).

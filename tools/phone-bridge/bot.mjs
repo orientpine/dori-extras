@@ -16,6 +16,7 @@ import { startPhone } from './phone.mjs';
 import { postOrFallback } from '../src/phone-poster/spool.mjs';
 import { isLeadReplyPost, PHONE_ASK, phoneAskedOrder, postGateHandoff, routeHandoff } from './handoff.mjs';
 import { readLeadFile } from './lead-file.mjs';
+import { reconnectWaits } from './reconnect.mjs';
 
 const E = process.env;
 const TOKEN = E.DORI_DISCORD_TOKEN;
@@ -158,6 +159,7 @@ const idle = () => new Promise((r) => (player.state.status === AudioPlayerStatus
 let lastSource = 'discord';
 let lastUser = '';
 let repliesDone = 0;
+const serverWaits = reconnectWaits();
 function connectServer() {
   ws = new WebSocket(WS_URL, { perMessageDeflate: false });
   ws.on('open', () => log({ ev: 'server_open' }));
@@ -174,7 +176,7 @@ function connectServer() {
       return;
     }
     const m = JSON.parse(data.toString());
-    if (m.type === 'ready') { serverReady = true; toldSource = ''; tellSource('discord'); log({ ev: 'server_ready', speaker: m.speaker }); if (TRIAL && !qaAbort) ws.send(JSON.stringify({ type: 'config', ...TRIAL })); }
+    if (m.type === 'ready') { serverReady = true; serverWaits.ready(); toldSource = ''; tellSource('discord'); log({ ev: 'server_ready', speaker: m.speaker }); if (TRIAL && !qaAbort) ws.send(JSON.stringify({ type: 'config', ...TRIAL })); }
     else if (m.type === 'eot') { pendingEot.set(m.turn, { end_sample: m.end_sample, source: lastSource }); turnFrom.set(m.turn, { source: lastSource, user: lastUser }); turnFrom.delete(m.turn - 50); }
     else if (m.type === 'handoff') handoff(m) // a throw is a failed handoff here too, never the end of the process
       .catch((e) => { log({ ev: 'handoff_error', code: e?.code ?? 'error' }); return { ok: false, why: 'error' }; })
@@ -191,7 +193,12 @@ function connectServer() {
       log({ ev: 'barge', turn: m.turn });
     } else log({ ev: 'server', ...m });
   });
-  ws.on('close', () => { serverReady = false; log({ ev: 'server_closed' }); setTimeout(connectServer, 2000); });
+  ws.on('close', () => {
+    serverReady = false;
+    const retry_ms = serverWaits.next();
+    log({ ev: 'server_closed', retry_ms });
+    setTimeout(connectServer, retry_ms);
+  });
   ws.on('error', (e) => log({ ev: 'server_error', msg: String(e.message).slice(0, 120) }));
 }
 
