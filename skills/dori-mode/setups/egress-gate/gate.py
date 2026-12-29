@@ -2274,10 +2274,11 @@ class Gate:
                 wait = refused_wait = (min(refused_wait * 2, GATEWAY_REFUSED_WAIT_MAX) if self.gateway_refused
                                        else GATEWAY_REFUSED_WAIT)
                 if not self.gateway_refused:
+                    fix = ("Put a working token in owner_proof.token_file; the gate sees the new file within 30 s, no "
+                           "restart needed." if "4004" in str(error) else "The token is fine: update the gate.")
                     print(f"GATE_GATEWAY_REFUSED Discord refuses the gate bot's connection ({error}): button presses on "
-                          "cards do not work until it is fixed. Put a working token in owner_proof.token_file; the gate "
-                          "sees the new file within 30 s, no restart needed. It also tries again by itself, in 5 minutes "
-                          "and then less often, at least once an hour.", file=sys.stderr, flush=True)
+                          f"cards do not work until it is fixed. {fix} It also tries again by itself, in 5 minutes and "
+                          "then less often, at least once an hour.", file=sys.stderr, flush=True)
                 self.gateway_refused = str(error)
                 while wait > 0 and self.gateway_token_stamp() == stamp:
                     await asyncio.sleep(min(wait, 30))

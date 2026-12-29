@@ -2514,6 +2514,15 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(said.count("GATE_GATEWAY_REFUSED"), 1)
         self.assertEqual(self.service.gateway_refused, "close 4004, the bot token is not accepted")
 
+    async def test_only_a_refused_token_asks_for_a_new_token(self):
+        for error, advice in (("close 4004, the bot token is not accepted", "Put a working token"),
+                              ("close 4012, the connection itself is not accepted", "update the gate")):
+            async def refused(_, error=error):
+                raise gate.GatewayRefused(error)
+            with self.subTest(error=error):
+                self.service.gateway_refused = ""
+                self.assertIn(advice, (await self.gateway_day(refused))[1])
+
     async def test_a_new_token_file_ends_the_refused_wait_at_once(self):
         token = Path(self.config["owner_proof"]["token_file"])
 
