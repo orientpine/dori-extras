@@ -13,16 +13,16 @@
     "timeout_seconds": 20,
     "owner_names": []
   },
-  "clients": [1004],
-  "admins": [1001],
+  "clients": [],
+  "admins": [],
   "proc_tcp_paths": ["/proc/net/tcp", "/proc/net/tcp6"],
-  "owner_id": "280680578314010625",
-  "owner_guild": "1528936606264856737",
+  "owner_id": "REPLACE_WITH_OWNER_USER_ID",
+  "owner_guild": "REPLACE_WITH_OWNER_GUILD_ID",
   "owner_emails": ["owner@example.com"],
   "owner_proof": {
     "ask_clients": [],
-    "ask_app_id": "1561048071851213013",
-    "ask_channels": ["1579785562330632303", "1555211347338199112"],
+    "ask_app_id": "REPLACE_WITH_GATE_APPLICATION_ID",
+    "ask_channels": ["REPLACE_WITH_QUESTION_CHANNEL_ID"],
     "ask_socket": "/run/dori-gate-answer.sock",
     "receipt_clients": [],
     "release_receipt_key": "/var/lib/dori-gate/release-receipt-key.pem",
@@ -50,6 +50,7 @@
       "kat_file": "/var/lib/dori-gate/kat.env"
     }],
     "handoff_clients": [],
+    "lead_uid": "REPLACE_WITH_LEAD_ACCOUNT_UID_NUMBER",
     "lead_reachable_uids": [],
     "phone_handoff": {
       "on": false,

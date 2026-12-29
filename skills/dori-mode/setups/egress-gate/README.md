@@ -8,7 +8,8 @@ separate tasks. Run as the dedicated, unprivileged gate user:
 python3 -I gate.py --config /etc/dori-gate/config.json
 ```
 
-Configure client/admin UIDs, owner IDs/emails, and the approval channel before use.
+Configure client/admin UIDs, owner IDs/emails, and the approval channel before use. The example config serves nobody:
+put the Dori account's UID in `clients` and the administrator's in `admins`, or every caller is refused.
 Only client UIDs may proxy APIs; only admin UIDs may use `/_admin/*`.
 Both may read `/_gate/*`; client restores require an owner message.
 Unknown socket UIDs are disconnected. Identity comes from the caller-side
@@ -102,8 +103,8 @@ checks the DM recipients on history reads too; another person's DM is refused.
 
 Google paths look like `/www.googleapis.com/calendar/v3/calendars/primary/events`.
 The gate supplies Google authorization and strips caller credentials.
-Writes inside the owner's own accounts need no owner command (owner Q850 pick 2, 2026-12-09, "근거 없이 짱돌
-판단으로 쓰기(바깥 발송만 카드)", retiring ledger key `writes-owner-command-only`). A write that cites no basis, or
+Writes inside the owner's own accounts need no owner command (owner Q850 pick 2, 2026-12-09: the Dori may
+write on its own judgement and only what goes outside needs a card, retiring ledger key `writes-owner-command-only`). A write that cites no basis, or
 one whose basis does not hold, is journaled with `owner_message: "owner-command-not-required"`; every write still
 leaves its `changes.jsonl` row (uid, api, operation, path, resource id, status, time; never the body). Outbound
 writes (mail to others, outside invites, new shares) still park on their approval card, and `limits.deletes_per_hour`
@@ -158,7 +159,7 @@ feature is off, because that agent could stop the watcher and answer in its plac
 An optional `owner_proof.owner_call` accepts what the owner said on a phone call from or to his own number as his
 command (owner 2026-12-04 09:06 KST "통할 때 내가 시키는 것도 디스코드에서 이렇게 시키는 것과 동등한 권한", "내 전화번호만", ledger
 `call-owner-authority`). Omit it to keep it off. It is a list of relays, one per voice bot (the bot may move to
-another Dori's account, owner 2026-12-04 "유도리에게 넘길 거니까": add that Dori's relay, no code change): `bot_id` the
+another Dori's account, owner 2026-12-04: add that Dori's relay, no code change): `bot_id` the
 bot's user id, `channels` the channel ids its handoff posts go to (a thread of them does not count), and `kat_file` a
 file only the gate user can read holding `KAT_API_KEY` and `OWNER_PHONE` lines in the voice bot's `kat.env` form
 (`api_base`, `call_seconds` 900 and `grace_seconds` 120 are optional). A relay speaks for its own bot in its own
@@ -183,25 +184,29 @@ after an approval card, never a phone number. Outbound mail, outside invites and
 the web window takes no URL from such a post. Only the number is proven, not the words: the post is the voice bot's
 transcript, so the relay Dori's account can still word a post during a real call of his.
 
-**Gate-posted phone handoffs** (design OKDORI-HANDOFF-AUTHORITY option A, lead hc:t7m 2026-12-09). The relay above
+**Gate-posted phone handoffs** (design of 2026-12-09). The relay above
 trusts a voice bot whose token and bridge sit in an account the lead can reach. With this feature the gate's own bot
-posts the handoff, and only that post counts. It is **off by default** and needs two settings:
+posts the handoff, and only that post counts. It is **off by default** and needs three settings (the fourth, `lead_reachable_uids`, widens the check):
 
 - `owner_proof.handoff_clients` (default `[]`): the UIDs that may call `POST /_gate/handoff` on the Discord loopback
   listener. Empty means every call is refused with `403 handoff-client-required`.
 - `owner_proof.phone_handoff` (default absent): `on` (the switch, default `false`), `channel` (the handoff channel
   id), `kat_file`, `group_id` (and optional `api_base`, `call_seconds` 900, `grace_seconds` 120), exactly as in an
   `owner_call` relay, and `max_per_call` (10). It reuses `owner_proof.release_receipt_key` to sign receipts.
+- `owner_proof.lead_uid`: the UID of the lead's own account. Missing, or not an integer, turns the feature off.
 - `owner_proof.lead_reachable_uids` (default `[]`): every account the lead can `sudo` into (`sudo -n -l` of the
   lead's account).
 
 A handoff client must be out of the lead's reach. The gate drops the whole `handoff_clients` list, logs
-`GATE_HANDOFF_OFF overlap` (at start and on each call) and refuses every caller when any entry is the lead's own
-account (uid 1001 and the `oriclaw` account, built in), a UID in `lead_reachable_uids`, or a UID the gate already
-serves for anything else: `clients`, `admins`, `token_clients`, `ask_clients`, `receipt_clients` or `pick_clients`.
+`GATE_HANDOFF_OFF overlap` (at start and on each call) and refuses every caller when any entry is
+`lead_uid`, a UID in `lead_reachable_uids` or a UID the gate already serves for anything else:
+`clients`, `admins`, `token_clients`, `ask_clients`, `receipt_clients` or `pick_clients`.
 If `handoff_clients` or any of those lists is present but is not a list of integer UIDs (a single number, a name
 such as `"dori-voice"`, `"1002"`, `true`, a nested list), the list is off too (`GATE_HANDOFF_OFF invalid`): a reach
-the gate cannot read never lets a client through.
+the gate cannot read never lets a client through. The same holds when `lead_uid` is missing
+(`GATE_HANDOFF_OFF lead-uid-missing`). **Upgrading:** earlier gates had one lead account built in. A host that uses
+`handoff_clients` must add `owner_proof.lead_uid` before it installs this `gate.py`; until then every handoff is refused
+with `403 handoff-client-required` and nothing else changes.
 
 `POST /_gate/handoff` takes exactly `{"call_id": "<KAT call id>", "text": "<what he ordered>", "phone_mark": false}`
 (16 KiB at most, room for 1500 Korean characters escaped as `\uXXXX`). `text` is one line of 1 to 1500 printable
@@ -235,14 +240,14 @@ With `phone_handoff.on` true, `proof()` accepts a phone call basis only when all
 - the receipt's call id, mark and `text_sha256` match the post, and its `guild` is `owner_guild`, its `app` the
   post's author and its `v` the integer 1.
 
-The `owner_call` relay branch is skipped then, so no other bot's post counts, ZzangDori's and the voice bot's
+The `owner_call` relay branch is skipped then, so no other bot's post counts, the lead's and the voice bot's
 included. Change records keep the same `owner_call: {"kat", "direction", "call_at"}`. With the switch off (or
 `phone_handoff` absent) nothing changes: the `owner_call` relay works as above and gate posts are not a basis.
 
 Not in this change: the root install line. It comes later together with step ④ of the move, when the phone bridge
 moves to a new `dori-phone` system account that is in no sudoers runas list of the lead. Root then installs this
-`gate.py`, sets `lead_reachable_uids`, `phone_handoff` (with `on: true`) and `handoff_clients: [uid(dori-phone)]`,
-and restarts the gate. Until then `handoff_clients` stays empty and the OkDori relay keeps working.
+`gate.py`, sets `lead_uid`, `lead_reachable_uids`, `phone_handoff` (with `on: true`) and `handoff_clients: [uid(dori-phone)]`,
+and restarts the gate. Until then `handoff_clients` stays empty and the relay keeps working.
 
 The receipt comes from the gate's own Discord gateway session with the proof token (`owner_proof.gateway_url`, default
 `wss://gateway.discord.gg/?v=10&encoding=json`; Discord sends every session of a bot the same events), which records
@@ -271,7 +276,7 @@ snapshot and holds no outside link; otherwise the receipt keeps the pick number.
 returning; dispatch replay cannot replace it. Receipt freshness is independent of the callback deadline. The
 historical wake route is retired; `pick_clients` grants no access.
 
-Cards from other bots count too: `owner_proof.card_bots` lists their user IDs (ZzangDori's app). A message such a
+Cards from other bots count too: `owner_proof.card_bots` lists their user IDs (the lead's app). A message such a
 bot (or the gate bot) posted as the response or follow-up to an interaction carries Discord's own
 `interaction_metadata`; when its user is the owner, its type is a button press (3) or a form submit (5) and the
 pressed message (`interacted_message_id`, for a form the triggering press's) is that bot's question card, open with
@@ -310,7 +315,7 @@ add `ask_worker` **inside `owner_proof`**. Substitute the existing unprivileged 
 From the `egress-gate` directory, with the normal gate state files staged, run:
 
 ```sh
-set -- --dori yoodori --admin oriclaw --node-ip 192.168.200.12 --staging /home/oriclaw/.dori/state/dori-gate-staging
+set -- --dori "$DORI" --admin "$ADMIN" --node-ip "$NODE_IP" --staging "$STAGING"
 sudo sh install.sh "$@" --dry-run
 sudo sh install.sh "$@"
 sudo systemctl restart dori-gate.service  # reload config on an existing installation
@@ -344,7 +349,7 @@ be in the lead's pane and must not be sent again) counts as `"ok"`. The worker u
 not delivery. There is no automatic resend; check the private card, receipt and lead queue before manual
 recovery, including if the gate stopped before writing a delivery result. Ordinary intake cards stay direct.
 
-**Release-ask cards** (lead decision 2026-12-09, owner 1580244717478740070 "답을 이렇게 반복하는건 하지마": no
+**Release-ask cards** (lead decision 2026-12-09, owner "답을 이렇게 반복하는건 하지마": no
 visible Discord message may prove the press). Add `meanings` to the `/_gate/ask` body: one of `go`, `later`, `no`
 per option, same order and count, options all different (anything else is `invalid-ask`; askers can never write
 `[release-ask]` themselves, `[` is not plain). The title becomes `<@owner> **QG12** [release-ask] <text>`, the
@@ -392,14 +397,14 @@ state. Native, typed and modal answers do not become numbered-pick proof. Existi
 Without the intake profile, the older proxied fold policy above is unchanged.
 
 Separately, under Q808 pick 1
-(card message `1580043749252272211`), the combined one-lead migration also adds UID 1001 (`oriclaw`)
-to **`clients`**, retaining 1005 (`yoodori`). Every process with UID 1001 gains the gate-level reads
+the combined one-lead migration also adds the lead's UID (1001 on that host)
+to **`clients`**, retaining the former secretary's (1005). Every process with UID 1001 gains the gate-level reads
 (including Gmail and Calendar), allowed CONNECT and Discord proxy access previously available to lanes
 by borrowing 1005. Writes retain their existing owner-basis, approval and rate-limit checks; Gmail send remains refused.
 The main account runs other services: imposing 1005's account-wide nft confinement on 1001 would disrupt them.
 Firewall rules are unchanged. These are equal **gate client rights**, not equal network isolation.
 
-After cutover, run writes directly as oriclaw (no bearer token). Example for an authorized Calendar insert:
+After cutover, run writes directly as the lead (no bearer token). Example for an authorized Calendar insert:
 
 ```sh
 curl -q --noproxy '*' --fail-with-body -sS -H "X-Dori-Owner-Message: ${CHANNEL_ID:?}/${MESSAGE_ID:?}" -H 'Content-Type: application/json' --data-binary "@${EVENT_JSON:?}" 'http://127.0.0.1:3129/www.googleapis.com/calendar/v3/calendars/primary/events'
@@ -473,7 +478,7 @@ or a missing setting is `403 owner-todo-required` before Google. The gate then r
 (`POST <api_base>/api/todos/<id>/use`, same header; the answer's `todo_id` must match) and refuses the write if
 that fails. Like an order, a todo has no write count limit, and it changes only the proof: outbound
 writes still park on the approval card and Gmail send stays refused. The journal row keeps `owner_todo` (id, link,
-`approved_at`, card link). YooDori's backlog puts the header in each card-approved todo lane's brief
+`approved_at`, card link). The Dori's backlog puts the header in each card-approved todo lane's brief
 (`references/scripts.md`, backlog feed). `owner_todo` usually shares `owner_order`'s `api_base` and token file.
 
 A card is only for a write that reaches someone other than the owner (owner 2026-11-02 21:35 KST Q447
@@ -632,8 +637,8 @@ written in the approval channel gets a thread on that message; anything else ope
 thread in the approval channel (any thread failure falls back to the channel); a new thread is named
 `🔔 🔐 <kind> · <what>` (🔔: a card in it waits on the owner). When the card joins a thread a Dori opened
 first (`dori thread open --from` on the owner's message, or a Dori thread the request was written in), that
-thread is renamed to the same shape with the Dori's title kept: `🔔 정해영 OmO 문의 답장` becomes
-`🔔 🔐 정해영 OmO 문의 답장`, so the decision later marks it like any card thread (2026-11-04). A name
+thread is renamed to the same shape with the Dori's title kept: `🔔 문의 답장` becomes
+`🔔 🔐 문의 답장`, so the decision later marks it like any card thread (2026-11-04). A name
 already in that shape (🔔, or a standing 📌, then `🔐`, `✉️` or `📬`) and a thread the owner opened himself keep their
 name; a card thread showing another mark (`🔄 ✉️ Reply`) gets 🔔, since a card thread's 🔔 is its card writers' and the Dori
 receiver leaves it to them (#467). The gate keeps each 🔔 it set in `state/thread-marks.json` and, when its last card
@@ -704,7 +709,7 @@ config no in-account write is parked and a batch is not needed; it stays for a c
 ```
 POST /_gate/batch                      (google port, X-Dori-Owner-Message: <channel>/<message>)
 {"title": "도리집 정리", "items": [
-  {"kind": "folder", "ref": "f1", "name": "짱돌", "parent": "<folder id>"},
+  {"kind": "folder", "ref": "f1", "name": "도리", "parent": "<folder id>"},
   {"kind": "folder", "name": "2026-10", "parent_ref": "f1"},
   {"kind": "upload", "name": "a.md", "parent_ref": "f1", "size": 5, "sha256": "<hex of the bytes>"},
   {"kind": "move", "file": "<file id>", "from": "<folder id>", "to_ref": "f1"}]}

@@ -107,6 +107,56 @@ def tls_records(data: bytes) -> list[bytes]:
     return records
 
 
+# What an install copies to a host. Other owners run these files, so no value of one install may stand in them.
+SHIPPED = ("gate.py", "gatectl.py", "gate-answer-handoff.mjs", "omo-web-window.js", "render-answer-units.py", "install.sh",
+           "config.example.json", "nft/*", "systemd/**/*")
+OWN_VALUES = {
+    "Discord id": re.compile(r"(?<![0-9A-Za-z])[0-9]{17,20}(?![0-9A-Za-z])"),
+    "home path": re.compile(r"/home/[a-z_][a-z0-9_-]*"),
+    "private address": re.compile(r"(?<![0-9.])(?:10\.[0-9]+|192\.168|172\.(?:1[6-9]|2[0-9]|3[01])|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))"
+                                  r"\.[0-9]+\.[0-9]+"),
+    "mail address": re.compile(r"[A-Za-z0-9._+-]+@(?!(?:[a-z0-9-]+\.)*example\.(?:com|net|org)\b)[A-Za-z0-9-]+\.(?!service|socket|timer)[A-Za-z.]{2,}"),
+}
+
+
+def private_terms():
+    """Names one owner wants kept out, a line each, from a file outside this public repository; none when it is not set."""
+    listed = os.environ.get("PUBLIC_GATE_DENYLIST")
+    lines = Path(listed).read_text().splitlines() if listed else []
+    return [line.strip().lower() for line in lines if line.strip() and not line.startswith("#")]
+
+
+class ShippedFileTests(unittest.TestCase):
+    def test_files_an_install_copies_hold_no_value_of_one_owner(self):
+        here = Path(__file__).parent
+        matched = {pattern: [path for path in here.glob(pattern) if path.is_file()] for pattern in SHIPPED}
+        self.assertEqual([pattern for pattern, paths in matched.items() if not paths], [])
+        files = sorted({path for paths in matched.values() for path in paths})
+        example = json.loads((here / "config.example.json").read_text())
+        self.assertEqual((example["clients"], example["admins"]), ([], []))  # a UID there would serve a stranger
+        found = [f"{path.relative_to(here)}:{number}: {rule}" for path in files
+                 for number, line in enumerate(path.read_text().splitlines(), 1)
+                 for rule, found in ((rule, pattern.search(line)) for rule, pattern in OWN_VALUES.items()) if found]
+        terms = private_terms()
+        found += [f"{path.relative_to(here)}:{number}: a listed private name" for path in files if terms
+                  for number, line in enumerate(path.read_text().lower().splitlines(), 1) if any(term in line for term in terms)]
+        self.assertEqual(found, [])
+
+    def test_the_check_sees_each_kind_of_value(self):
+        for rule, text in (("Discord id", '"owner_id": "' + "1" * 18 + '"'), ("home path", "/home/" + "someone/x"),
+                           ("private address", "192.168." + "1.2"), ("mail address", "someone@" + "mail.test")):
+            with self.subTest(rule=rule):
+                self.assertTrue(OWN_VALUES[rule].search(text))
+        with tempfile.NamedTemporaryFile("w", suffix=".txt") as listed:
+            listed.write("# a note\n\nSomeone\n")
+            listed.flush()
+            with patch.dict(os.environ, PUBLIC_GATE_DENYLIST=listed.name):
+                self.assertEqual(private_terms(), ["someone"])
+        with patch.dict(os.environ):
+            os.environ.pop("PUBLIC_GATE_DENYLIST", None)
+            self.assertEqual(private_terms(), [])
+
+
 class GateTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="dori-gate-test-")
@@ -803,8 +853,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         if not key.exists():
             subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)], check=True, capture_output=True)
         self.config["owner_proof"].update(release_receipt_key=str(key), handoff_clients=[4242], receipt_clients=[4243],
-                                          phone_handoff=dict(on=True, channel="20", kat_file=relay["kat_file"], group_id=7,
-                                                             api_base=relay["api_base"], **settings))
+                                          lead_uid=4244, phone_handoff=dict(on=True, channel="20", kat_file=relay["kat_file"], group_id=7,
+                                          api_base=relay["api_base"], **settings))
         self.handoff_author = "7"
 
     async def handoff(self, body=None, uid=4242, method="POST", path="/_gate/handoff"):
@@ -871,25 +921,20 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         ago = lambda **delta: (dt.datetime.now(dt.timezone.utc) - dt.timedelta(**delta)).strftime(  # noqa: E731
             "%Y-%m-%dT%H:%M:%S.000Z")
         proof = lambda **values: lambda: self.config["owner_proof"].update(values)  # noqa: E731
-        lead = {}  # the uid the lead's account name resolves to; none by default, so only LEAD_UIDS speaks for it
-        named = pwd.getpwnam
-
-        def account(name):
-            if name in gate.LEAD_USERS:
-                if "uid" not in lead:
-                    raise KeyError(name)
-                return pwd.struct_passwd((name, "x", lead["uid"], lead["uid"], "", "/", "/bin/false"))
-            return named(name)
         refused = (403, "handoff-client-required")
         unverified = (403, "handoff-call-unverified")
         invalid = (400, "invalid-handoff")
         for case, setup, body, uid, expected in [
             ("uid not listed", None, None, 4244, refused),
             ("default: no handoff clients", lambda: self.config["owner_proof"].pop("handoff_clients"), None, 4242, refused),
-            ("overlap: the lead's uid 1001", lambda: (self.config.update(clients=[]), proof(handoff_clients=[1001])()),
-             None, 1001, refused),
-            ("overlap: the lead's account by name", lambda: (self.config.update(clients=[]), lead.update(uid=4242)),
-             None, 4242, refused),
+            # No built-in lead account: a host that does not name its lead has no handoff, whatever else it lists.
+            ("lead-uid-missing: absent", lambda: self.config["owner_proof"].pop("lead_uid"), None, 4242, refused),
+            ("lead-uid-missing: only the accounts it can sudo into", lambda: (
+                self.config["owner_proof"].pop("lead_uid"), proof(lead_reachable_uids=[4243])()), None, 4242, refused),
+            ("lead-uid-missing: a name", proof(lead_uid="lead"), None, 4242, refused),
+            ("no handoff clients and a list for lead_uid", proof(handoff_clients=[], lead_uid=[1]), None, 4242, refused),
+            ("lead-uid-missing: a boolean", proof(lead_uid=True), None, 4242, refused),
+            ("overlap: the lead's own uid", proof(lead_uid=4242), None, 4242, refused),
             ("overlap: a lead-reachable uid", proof(lead_reachable_uids=[4242]), None, 4242, refused),
             ("overlap: a gate client", lambda: self.config["clients"].append(4242), None, 4242, refused),
             ("overlap: an admin", lambda: self.config["admins"].append(4242), None, 4242, refused),
@@ -932,9 +977,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             ("bad call id", None, {**self.HANDOFF, "call_id": "c 1"}, 4242, invalid),
             ("extra key", None, {**self.HANDOFF, "channel_id": "20"}, 4242, invalid),
         ]:
-            with self.subTest(case=case), patch.object(gate.pwd, "getpwnam", account):
+            with self.subTest(case=case):
                 self.seen.clear()
-                lead.clear()
                 self.config["clients"], self.config["admins"] = [os.getuid()], []
                 for key in ("ask_clients", "lead_reachable_uids", "pick_clients"):
                     self.config["owner_proof"].pop(key, None)
@@ -949,8 +993,10 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(self.service.records("handoff-receipts.jsonl"))
                 if expected == refused:
                     self.assertEqual(self.kat_requests, [])
-                if case.startswith(("overlap", "invalid:")):
+                if case.startswith(("overlap", "invalid:", "lead-uid-missing")):
                     self.assertIn("GATE_HANDOFF_OFF " + case.split(":")[0], log.getvalue())
+                elif case.startswith("no handoff clients"):
+                    self.assertNotIn("GATE_HANDOFF_OFF", log.getvalue())
 
     async def test_gate_phone_handoff_caps_posts_per_call_and_needs_the_gate_bot_to_post(self):
         self.gate_handoff(max_per_call=2)
@@ -1072,7 +1118,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_overlapping_handoff_client_is_logged_at_start(self):
         config = {**self.config, "state": str(self.state / "second"), "listen": dict(discord=0),
-                  "owner_proof": {**self.config["owner_proof"], "handoff_clients": [os.getuid()]}}
+                  "owner_proof": {**self.config["owner_proof"], "handoff_clients": [os.getuid()],
+                                  "lead_uid": 4244}}
         second = gate.Gate(config)
         with contextlib.redirect_stderr(io.StringIO()) as log:
             await second.start()
@@ -2035,7 +2082,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await post({**request, "qid": f"QG{qid}"}))[0], 200)
 
     async def test_release_ask_card_leaves_a_signed_owner_receipt_and_posts_nothing_else(self):
-        # Lead decision 2026-12-09 (owner 1580244717478740070): no visible message proves the press; the gate's receipt does.
+        # Decision of 2026-12-09: no visible message proves the press; the gate's receipt does.
         channel = "20"
         self.bot_id = "7"
         self.service.ask_ready = True
@@ -2477,26 +2524,26 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                                     "owner_id": owner, "name": name}
 
     async def test_a_card_joining_a_thread_a_dori_opened_gives_it_the_waiting_mark_and_the_card_kind(self):
-        # 2026-11-04 05:28Z: YooDori opened "🔔 정해영 OmO 문의 답장" on the owner's message, the card joined it
+        # 2026-11-04 05:28Z: a Dori opened "🔔 문의 답장" on the owner's message, the card joined it
         # and the name stayed without the kind, so the owner could not tell a card waits there.
         for origin, thread in (("20/100", "100"), ("556/100", "556")):
             with self.subTest(origin=origin):
                 self.thread_meta.clear()
                 self.thread_patches.clear()
-                self.dori_thread(thread, "🔔 정해영 OmO 문의 답장")
+                self.dori_thread(thread, "🔔 문의 답장")
                 self.approval()
                 await self.request(data={"summary": "Invite", "attendees": [{"email": "outside@example.net"}]},
                                    origin=origin)
                 entry = self.service.pending()[-1]
                 self.assertEqual(self.created_threads, [])
                 self.assertEqual(self.card_channels[entry["message"]], thread)
-                self.assertEqual(self.thread_patches, [(thread, {"name": "🔔 🔐 정해영 OmO 문의 답장", "archived": False})])
+                self.assertEqual(self.thread_patches, [(thread, {"name": "🔔 🔐 문의 답장", "archived": False})])
                 self.approve()
                 await self.service.poll_approvals()
-                self.assertEqual(self.thread_patches[-1], (thread, {"name": "✅ 🔐 정해영 OmO 문의 답장", "archived": True}))
+                self.assertEqual(self.thread_patches[-1], (thread, {"name": "✅ 🔐 문의 답장", "archived": True}))
 
     async def test_a_joined_thread_already_named_right_or_opened_by_the_owner_keeps_its_name(self):
-        for name, owner in (("🔔 🔐 정해영 OmO 문의 답장", "7"), ("🔔 ✉️ 정해영 OmO 문의 답장", "7"), ("📌 📬 Digest", "7"),
+        for name, owner in (("🔔 🔐 문의 답장", "7"), ("🔔 ✉️ 문의 답장", "7"), ("📌 📬 Digest", "7"),
                             ("형의 요청", "1")):
             with self.subTest(name=name, owner=owner):
                 self.thread_meta.clear()
@@ -2564,14 +2611,14 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_joined_archived_dori_thread_is_unarchived_by_the_rename(self):
         # Discord renames an archived thread only together with archived: false.
-        self.dori_thread("100", "✉️ 정해영 OmO 문의 답장")
+        self.dori_thread("100", "✉️ 문의 답장")
         self.thread_meta["100"]["thread_metadata"] = {"archived": True}
         self.approval()
         await self.request(data={"summary": "Invite", "attendees": [{"email": "outside@example.net"}]})
-        self.assertEqual(self.thread_meta["100"]["name"], "🔔 ✉️ 정해영 OmO 문의 답장")
+        self.assertEqual(self.thread_meta["100"]["name"], "🔔 ✉️ 문의 답장")
 
     async def test_an_unreadable_joined_thread_is_logged_and_the_card_still_goes_in(self):
-        self.dori_thread("556", "🔔 정해영 OmO 문의 답장")
+        self.dori_thread("556", "🔔 문의 답장")
         self.approval()
         self.thread_meta["100"] = {"id": "100"}  # Discord says the message has a thread ...
         real_call = self.service.bot_call
@@ -3137,7 +3184,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                                     "thread_metadata": {"archived": archived}}
 
     async def test_a_message_into_a_closed_decided_thread_puts_it_back_in_the_archive(self):
-        # 2026-10-19: a mail card's thread was renamed and archived, then YooDori's follow-up line
+        # 2026-10-19: a mail card's thread was renamed and archived, then a Dori's follow-up line
         # reopened it (Discord reopens an archived thread on any new message).
         self.decided_thread("⛔ 취소 · ✉️ 메일 발신 · FW: 자료", archived=True)
         status, _ = await self.request("POST", "/api/v10/channels/555/messages", data={"content": "취소됐어"},
@@ -3728,7 +3775,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.approval()
         self.config["limits"] = {"writes_per_owner_message": 1}
         self.assertEqual((await self.request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
-        # When: YooDori hands in the cleanup list.
+        # When: a Dori hands in the cleanup list.
         status, answer = await self.submit_batch()
         # Then: one card, first line says in-account and no deletes, with counts, size, tree and the owner message.
         self.assertEqual((status, answer["status"]), (202, "pending_approval"))
@@ -4001,7 +4048,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         return items, files
 
     async def test_a_76_file_tree_past_the_limit_is_one_batch_card_not_a_card_per_write(self):
-        # Owner 2026-11-23 "낱개로 쏟아지는거 다 수정해야해": YooDori sent 76 files one by one past the limit and the
+        # Owner 2026-11-23 "낱개로 쏟아지는거 다 수정해야해": a Dori sent 76 files one by one past the limit and the
         # owner got ~40 cards, the same file again on each retry, and every file under a parked folder failed.
         # Given: the owner message already used its one write.
         self.approval()
