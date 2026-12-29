@@ -86,13 +86,10 @@ CALL_POST = re.compile(r"형 통화 지시(?: \(전화로 알림\))?: \S")
 CALL_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 CALL_MARK = re.compile(rf"^\(형 번호 통화 ({CALL_ID.pattern})\)$", re.M)
 KAT_API = "https://api.katcloud.kr"
-# A phone handoff the gate posts itself (design OKDORI-HANDOFF-AUTHORITY, lead hc:t7m 2026-12-09 "설계 A"): one line of
+# A phone handoff the gate posts itself (design of 2026-12-09): one line of
 # text between the head and the call line, the receipt binding its sha256 to the message and the KAT call.
 HANDOFF_POST = re.compile(rf"형 통화 지시(?P<mark> \(전화로 알림\))?: (?P<text>[^\n]+)\n\(형 번호 통화 (?P<call>{CALL_ID.pattern})\)")
 PHONE_HANDOFF = "dori-gate/phone-handoff"
-# The lead's own account (oriclaw, uid 1001 on ori0a83): never a handoff client, whatever the config says.
-LEAD_UIDS = (1001,)
-LEAD_USERS = ("oriclaw",)
 # Discord does not say on the card who tapped it, so the gate holds its own gateway session with the same bot token
 # (Discord sends every session of a bot the same events) and sees each INTERACTION_CREATE itself (review 1 of #370).
 GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
@@ -100,7 +97,7 @@ WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_CAP = 8 * 1024 * 1024
 ASK_QID = re.compile(r"QG[1-9][0-9]{0,8}")
 ASK_PICK = re.compile(rf"q:({ASK_QID.pattern}):([0-4])")
-# A release-ask card (lead decision 2026-12-09, owner 1580244717478740070 "답을 이렇게 반복하는건 하지마"): the gate marks
+# A release-ask card (lead decision 2026-12-09, owner "답을 이렇게 반복하는건 하지마"): the gate marks
 # it and gives each option a meaning; the owner's press leaves a receipt the release host verifies by the gate's signature,
 # so no visible message has to prove the press.
 RELEASE_ASK = "[release-ask]"
@@ -1580,8 +1577,8 @@ class Gate:
         return receipts[-1]
 
     async def card_bot(self, author: str, authorization: str) -> bool:
-        """Cards the owner answers come from the gate bot and the bots in owner_proof.card_bots (ZzangDori's app);
-        lead decision 2026-12-09 on owner 1580210512644284568 "불필요한 제약 걸지마"."""
+        """Cards the owner answers come from the gate bot and the bots in owner_proof.card_bots (another Dori's app);
+        lead decision 2026-12-09 on the owner's "불필요한 제약 걸지마"."""
         return author in {str(b) for b in self.config["owner_proof"].get("card_bots", [])} or (
             author == await self.gate_bot(authorization))
 
@@ -2287,9 +2284,9 @@ class Gate:
         stream call (the bridge's) that connected (callPhase AI_TALKING, TALKING or ANSWERED: KAT records a dialled call
         to him that he never picked up as MISSED, while its legacy status says ANSWERED), whose other party is the
         owner's mobile, with the post and its last edit inside the call (the bot edits a handoff only to add the
-        phone-reply mark while he talks; a later edit could turn any post of that call into an order). The voice bot may move to another Dori's account (owner 2026-12-04 "유도리에게
-        넘길 거니까"), so owner_call is a list of relays, each a bot, its channels, its KAT group and key file. Returns
-        (post time, {kat, direction, call_at}) without any number, or None."""
+        phone-reply mark while he talks; a later edit could turn any post of that call into an order). The voice bot may move
+        to another Dori's account, so owner_call is a list of relays, each a bot, its channels, its KAT group and key
+        file. Returns (post time, {kat, direction, call_at}) without any number, or None."""
         relays = self.config["owner_proof"].get("owner_call")
         channel, message = reference
         author = data.get("author")
@@ -2368,11 +2365,11 @@ class Gate:
         """owner_proof.handoff_clients, the UIDs that may ask for a gate-posted phone handoff (empty by default: off).
 
         A handoff carries the owner's authority, so its client must be out of the lead's reach. The whole list is
-        dropped (GATE_HANDOFF_OFF overlap) when any entry is the lead's own account (LEAD_UIDS, LEAD_USERS), one in
-        owner_proof.lead_reachable_uids (the accounts the lead can sudo into), or a UID the gate already serves for
-        anything else (clients, admins, token_clients, ask_clients, receipt_clients, pick_clients). Any of these lists
+        dropped (GATE_HANDOFF_OFF overlap) when any entry is in owner_proof.lead_reachable_uids (the lead's own account
+        and every account it can sudo into), or a UID the gate already serves for anything else (clients, admins, token_clients, ask_clients, receipt_clients, pick_clients). Any of these lists
         that is present but not a list of integer UIDs (a scalar, a name, a nested value) turns it off as well
-        (GATE_HANDOFF_OFF invalid): a reach the gate cannot read must not let a client through."""
+        (GATE_HANDOFF_OFF invalid), and so does a missing or empty lead_reachable_uids (GATE_HANDOFF_OFF
+        lead-reachable-uids-missing): a reach the gate cannot read must not let a client through."""
         proof = self.config["owner_proof"]
         wanted = proof.get("handoff_clients") or []
         others = [proof.get("lead_reachable_uids"), self.config.get("clients"), self.config.get("admins"),
@@ -2382,10 +2379,10 @@ class Gate:
                    for values in [wanted] + [values for values in others if values is not None]):
             print("GATE_HANDOFF_OFF invalid", file=sys.stderr, flush=True)
             return []
-        reach = set(LEAD_UIDS)
-        for name in LEAD_USERS:
-            with contextlib.suppress(KeyError):
-                reach.add(pwd.getpwnam(name).pw_uid)
+        if wanted and not proof.get("lead_reachable_uids"):
+            print("GATE_HANDOFF_OFF lead-reachable-uids-missing", file=sys.stderr, flush=True)
+            return []
+        reach = set()
         for values in others:
             reach.update(values or [])
         if reach & set(wanted):
@@ -2474,7 +2471,7 @@ class Gate:
                                  ) -> tuple[float, dict] | None:
         """With owner_proof.phone_handoff on, the only phone-call basis: the gate bot's own unedited handoff post in the
         handoff channel, whose text hash, call and mark match a receipt the gate signed when it posted it. No other
-        bot's post counts (ZzangDori's included), whatever its text. Returns (post time, {kat, direction, call_at})."""
+        bot's post counts (another Dori's included), whatever its text. Returns (post time, {kat, direction, call_at})."""
         settings = self.handoff_settings()
         channel, message = reference
         author = data.get("author")
@@ -3607,8 +3604,8 @@ class Gate:
     async def mark_joined_thread(self, thread, info=None) -> None:
         """A card joining a thread a Dori opened first (`dori thread open --from`) gives it the card thread's shape.
 
-        2026-11-04: YooDori's "🔔 정해영 OmO 문의 답장" kept that name after the card joined it. The name becomes the
-        one waiting mark and the kind icon with the Dori's title kept ("🔔 🔐 정해영 OmO 문의 답장"), so the owner sees
+        2026-11-04: a Dori's "🔔 문의 답장" kept that name after the card joined it. The name becomes the
+        one waiting mark and the kind icon with the Dori's title kept ("🔔 🔐 문의 답장"), so the owner sees
         a card waits and the decision later marks it. A name already in that shape and a thread the owner opened
         himself stay as they are; a failed rename is logged and never stops the card."""
         try:
@@ -3809,7 +3806,7 @@ class Gate:
     async def closed_decided_thread(self, method, route) -> str | None:
         """The thread a message POST goes into when that thread is archived under a decided title.
 
-        Discord reopens an archived thread on any new message, so YooDori's follow-up line after a
+        Discord reopens an archived thread on any new message, so a Dori's follow-up line after a
         card's result reopened threads the node or the gate had just closed (2026-10-19: five mail card
         threads stayed open). Only a thread both archived and titled with a decided status counts."""
         match = re.fullmatch(r"/channels/(\d+)/messages", route)
@@ -3851,7 +3848,7 @@ class Gate:
         return False
 
     async def rearchive_thread(self, thread) -> None:
-        """Put a decided thread back into the archive after YooDori's own message reopened it."""
+        """Put a decided thread back into the archive after a Dori's own message reopened it."""
         try:
             status, _, _ = await self.bot_call("PATCH", f"/channels/{thread}", {"archived": True})
             if not 200 <= status < 300:
@@ -4113,8 +4110,8 @@ class Gate:
         full = {**os.environ, "GIT_TERMINAL_PROMPT": "0",
                 "GIT_SSH_COMMAND": "ssh -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="
                 + shlex.quote(known) + " -i " + shlex.quote(vault["ssh_key"]),
-                "GIT_AUTHOR_NAME": "YooDori (dori-gate)", "GIT_AUTHOR_EMAIL": "dori-gate@localhost",
-                "GIT_COMMITTER_NAME": "YooDori (dori-gate)", "GIT_COMMITTER_EMAIL": "dori-gate@localhost", **(env or {})}
+                "GIT_AUTHOR_NAME": "dori-gate", "GIT_AUTHOR_EMAIL": "dori-gate@localhost",
+                "GIT_COMMITTER_NAME": "dori-gate", "GIT_COMMITTER_EMAIL": "dori-gate@localhost", **(env or {})}
         command = ("git", *args) if clone else ("git", "--git-dir", vault["dir"], *args)
         process = await asyncio.create_subprocess_exec(*command, env=full, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -4194,7 +4191,7 @@ class Gate:
                 # --missing-ok: the blob-less clone lacks every other blob, and write-tree would fetch them all to check
                 tree = (await self.git("write-tree", "--missing-ok", env=index)).decode().strip()
                 commit = (await self.git("commit-tree", tree, "-p", branch, "-m",
-                                         f"yoodori: {relative} ({proof})")).decode().strip()
+                                         f"dori-gate: {relative} ({proof})")).decode().strip()
                 code, _ = await self.git("push", "origin", f"{commit}:refs/heads/{branch}", check=False)
                 if not code:
                     await self.git("update-ref", f"refs/heads/{branch}", commit)

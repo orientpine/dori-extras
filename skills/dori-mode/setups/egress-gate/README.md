@@ -183,7 +183,7 @@ after an approval card, never a phone number. Outbound mail, outside invites and
 the web window takes no URL from such a post. Only the number is proven, not the words: the post is the voice bot's
 transcript, so the relay Dori's account can still word a post during a real call of his.
 
-**Gate-posted phone handoffs** (design OKDORI-HANDOFF-AUTHORITY option A, lead hc:t7m 2026-12-09). The relay above
+**Gate-posted phone handoffs** (design of 2026-12-09). The relay above
 trusts a voice bot whose token and bridge sit in an account the lead can reach. With this feature the gate's own bot
 posts the handoff, and only that post counts. It is **off by default** and needs two settings:
 
@@ -192,16 +192,18 @@ posts the handoff, and only that post counts. It is **off by default** and needs
 - `owner_proof.phone_handoff` (default absent): `on` (the switch, default `false`), `channel` (the handoff channel
   id), `kat_file`, `group_id` (and optional `api_base`, `call_seconds` 900, `grace_seconds` 120), exactly as in an
   `owner_call` relay, and `max_per_call` (10). It reuses `owner_proof.release_receipt_key` to sign receipts.
-- `owner_proof.lead_reachable_uids` (default `[]`): every account the lead can `sudo` into (`sudo -n -l` of the
-  lead's account).
+- `owner_proof.lead_reachable_uids` (default `[]`): the lead's own account and every account it can `sudo` into
+  (`sudo -n -l` of the lead's account). Missing or empty turns the feature off.
 
 A handoff client must be out of the lead's reach. The gate drops the whole `handoff_clients` list, logs
-`GATE_HANDOFF_OFF overlap` (at start and on each call) and refuses every caller when any entry is the lead's own
-account (uid 1001 and the `oriclaw` account, built in), a UID in `lead_reachable_uids`, or a UID the gate already
-serves for anything else: `clients`, `admins`, `token_clients`, `ask_clients`, `receipt_clients` or `pick_clients`.
+`GATE_HANDOFF_OFF overlap` (at start and on each call) and refuses every caller when any entry is
+a UID in `lead_reachable_uids` or a UID the gate already serves for anything else: `clients`, `admins`, `token_clients`, `ask_clients`, `receipt_clients` or `pick_clients`.
 If `handoff_clients` or any of those lists is present but is not a list of integer UIDs (a single number, a name
 such as `"dori-voice"`, `"1002"`, `true`, a nested list), the list is off too (`GATE_HANDOFF_OFF invalid`): a reach
-the gate cannot read never lets a client through.
+the gate cannot read never lets a client through. The same holds when `lead_reachable_uids` is missing or empty
+(`GATE_HANDOFF_OFF lead-reachable-uids-missing`). **Upgrading:** earlier gates had one lead account built in. A host
+that uses `handoff_clients` must add the lead's UID to `owner_proof.lead_reachable_uids` before it installs this
+`gate.py`; until then every handoff is refused with `403 handoff-client-required` and nothing else changes.
 
 `POST /_gate/handoff` takes exactly `{"call_id": "<KAT call id>", "text": "<what he ordered>", "phone_mark": false}`
 (16 KiB at most, room for 1500 Korean characters escaped as `\uXXXX`). `text` is one line of 1 to 1500 printable
@@ -310,7 +312,7 @@ add `ask_worker` **inside `owner_proof`**. Substitute the existing unprivileged 
 From the `egress-gate` directory, with the normal gate state files staged, run:
 
 ```sh
-set -- --dori yoodori --admin oriclaw --node-ip 192.168.200.12 --staging /home/oriclaw/.dori/state/dori-gate-staging
+set -- --dori "$DORI" --admin "$ADMIN" --node-ip "$NODE_IP" --staging "$STAGING"
 sudo sh install.sh "$@" --dry-run
 sudo sh install.sh "$@"
 sudo systemctl restart dori-gate.service  # reload config on an existing installation

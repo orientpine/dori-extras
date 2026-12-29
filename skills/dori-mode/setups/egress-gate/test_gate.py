@@ -106,6 +106,37 @@ def tls_records(data: bytes) -> list[bytes]:
     return records
 
 
+# What an install copies to a host. Other owners run these files, so no value of one install may stand in them.
+SHIPPED = ("gate.py", "gatectl.py", "gate-answer-handoff.mjs", "omo-web-window.js", "render-answer-units.py", "install.sh",
+           "config.example.json", "nft/*", "systemd/**/*")
+OWN_VALUES = {
+    "Discord id": re.compile(r"(?<![0-9A-Za-z])[0-9]{17,20}(?![0-9A-Za-z])"),
+    "home path": re.compile(r"/home/[a-z_][a-z0-9_-]*"),
+    "private address": re.compile(r"(?<![0-9.])(?:10\.[0-9]+|192\.168|172\.(?:1[6-9]|2[0-9]|3[01])|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))"
+                                  r"\.[0-9]+\.[0-9]+"),
+    "mail address": re.compile(r"[A-Za-z0-9._+-]+@(?!(?:[a-z0-9-]+\.)*example\.(?:com|net|org)\b)[A-Za-z0-9-]+\.(?!service|socket|timer)[A-Za-z.]{2,}"),
+    "Dori or account name": re.compile(r"(?i)oriclaw|(?:yoo|ok|moo|zzang|gong|geum)dori|\bori[0-9][0-9a-f]{3}\b|유도리|옥도리"),
+}
+
+
+class ShippedFileTests(unittest.TestCase):
+    def test_files_an_install_copies_hold_no_value_of_one_owner(self):
+        here = Path(__file__).parent
+        files = sorted({path for pattern in SHIPPED for path in here.glob(pattern) if path.is_file()})
+        self.assertGreaterEqual(len(files), len(SHIPPED))
+        found = [f"{path.relative_to(here)}:{number}: {rule}" for path in files
+                 for number, line in enumerate(path.read_text().splitlines(), 1)
+                 for rule, pattern in OWN_VALUES.items() if pattern.search(line)]
+        self.assertEqual(found, [])
+
+    def test_the_check_sees_each_kind_of_value(self):
+        for rule, text in (("Discord id", '"owner_id": "' + "1" * 18 + '"'), ("home path", "/home/" + "someone/x"),
+                           ("private address", "192.168." + "1.2"), ("mail address", "someone@" + "mail.test"),
+                           ("Dori or account name", "Yoo" + "Dori")):
+            with self.subTest(rule=rule):
+                self.assertTrue(OWN_VALUES[rule].search(text))
+
+
 class GateTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="dori-gate-test-")
@@ -798,6 +829,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         if not key.exists():
             subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)], check=True, capture_output=True)
         self.config["owner_proof"].update(release_receipt_key=str(key), handoff_clients=[4242], receipt_clients=[4243],
+                                          lead_reachable_uids=[4244],
                                           phone_handoff=dict(on=True, channel="20", kat_file=relay["kat_file"], group_id=7,
                                                              api_base=relay["api_base"], **settings))
         self.handoff_author = "7"
@@ -866,25 +898,16 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         ago = lambda **delta: (dt.datetime.now(dt.timezone.utc) - dt.timedelta(**delta)).strftime(  # noqa: E731
             "%Y-%m-%dT%H:%M:%S.000Z")
         proof = lambda **values: lambda: self.config["owner_proof"].update(values)  # noqa: E731
-        lead = {}  # the uid the lead's account name resolves to; none by default, so only LEAD_UIDS speaks for it
-        named = pwd.getpwnam
-
-        def account(name):
-            if name in gate.LEAD_USERS:
-                if "uid" not in lead:
-                    raise KeyError(name)
-                return pwd.struct_passwd((name, "x", lead["uid"], lead["uid"], "", "/", "/bin/false"))
-            return named(name)
         refused = (403, "handoff-client-required")
         unverified = (403, "handoff-call-unverified")
         invalid = (400, "invalid-handoff")
         for case, setup, body, uid, expected in [
             ("uid not listed", None, None, 4244, refused),
             ("default: no handoff clients", lambda: self.config["owner_proof"].pop("handoff_clients"), None, 4242, refused),
-            ("overlap: the lead's uid 1001", lambda: (self.config.update(clients=[]), proof(handoff_clients=[1001])()),
-             None, 1001, refused),
-            ("overlap: the lead's account by name", lambda: (self.config.update(clients=[]), lead.update(uid=4242)),
+            # No built-in lead account: a host that does not name the lead's reach has no handoff.
+            ("lead-reachable-uids-missing: absent", lambda: self.config["owner_proof"].pop("lead_reachable_uids"),
              None, 4242, refused),
+            ("lead-reachable-uids-missing: empty", proof(lead_reachable_uids=[]), None, 4242, refused),
             ("overlap: a lead-reachable uid", proof(lead_reachable_uids=[4242]), None, 4242, refused),
             ("overlap: a gate client", lambda: self.config["clients"].append(4242), None, 4242, refused),
             ("overlap: an admin", lambda: self.config["admins"].append(4242), None, 4242, refused),
@@ -927,9 +950,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             ("bad call id", None, {**self.HANDOFF, "call_id": "c 1"}, 4242, invalid),
             ("extra key", None, {**self.HANDOFF, "channel_id": "20"}, 4242, invalid),
         ]:
-            with self.subTest(case=case), patch.object(gate.pwd, "getpwnam", account):
+            with self.subTest(case=case):
                 self.seen.clear()
-                lead.clear()
                 self.config["clients"], self.config["admins"] = [os.getuid()], []
                 for key in ("ask_clients", "lead_reachable_uids", "pick_clients"):
                     self.config["owner_proof"].pop(key, None)
@@ -944,7 +966,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(self.service.records("handoff-receipts.jsonl"))
                 if expected == refused:
                     self.assertEqual(self.kat_requests, [])
-                if case.startswith(("overlap", "invalid:")):
+                if case.startswith(("overlap", "invalid:", "lead-reachable-uids-missing")):
                     self.assertIn("GATE_HANDOFF_OFF " + case.split(":")[0], log.getvalue())
 
     async def test_gate_phone_handoff_caps_posts_per_call_and_needs_the_gate_bot_to_post(self):
@@ -1067,7 +1089,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_overlapping_handoff_client_is_logged_at_start(self):
         config = {**self.config, "state": str(self.state / "second"), "listen": dict(discord=0),
-                  "owner_proof": {**self.config["owner_proof"], "handoff_clients": [os.getuid()]}}
+                  "owner_proof": {**self.config["owner_proof"], "handoff_clients": [os.getuid()],
+                                  "lead_reachable_uids": [4244]}}
         second = gate.Gate(config)
         with contextlib.redirect_stderr(io.StringIO()) as log:
             await second.start()

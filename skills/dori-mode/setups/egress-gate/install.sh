@@ -4,7 +4,7 @@
 #   /etc/dori-gate holds the config and the rendered firewall, /var/lib/dori-gate the state (tokens, change log),
 #   nftables lets the Dori uid out only to the gate ports and the node's SSH, sudoers lets the admin restart the gate.
 #
-#   sudo sh install.sh --dori yoodori --admin oriclaw --node-ip 192.168.200.12 --staging /home/oriclaw/.dori/state/dori-gate-staging
+#   sudo sh install.sh --dori <dori account> --admin <admin account> --node-ip <node address> --staging <staging dir>
 #   sudo sh install.sh ... --dry-run   (renders and checks everything in a temp dir, changes nothing)
 #   sudo sh install.sh --rollback      (firewall table and units off, sudoers line gone; state and code kept)
 #
