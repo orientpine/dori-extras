@@ -31,6 +31,7 @@ import struct
 import sys
 import tempfile
 import time
+import unicodedata
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit
 import zlib
 
@@ -948,6 +949,12 @@ def private_write(path: Path, data: bytes) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
+        # The new name must survive a power cut too: an approved write is marked before it runs, so it never runs twice.
+        folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1114,6 +1121,24 @@ KIND_ICONS = ("🔐", "✉️", "✉", "📬")
 LEADING_MARK = re.compile(r"^(?:(?:✅ 완료|⛔ 취소|⌛ 만료|❗ 실패) · |(?:완료|취소|만료|실패) · |(?:🔄|🔔|⏸|✅|⛔|💤|❗|⌛|📌)\ufe0f?\s*)")
 # An approved write the service answered with a non-2xx status; the code itself stays in the GATE_WRITE log line.
 UPSTREAM_FAILED = "❗ 실행 실패"
+# A mail whose send got no clear answer: it may have gone, so it is never sent again and the card says so.
+MAIL_EXPIRED = "💤 시간이 지나 취소됨 · 보내지 않았습니다"
+MAIL_UNSURE = "❗ 보냈는지 확인하지 못함 · 보낸편지함을 확인하세요"
+# Mail through the gate (`mail_send` in the config, off when absent): plain fields only. The gate writes the MIME itself,
+# so the text on the owner's card is the text that goes; a caller's own MIME could show a reader something else.
+MAIL_SCOPE = "https://www.googleapis.com/auth/gmail.send"
+MAIL_KEYS = {"to", "cc", "bcc", "subject", "text"}
+MAIL_ADDRESS = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_{|}~-]+)*"
+                          r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}")
+# Characters a card does not show or shows in another order: controls (tab and newline aside), direction changes,
+# blank letters, tags, lone surrogates. Emoji and some scripts need the joiners U+200C and U+200D and the variation
+# selectors U+FE00-FE0F, so a selector, a joiner or the two in that order may follow a visible character; a longer run could
+# carry text nobody sees.
+MAIL_HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u200e\u200f"
+                         "\u2028-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff0-\ufffb\ud800-\udfff\U000e0000-\U000e0fff]"
+                         "|(?:^|[\\s\u200c\u200d\ufe00-\ufe0f])[\ufe00-\ufe0f]|(?:^|[\\s\u200c\u200d])[\u200c\u200d]")
+MAIL_RECIPIENTS, MAIL_SUBJECT_MAX, MAIL_TEXT_MAX = 20, 200, 100_000
+MAIL_HEAD_MAX, MAIL_CARD_MAX = 1500, 1900  # of Discord's 2000 characters
 
 
 # Batch approval (owner 2026-10-30 10:56 KST Q390 "묶음 승인 만들기: 정리 목록 전체를 카드 하나로 보여 주고 ✅ 한 번이면
@@ -1262,21 +1287,92 @@ def byte_size(size: int) -> str:
 def thread_status(outcome: str) -> str | None:
     """The thread mark for a card outcome line; None for outcomes that leave the thread alone."""
     return {"✅ 실행됨": "✅", "✅ 승인됨": "✅", UPSTREAM_FAILED: "❗", "⛔ 취소됨": "⛔", "만료됨": "💤",
-            "실행 실패": "❗"}.get(outcome)
+            "실행 실패": "❗", MAIL_UNSURE: "❗", MAIL_EXPIRED: "💤"}.get(outcome)
 
 
 def grantee(body: bytes) -> str:
-    """Who a sharing body grants to: a Drive permission's address, domain or type, a Calendar ACL rule's scope;
-    "" when it cannot be read."""
+    """Who a sharing body grants to: a Drive permission's address, domain or type, a Calendar ACL rule's scope, a mail's
+    recipients; "" when it cannot be read."""
     try:
         data = json.loads(body or b"{}")
     except ValueError:
         return ""
     if not isinstance(data, dict):
         return ""
+    if isinstance(data.get("to"), list) and not {"emailAddress", "domain", "scope", "type"} & set(data):
+        return json.dumps([data.get(key) for key in ("to", "cc", "bcc")]).lower()
     scope = data.get("scope") if isinstance(data.get("scope"), dict) else {}
     who = data.get("emailAddress") or data.get("domain") or scope.get("value") or data.get("type") or scope.get("type") or ""
     return str(who).lower()
+
+
+def mail_hidden(text: str) -> bool:
+    """Whether a card would not show all of this text: MAIL_HIDDEN, or any other format or private-use character."""
+    return bool(MAIL_HIDDEN.search(text)) or any(
+        unicodedata.category(char) in {"Cf", "Co"} and char not in "\u200c\u200d" for char in text)
+
+
+def mail_fields(body: bytes) -> dict:
+    """The mail a client asks for, checked whole: every recipient fits on the card and nothing in it is invisible there."""
+    data = json_object(body)
+    lists = {key: data.get(key, []) for key in ("to", "cc", "bcc")}
+    subject, text = data.get("subject"), data.get("text")
+    if (set(data) - MAIL_KEYS or not lists["to"]
+            or not all(isinstance(v, list) and all(isinstance(a, str) and len(a) <= 254 and "=?" not in a
+                                                   and MAIL_ADDRESS.fullmatch(a) for a in v) for v in lists.values())
+            or sum(map(len, lists.values())) > MAIL_RECIPIENTS
+            or not isinstance(subject, str) or not subject.strip() or len(subject) > MAIL_SUBJECT_MAX
+            or "\n" in subject or "\t" in subject or "```" in subject or mail_hidden(subject)
+            or not isinstance(text, str) or not text.strip() or len(text) > MAIL_TEXT_MAX or mail_hidden(text)):
+        raise Refused("invalid-mail", 400)
+    mail = dict(lists, subject=subject, text=text)
+    if len(mail_head(mail).encode("utf-16-le")) // 2 > MAIL_HEAD_MAX:
+        raise Refused("invalid-mail", 400)
+    return mail
+
+
+def mail_head(mail: dict) -> str:
+    names = {"to": "받는 사람", "cc": "참조", "bcc": "숨은 참조"}
+    return "".join(f"{name}: {', '.join(mail[key])}\n" for key, name in names.items() if mail[key]) + f"제목: {mail['subject']}"
+
+
+def mail_card(mail: dict) -> tuple[str, bytes | None]:
+    """The card's text and, when the body does not fit in it as written, the whole body as the card's file.
+
+    The mail stands in a code block: Discord draws no spoiler, masked link or heading there, so what the owner reads is
+    what goes. A body holding the block's own fence would end it early, so that one goes in the file too."""
+    count = f"본문 {len(mail['text'])}자, {mail['text'].count(chr(10)) + 1}줄"
+    top = f"승인 필요 · 메일 · 받는 사람 모두 {sum(len(mail[key]) for key in ('to', 'cc', 'bcc'))}명"
+    foot = "✅ 실행 · ⛔ 취소"
+    whole = f"{top}\n```\n{mail_head(mail)}\n\n{mail['text']}\n```\n{count}\n{foot}"
+    if "```" not in mail["text"] and len(whole.encode("utf-16-le")) // 2 <= MAIL_CARD_MAX:
+        return whole, None
+    return (f"{top}\n```\n{mail_head(mail)}\n```\n{count}: 첨부한 mail.txt에 전부 있습니다. 읽고 눌러 주세요.\n{foot}",
+            mail["text"].encode())
+
+
+def card_files(message: dict) -> list:
+    """The files on a Discord message as [id, size]: what a mail card must keep from its posting to the owner's press."""
+    return [[str(item.get("id")), item.get("size")] for item in message.get("attachments") or []]
+
+
+def mail_mime(mail: dict) -> bytes:
+    """The mail's bytes, written out here and not by the email package: that one decodes an encoded word it finds in a
+    value (=?utf-8?b?...?=), so the reader would get other words than the card's. Subject and text go encoded whole."""
+    words, word = [], ""
+    for char in mail["subject"]:
+        if len((word + char).encode()) > 45:  # an encoded word holds at most 75 characters
+            words.append(word)
+            word = ""
+        word += char
+    words.append(word)
+    subject = "\r\n ".join(f"=?utf-8?b?{base64.b64encode(part.encode()).decode()}?=" for part in words)
+    heads = [f"{header}: " + ",\r\n ".join(mail[key])
+             for key, header in (("to", "To"), ("cc", "Cc"), ("bcc", "Bcc")) if mail[key]]
+    heads += [f"Subject: {subject}", "MIME-Version: 1.0", 'Content-Type: text/plain; charset="utf-8"',
+              "Content-Transfer-Encoding: base64"]
+    text = base64.encodebytes(mail["text"].replace("\n", "\r\n").encode()).replace(b"\n", b"\r\n")
+    return "\r\n".join(heads).encode("ascii") + b"\r\n\r\n" + text
 
 
 def bare_thread_name(name: str) -> str:
@@ -1477,6 +1573,11 @@ class Gate:
             raise Refused("grant-required", 400)
         if spec["name"] == (self.config.get("workspace_mcp") or {}).get("grant"):
             raise Refused("mcp-grant-stays-in-gate")  # a raw token would skip the MCP tool check
+        # A raw token of the mail card's grant would send without the card. A grant for gmail.send alone is that grant
+        # too, also after `mail_send` was taken out of the config and its consent stayed.
+        if (spec["name"] == (self.config.get("mail_send") or {}).get("grant")
+                or set(spec["scopes"]) == {MAIL_SCOPE}):
+            raise Refused("mail-grant-stays-in-gate")
         token, expiry, scope = await self.grant_token(spec)
         self.append("tokens.jsonl", dict(ts=utc(), uid=uid, grant=spec["name"]))
         await reply(writer, 200, json_bytes(dict(access_token=token, scope=scope,
@@ -3441,11 +3542,50 @@ class Gate:
                 reasons.append("delete-rate-limit")
         return reasons
 
-    async def bot_call(self, method, path, data=None):
+    async def bot_call(self, method, path, data=None, file: bytes | None = None):
         authorization = "Bot " + Path(self.config["owner_proof"]["token_file"]).read_text().strip()
         url = self.config.get("discord_api_base", "https://discord.com/api/v10") + path
-        return await self.fetch(method, url, {"Authorization": authorization, "Content-Type": "application/json"},
-                                json_bytes(data) if data is not None else b"")
+        kind, body = "application/json", json_bytes(data) if data is not None else b""
+        if file is not None:
+            boundary = secrets.token_hex(24)
+            kind = "multipart/form-data; boundary=" + boundary
+            body = (f'--{boundary}\r\nContent-Disposition: form-data; name="payload_json"\r\n'
+                    f"Content-Type: application/json\r\n\r\n").encode() + body + (
+                    f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="files[0]"; filename="mail.txt"\r\n'
+                    f"Content-Type: text/plain; charset=utf-8\r\n\r\n").encode() + file + f"\r\n--{boundary}--\r\n".encode()
+        return await self.fetch(method, url, {"Authorization": authorization, "Content-Type": kind}, body)
+
+    async def mail_request(self, uid, headers, body):
+        """POST /_gate/mail: always one card. Nothing goes to Gmail here; mail_send runs only from the owner's ✅."""
+        if not self.config.get("mail_send"):
+            raise Refused("mail-send-off")
+        mail = mail_fields(body)
+        grant = self.grant(self.config["mail_send"].get("grant"))
+        if grant["name"] == "default" or MAIL_SCOPE not in grant["scopes"] or not (self.state / grant["token_file"]).exists():
+            raise Refused("mail-not-ready", 503)  # no consent to send yet: the owner's press could not send it
+        proof = await self.proof(headers, write=True)
+        return await self.park(uid, "POST", "/_gate/mail", [], {}, json_bytes(mail), proof,
+                               "gmail", "messages.send", ["mail"], mail)
+
+    async def mail_send(self, entry) -> int:
+        """Send the parked mail as it was shown. No answer, or a 5xx, may still have sent it: said so, never repeated."""
+        try:
+            raw = json_bytes({"raw": base64.urlsafe_b64encode(mail_mime(mail_fields(base64.b64decode(entry["body"])))).decode()})
+            token, _, _ = await self.grant_token(self.grant(self.config["mail_send"]["grant"]))
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+            raise Refused("mail-not-ready", 503) from None  # before the send starts: surely not sent
+        status, response = 502, b"{}"
+        with contextlib.suppress(Refused, OSError, http.client.HTTPException):
+            status, _, response = await self.fetch(
+                "POST", self.base("gmail.googleapis.com") + "/gmail/v1/users/me/messages/send",
+                {"authorization": "Bearer " + token, "content-type": "application/json"},
+                raw,
+                self.config.get("google_write_timeout_seconds", GOOGLE_WRITE_TIMEOUT))
+        self.record(entry["uid"], "gmail", "messages.send", "POST", "/_gate/mail", [], status, response,
+                    entry["owner_message"], None, entry["card"])
+        if status >= 500:
+            raise Refused("mail-send-uncertain", 502)
+        return status
 
     async def park(self, uid, method, path, query, headers, body, proof, api, op, reasons, data, snapshot=None,
                    restoring=False):
@@ -3471,12 +3611,12 @@ class Gate:
                 for item in value:
                     destination(item)
 
-        if api != "forms":  # a form's option values and image uris are not recipients
+        if api not in {"forms", "gmail"}:  # a form's option values and image uris are not recipients; a mail has its own card
             destination(data)
             destination(snapshot)
         fallback = snapshot or {}
         title = " ".join(str(data.get("title") or data.get("summary") or data.get("name") or
-                             fallback.get("title") or fallback.get("summary") or fallback.get("name") or "").splitlines())
+                             api == "gmail" and data["subject"] or fallback.get("title") or fallback.get("summary") or fallback.get("name") or "").splitlines())
         shared = re.fullmatch(r"/www\.googleapis\.com/drive/v3/files/([^/]+)/(permissions|comments)(?:/[^/]+)*", path)
         if api == "drive" and shared and not title:
             # Owner 2026-10-19 12:15 KST "앞으로 이런 실수 없도록 해": a sharing card names the shared file and the access.
@@ -3528,12 +3668,24 @@ class Gate:
             content = (f"승인 필요 · {CARD_KIND.get(api, api)}\n"
                        f"받는 사람: {', '.join(sorted(set(destinations)))[:500] or path[:500]}\n"
                        f"내용: {defang(title[:200])}\n✅ 실행 · ⛔ 취소")
+            file = None
+            if api == "gmail":
+                content, file = mail_card(data)
             channel = thread
             status, _, response = await self.bot_call("POST", f"/channels/{channel}/messages",
-                                                     {"content": content, "allowed_mentions": {"parse": []}, "flags": 4})
+                                                     {"content": content, "allowed_mentions": {"parse": []}, "flags": 4}, file)
             if not 200 <= status < 300:
                 raise Refused("approval-post-failed", 502)
-            message = str(json_object(response)["id"])
+            posted = json_object(response)
+            message = str(posted["id"])
+            attached = card_files(posted)
+            if ([size for _, size in attached] != ([len(file)] if file is not None else [])
+                    or api == "gmail" and str(posted.get("content")).strip() != content):
+                # The card does not show the mail as it would go. Without a record it would take a press for nothing.
+                status, _, _ = await self.bot_call("DELETE", f"/channels/{channel}/messages/{message}")
+                if not 200 <= status < 300:
+                    self.deny(uid, "google", method, path, "approval-card-left-behind", status)
+                raise Refused("approval-post-failed", 502)
             identity = f"{time.time_ns():020d}-{secrets.token_hex(6)}"
             link = f"https://discord.com/channels/{self.config['owner_guild']}/{channel}/{message}"
             host, _, route = path[1:].partition("/")
@@ -3549,6 +3701,8 @@ class Gate:
                          snapshot_hash=hashlib.sha256(json_bytes(snapshot)).hexdigest(),
                          restoring=restoring,
                          delete=op in {"events.delete", "tasks.delete"} or op == "files.update" and data.get("trashed") is True)
+            if api == "gmail":
+                entry["files"] = attached
             if api == "obsidian":
                 entry["vault_path"] = dict(query)["path"]
                 entry["vault_content"] = vault_content
@@ -3637,7 +3791,8 @@ class Gate:
         """A newer card for the same work in the same thread replaces the older undecided one.
 
         A sharing grant (Drive permission, Calendar ACL) is the same work only for the same grantee: two cards in one
-        thread may share one file or calendar with two people, and the second must not replace the first.
+        thread may share one file or calendar with two people, and the second must not replace the first. A mail likewise
+        is the same work only for the same recipients.
         The caller holds approval_lock."""
         incoming = grantee(body)  # read once: the loop below reuses `body` for the Discord replies
         for entry in self.pending():
@@ -3661,7 +3816,7 @@ class Gate:
         return not (entry.get("thread") != thread or entry.get("api") != api or entry.get("op") != op
                     or entry.get("path") != path or entry.get("status") != "pending"
                     or (method == "POST" or api == "obsidian") and entry.get("title") != title
-                    or method == "POST" and path.endswith(("/permissions", "/acl"))
+                    or method == "POST" and path.endswith(("/permissions", "/acl", "/_gate/mail"))
                     and grantee(base64.b64decode(entry.get("body") or "")) != incoming)
 
     async def owner_reacted(self, base, emoji) -> bool:
@@ -3687,12 +3842,21 @@ class Gate:
             for entry in self.pending():
                 pending_path = self.state / "pending" / (entry["id"] + ".json")
                 base = f"/channels/{entry['channel']}/messages/{entry['message']}"
+                day_over = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(entry["ts"])).total_seconds() >= 86400
                 if entry.get("status") == "merged":
                     continue  # its batch card decides it (poll_batches)
                 if entry.get("status") == "executing":
-                    # Never replay an uncertain write after a crash.
+                    # Never replay an uncertain write after a crash. A mail's card says so first; while Discord refuses
+                    # that, the entry stays and only the card is tried again, until the card's day is over.
+                    if entry["api"] == "gmail":
+                        status, _, body = await self.bot_call("GET", base)
+                        told = status == 404 or status == 200 and await self.mark_card(entry, body, MAIL_UNSURE)
+                        if not told and not day_over:
+                            continue
                     self.deny(entry["uid"], "google", entry["method"], entry["path"], "approval-execution-uncertain")
                     pending_path.unlink()
+                    if entry["api"] == "gmail":
+                        await self.close_card_thread(entry.get("thread"), MAIL_UNSURE)
                     continue
                 status, _, body = await self.bot_call("GET", base)
                 outcome = None
@@ -3703,8 +3867,10 @@ class Gate:
                     continue
                 elif hashlib.sha256(json_object(body).get("content", "").encode()).hexdigest() != entry["content_hash"]:
                     outcome, edit = "card-tampered", False
-                elif (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(entry["ts"])).total_seconds() >= 86400:
-                    outcome = "만료됨"
+                elif entry["api"] == "gmail" and card_files(json_object(body)) != entry["files"]:
+                    outcome, edit = "card-tampered", False
+                elif day_over:
+                    outcome = MAIL_EXPIRED if entry["api"] == "gmail" else "만료됨"
                 elif await self.owner_reacted(base, "⛔"):
                     outcome = "⛔ 취소됨"
                 elif await self.owner_reacted(base, "✅"):
@@ -3724,6 +3890,8 @@ class Gate:
                                 status, _, _ = await self.vault_write(entry["uid"], entry["vault_path"],
                                     entry["vault_content"], entry["owner_message"],
                                     approved_by=entry["card"], restoring=entry.get("restoring", False))
+                            elif entry["api"] == "gmail":
+                                status = await self.mail_send(entry)
                             else:
                                 # The record keeps the query as JSON lists; urlencode takes only pairs as tuples.
                                 status, _, _ = await self.google_write(entry["uid"], entry["method"], entry["path"],
@@ -3734,18 +3902,24 @@ class Gate:
                         # not a code (owner 2026-10-20 00:10 KST: no machine output in the owner's channel).
                         outcome = "✅ 실행됨" if 200 <= status < 300 else UPSTREAM_FAILED
                     except Refused as error:
-                        outcome = "실행 실패"
                         self.deny(entry["uid"], "google", entry["method"], entry["path"], error.reason)
+                        if error.reason == "mail-send-uncertain":
+                            continue  # left "executing": the next poll says so on the card, and keeps trying to
+                        outcome = "실행 실패"
                 if outcome:
                     pending_path.unlink()
                     if not outcome.startswith("✅") and outcome != UPSTREAM_FAILED:
                         self.deny(entry["uid"], "google", entry["method"], entry["path"], outcome)
                     if edit:
-                        # Keep what was approved on the card: the outcome goes on top of the posted text.
-                        original = json_object(body).get("content", "")
-                        await self.bot_call("PATCH", base, {"content": (outcome + "\n" + original)[:2000],
-                                                             "allowed_mentions": {"parse": []}})
+                        await self.mark_card(entry, body, outcome)
                         await self.close_card_thread(entry.get("thread"), outcome)
+
+    async def mark_card(self, entry, body, outcome) -> bool:
+        """Keep what was approved on the card: the outcome goes on top of the posted text. False when Discord refused."""
+        original = json_object(body).get("content", "")
+        status, _, _ = await self.bot_call("PATCH", f"/channels/{entry['channel']}/messages/{entry['message']}",
+                                           {"content": (outcome + "\n" + original)[:2000], "allowed_mentions": {"parse": []}})
+        return 200 <= status < 300
 
     async def close_card_thread(self, thread, outcome) -> None:
         """Owner 2026-10-19 16:44 KST "승인 결과를 스레드 제목에 반영하게 해줘": a card thread the gate opened
@@ -4763,6 +4937,12 @@ class Gate:
                 if path == "/_gate/pending" and method == "GET":
                     now = dt.datetime.now(dt.timezone.utc)
                     await reply(writer, 200, json_bytes([self.pending_row(e, now) for e in self.pending()]))
+                    return
+                if path == "/_gate/mail" and method == "POST":
+                    if uid not in self.config["clients"]:
+                        raise Refused("client-uid-required")
+                    status, _, response = await self.mail_request(uid, headers, body)
+                    await reply(writer, status, response)
                     return
                 if path == "/_gate/batch" and method == "POST":
                     await reply(writer, *await self.batch_submit(uid, headers, body))
