@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { googleOptions, googleTick, parseStart, recurringStart, type GoogleState } from "../../setups/discord-aoe/google-watch.ts";
+import { googleOptions, googleTick, type GoogleState, parseStart, recurringStart, waitAfter } from "../../setups/discord-aoe/google-watch.ts";
 import type { Runner } from "../src/run.ts";
 
 test("Google watcher environment overrides paths, account and polling window", () => {
@@ -60,4 +60,12 @@ test("zele yearless calendar times resolve across New Year", () => {
 
 test("zele failure fails the tick instead of priming an empty account", async () => {
   await expect(googleTick(googleOptions({}), { mail: [], cal: [], primed: false }, async () => ({ code: 1, out: "", err: "offline" }), new Date("2026-10-12T01:00:00Z"), () => {})).rejects.toThrow("offline");
+});
+
+test("failures in a row slow the watcher down, are told once, and a success brings the pace back", () => {
+  const minutes = (error: string) => Array.from({ length: 8 }, (_, i) => waitAfter(120_000, i + 1, error)).map((w) => [w.ms / 60_000, w.note !== undefined]);
+  expect(minutes("zele mail list failed: invalid_grant")).toEqual([[2, false], [2, false], [4, true], [8, false], [16, false], [32, false], [60, false], [60, false]]);
+  expect(minutes("offline")).toEqual([[2, false], [2, false], [4, true], [8, false], [10, false], [10, false], [10, false], [10, false]]);
+  expect(waitAfter(120_000, 0, "")).toEqual({ ms: 120_000 });
+  expect(waitAfter(30 * 60_000, 5, "offline").ms).toBe(30 * 60_000); // a longer configured interval is never shortened
 });
