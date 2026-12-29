@@ -183,15 +183,15 @@ const DAY = 86_400_000;
 const ANSWER_MS = 3000;
 
 // Sends go out one at a time, anyGapMs after the last one and roomGapMs after the last one in the same room, and at most
-// filesADay files in 24 hours (kept in a file over a restart). A send that would begin too late for its caller is refused
-// and never goes out afterwards.
+// filesADay files in 24 hours (kept in a file over a restart). A send that would begin too late for its caller, or after its
+// caller has left, is refused and never goes out afterwards.
 export class Pace {
   private tail: Promise<unknown> = Promise.resolve();
   private last = Number.NEGATIVE_INFINITY;
   private readonly rooms = new Map<string, number>();
   constructor(private readonly o: PaceOptions, private readonly now: () => number, private readonly sleep: (ms: number) => Promise<unknown>) {}
 
-  async turn(room: string, files: number, deadline: number, job: () => Promise<Answer>): Promise<Answer> {
+  async turn(room: string, files: number, deadline: number, gone: () => boolean, job: () => Promise<Answer>): Promise<Answer> {
     const busy = no(BUSY, "KAKAO_BUSY other sends come first and this one could not begin in time; nothing was sent, try it again");
     const latest = deadline - ANSWER_MS;
     let begun = false;
@@ -200,7 +200,7 @@ export class Pace {
       const wait = Math.max(this.last + this.o.anyGapMs, (this.rooms.get(room) ?? Number.NEGATIVE_INFINITY) + this.o.roomGapMs) - this.now();
       if (dropped || this.now() + Math.max(wait, 0) > latest) return busy;
       if (wait > 0) await this.sleep(wait);
-      if (dropped) return busy;
+      if (dropped || gone()) return busy;
       begun = true;
       const sent = readJson<number[]>(this.o.files, []).filter((at) => at > this.now() - DAY);
       if (files > 0 && sent.length + files > this.o.filesADay)

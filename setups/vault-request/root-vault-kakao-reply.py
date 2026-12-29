@@ -912,8 +912,10 @@ def redeploy_watcher(root: Path, ids: Ids, stage: Path, run: Callable[..., subpr
     if watcher_up(root, ids, run, mark) and reports_name_calls(ids, run):
         with open(root / WATCH_LOG, "rb") as log:
             log.seek(mark[0] if log_mark(root)[1] == mark[1] and log_mark(root)[0] >= mark[0] else 0)
-            if b"KAKAO_AUTH_" in log.read():
-                say(f"NOTE the watcher runs but has stopped itself for its login: see KAKAO_AUTH_ in /{WATCH_LOG}")
+            seen = log.read()
+        # not every KAKAO_AUTH_ line: REFRESHED and RESUMED say that it goes on
+        if b"KAKAO_AUTH_EXPIRED" in seen or b"KAKAO_AUTH_WAIT" in seen:
+            say(f"NOTE the watcher runs but has stopped itself for its login: see KAKAO_AUTH_ in /{WATCH_LOG}")
         say(f"PASS watcher on this tree (tree sha256 {pinned[:12]}, was {old[:12]}): only {WATCH_UNIT} restarted, "
             f"active, proof socket answers, mentions_self on a fake name-call; old tree kept at /{WATCH_BACKUP}")
         return

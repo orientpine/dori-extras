@@ -103,3 +103,21 @@ test("a connection that ends in the middle of a send fails that send and logs in
   await w2.quit();
   await w.quit();
 });
+
+test("a send or upload whose caller has left before its turn does not go out, costs no file of the day, and holds up nobody", async () => {
+  const { k, w, file } = await up({}, { "100": [msg("5", 2, "hi")] });
+  const path = file("a.txt");
+  let left = false;
+  const answers: number[] = [];
+  const ask = (words: string[], gone: () => boolean) => void w.command(words, 60_000, gone).then((a) => answers.push(a.code));
+  ask(["message", "send", "100", "one"], () => false);
+  ask(["message", "send", "100", "two"], () => left);
+  ask(["message", "upload", "100", path, path], () => left);
+  await w.pass(1000);
+  left = true;
+  await w.pass(MIN);
+  expect(answers).toEqual([0, 4, 4]);
+  expect(k.calls.filter((c) => /^(send|file|album)/.test(c)).length).toBe(1);
+  expect((await w.ask(["message", "send", "100", "three"])).code).toBe(0);
+  await w.quit();
+});

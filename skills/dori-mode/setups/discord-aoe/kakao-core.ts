@@ -169,7 +169,7 @@ export type KakaoSession = {
 
 // status: NOTIREAD's own; watermark: how far the room is known to be read; type: set only for a room of a type in
 // NO_READ_MARK_TYPES, where nothing was marked.
-export type MarkBack = { status: number; watermark: string | null; type?: string };
+export type MarkBack = { status: number; watermark: string | null; type?: string; unsure?: string }; // unsure: sent and answered, but why it cannot be checked
 
 // A 64-bit id as LOCO decodes it: a plain number when it fits, a BSON Long / { low, high } past 2^53. Zero means none.
 export const idString = (v: unknown): string | null => {
@@ -297,9 +297,11 @@ export const takeIn = (o: KakaoOptions, s: KakaoState, name: string, id: string,
   }
   for (const m of sorted) {
     if (BigInt(m.log_id) <= BigInt(s.cursors[id] ?? "0")) continue;
-    s.cursors[id] = m.log_id;
     const author = userId(m.author_id);
-    if (author === o.self) continue;
+    if (author === o.self) {
+      s.cursors[id] = m.log_id;
+      continue;
+    }
     // A photo or feed post has no text (message null): it is still one row, with empty content.
     const text = m.message ?? "";
     const row = {
@@ -316,6 +318,7 @@ export const takeIn = (o: KakaoOptions, s: KakaoState, name: string, id: string,
       mentions_self: o.mention ? o.mention.test(text) : false,
     };
     appendInboxRow(o.inbox, row);
+    s.cursors[id] = m.log_id; // only now: a row that could not be written is still to come
     // A post without text cannot be the owner's instruction, so it never becomes a proof.
     if (text.trim()) rememberKakaoProof(s.proofRecords, row, now() / 1000);
     log(`KAKAO_MSG ${name} ${m.log_id} ${author}: ${text.trim() ? text.slice(0, 120).replace(/\n/g, " ") : "[no text]"}`);
@@ -342,7 +345,7 @@ export const noteMark = (o: KakaoOptions, s: KakaoState, name: string, id: strin
       delete s.gaveUp[id];
       save(o.gaveUp, s.gaveUp);
     }
-    log(`KAKAO_MARKREAD_OK ${name} ${target} server ${back.watermark}${after}`);
+    log(back.unsure === undefined ? `KAKAO_MARKREAD_OK ${name} ${target} server ${back.watermark}${after}` : `KAKAO_MARKREAD_SENT ${name} ${target} not confirmed: ${back.unsure}${after}`);
     return;
   }
   const why = !back ? noAnswer : back.status !== 0 ? `NOTIREAD status ${back.status}` : `server read mark ${back.watermark ?? "missing"} is behind ${target}`;

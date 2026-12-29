@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, rmdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { addRoom, cliScript, kakaoOptions } from "../../setups/discord-aoe/kakao-core.ts";
@@ -202,5 +202,33 @@ test("a long absence is fetched to its end, page by page", async () => {
   const w = watch(o, k);
   await w.pass(MIN);
   expect([inbox(o).map((r) => r.id), json(o.cursors), k.calls.filter((c) => c.startsWith("page")).length]).toEqual([["2505"], { "100": "2505" }, 25]);
+  await w.quit();
+});
+
+test("a burst in a room never seen before comes in whole, though the room is asked for its latest messages meanwhile", async () => {
+  const o = setup({});
+  const k = fakeKakao({});
+  const w = watch(o, k);
+  await w.pass(MIN);
+  for (let i = 1; i <= 40; i++) k.arrive("400", msg(String(i), 2, "x", w.time.now() / 1000));
+  await w.pass(MIN);
+  expect(inbox(o).map((r) => Number(r.id))).toEqual(Array.from({ length: 40 }, (_, i) => i + 1));
+  await w.quit();
+});
+
+test("a message that cannot be written down is not passed over: its room waits, for as long as it takes, and nothing is logged in again for it", async () => {
+  const o = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" } });
+  const k = fakeKakao({ "100": [msg("5", 2, "old")] });
+  const w = watch(o, k);
+  await w.pass(MIN);
+  mkdirSync(o.inbox); // no row can be appended to a folder, as on a full disk
+  k.arrive("100", msg("6", 2, "first"));
+  await w.pass(1000);
+  k.arrive("100", msg("7", 2, "second"));
+  await w.pass(60 * MIN);
+  expect([w.state.cursors["100"], k.at.length, w.lines.some((l) => l.startsWith("KAKAO_MISSED_FAIL"))]).toEqual(["5", 1, false]);
+  rmdirSync(o.inbox);
+  await w.pass(6 * MIN);
+  expect([inbox(o).map((r) => r.id), json(o.cursors)]).toEqual([["6", "7"], { "100": "7" }]);
   await w.quit();
 });

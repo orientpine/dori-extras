@@ -31,6 +31,7 @@ const PAGE = 100;
 // 5 s, doubled: about 2.5 min in all
 const FETCH_TRIES = 6;
 const FETCH_WAIT_MS = 5000;
+const FETCH_WAIT_MAX_MS = 5 * MINUTE;
 const LINE_CHECK_MS = MINUTE;
 const LOCK_STUCK_MS = 20 * MINUTE;
 
@@ -87,6 +88,9 @@ const loginEnd = (e: unknown): End => {
   return { how: UNREACHED.test(`${cause?.code ?? ""} ${text}`) ? "unreached" : "failed", text };
 };
 
+// The messages are here but could not be written down (a full disk): no reason to doubt the connection, nor to give them up.
+class NotWritten extends Error {}
+
 export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) => {
   const { now, log } = deps;
   const pace = new Pace(o, now, deps.sleep);
@@ -114,7 +118,12 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
   let missed = 0;
   const nameOf = (id: string): string | undefined => Object.entries(s.rooms).find(([, r]) => String(r.id) === id)?.[0];
   const take = (name: string, id: string, msgs: readonly KMsg[]): void => {
-    if (msgs.length > 0) takeIn(o, s, name, id, msgs, now, log);
+    if (msgs.length === 0) return;
+    try {
+      takeIn(o, s, name, id, msgs, now, log);
+    } catch (e) {
+      throw new NotWritten(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const markTimers = new Set<string>();
@@ -140,8 +149,9 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       const status = await syncAndMark(session, deps.long, id, target, from, link);
       const after = await info();
       // a newer message since then is unread by right; a count KakaoTalk itself calls invalid is no count, as the library reads it
-      const read = after["newMessageCount"] === 0 || after["invalidNewMessageCount"] === true || BigInt(idString(after["lastLogId"]) ?? "0") > BigInt(target);
-      return { status, watermark: read ? target : null };
+      if (after["newMessageCount"] === 0) return { status, watermark: target };
+      const unsure = after["invalidNewMessageCount"] === true ? "KakaoTalk has no valid unread count for the room" : BigInt(idString(after["lastLogId"]) ?? "0") > BigInt(target) ? "a newer message came in" : undefined;
+      return unsure === undefined ? { status, watermark: null } : { status, watermark: target, unsure };
     });
   const mark = async (id: string): Promise<void> => {
     const name = nameOf(id);
@@ -195,8 +205,12 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     const name = nameOf(id);
     if (up?.client !== client || name === undefined) return; // still behind: the next login fetches it
     const before = s.cursors[id];
+    const later = (why: string): void => {
+      if (tried === 0) log(`KAKAO_POLL_FAIL ${id} ${why}: tried again`);
+      void deps.sleep(Math.min(FETCH_WAIT_MS * 2 ** tried, FETCH_WAIT_MAX_MS)).then(() => enqueue(() => fetchRoom(client, id, tried + 1)));
+    };
     try {
-      if (!before) take(name, id, await client.getMessages(id, { count: 15 }));
+      if (!before) take(name, id, [...(await client.getMessages(id, { count: 15 })), ...(held.get(id) ?? [])]);
       else
         for (let complete = false; !complete; ) {
           const from = s.cursors[id] as string;
@@ -210,17 +224,18 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     } catch (e) {
       if (up?.client !== client) return;
       const why = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+      if (e instanceof NotWritten) return later(why);
       const empty = why.includes("missing lastLogId"); // the library's word for a room without any message
       if (!empty) void checkLine(client);
-      if (!empty && tried + 1 < FETCH_TRIES) {
-        if (tried === 0) log(`KAKAO_POLL_FAIL ${id} ${why}: tried again`);
-        void deps.sleep(FETCH_WAIT_MS * 2 ** tried).then(() => enqueue(() => fetchRoom(client, id, tried + 1)));
-        return;
-      }
+      if (!empty && tried + 1 < FETCH_TRIES) return later(why);
       if (!empty) log(`KAKAO_MISSED_FAIL ${name} ${id} what came after ${before ?? "its start"} could not be fetched in ${FETCH_TRIES} tries, look in the room; new messages come in from here: ${why}`);
     }
+    try {
+      take(name, id, held.get(id) ?? []);
+    } catch (e) {
+      return later(e instanceof Error ? e.message : String(e));
+    }
     behind.delete(id);
-    take(name, id, held.get(id) ?? []);
     held.delete(id);
     if (s.cursors[id] !== before) missed += 1;
     markSoon(id, MARK_DELAY_MS);
@@ -267,15 +282,26 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       held.set(id, [...(held.get(id) ?? []), msg]);
       return;
     }
-    let name = nameOf(id);
-    let earlier: KMsg[] = [];
-    if (name === undefined) {
-      const chat = await client.getChat(id).catch(() => undefined);
-      name = addRoom(o, s, id, chat?.display_name, log);
-      if (typeof chat?.type === "string") noteType(o, s, name, chat.type, log);
+    try {
+      let name = nameOf(id);
+      let earlier: KMsg[] = [];
+      if (name === undefined) {
+        const chat = await client.getChat(id).catch(() => undefined);
+        name = addRoom(o, s, id, chat?.display_name, log);
+        if (typeof chat?.type === "string") noteType(o, s, name, chat.type, log);
+      }
+      if (!s.cursors[id]) earlier = await client.getMessages(id, { count: 15 }).catch(() => []);
+      // only what came before this one: anything newer is pushed by itself, and taking it now would move the cursor past it
+      take(name, id, [...earlier.filter((m) => BigInt(m.log_id) < BigInt(logId)), msg]);
+    } catch (e) {
+      log(`KAKAO_WATCH_FAIL ${id} ${logId}: ${e instanceof Error ? e.message : String(e)}`);
+      if (up?.client !== client) return; // the next login fetches it
+      // this message waits with whatever comes after it, so the cursor does not move past it
+      behind.add(id);
+      held.set(id, [msg]);
+      void deps.sleep(FETCH_WAIT_MS).then(() => enqueue(() => fetchRoom(client, id, 1)));
+      return;
     }
-    if (!s.cursors[id]) earlier = await client.getMessages(id, { count: 15 }).catch(() => []);
-    take(name, id, [...earlier.filter((m) => m.log_id !== logId), msg]);
     if (userId(entry.authorId) !== o.self) markSoon(id, MARK_DELAY_MS);
   };
 
@@ -419,7 +445,8 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     release?.();
   };
 
-  const command = async (words: readonly string[], budgetMs: number): Promise<Answer> => {
+  // gone: whether the caller has left; what has not begun by then does not go out.
+  const command = async (words: readonly string[], budgetMs: number, gone: () => boolean = () => false): Promise<Answer> => {
     const deadline = now() + budgetMs;
     const parsed = parseCommand(words);
     if (typeof parsed === "string") return no(1, `error: ${parsed}`);
@@ -433,8 +460,8 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       return answer;
     };
     if (!up) return run();
-    if (name === "message send") return delivered("KAKAO_SEND_FAILED ", "; look in the room before sending it again", await pace.turn(room, 0, deadline, run));
-    if (name === "message upload") return uploads(parsed, (one, files) => pace.turn(room, files, deadline, () => run(one)));
+    if (name === "message send") return delivered("KAKAO_SEND_FAILED ", "; look in the room before sending it again", await pace.turn(room, 0, deadline, gone, run));
+    if (name === "message upload") return uploads(parsed, (one, files) => pace.turn(room, files, deadline, gone, () => run(one)));
     const answer = await run();
     if (name === "chat leave" && answer.code === 0) {
       const left = nameOf(room);
@@ -455,12 +482,14 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
 
 // One request a connection: a JSON line {"args": [...], "budget": <seconds>}, answered with one JSON line {code, out, err}.
 // A Unix socket only this account can open; on native Windows a named pipe, which only this account may write to.
-export const listen = async (path: string, command: (words: readonly string[], budgetMs: number) => Promise<Answer>, platform: string = process.platform): Promise<Server> => {
+export const listen = async (path: string, command: (words: readonly string[], budgetMs: number, gone: () => boolean) => Promise<Answer>, platform: string = process.platform): Promise<Server> => {
   if (platform !== "win32") rmSync(path, { force: true });
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     let text = "";
     let asked = false;
+    let gone = false; // no caller closes its side before the answer: one that does has ended or stopped waiting
     socket.setEncoding("utf8");
+    for (const event of ["end", "close"] as const) socket.on(event, () => (gone = true));
     socket.on("error", () => socket.destroy());
     socket.on("data", (part: string) => {
       text += part;
@@ -469,7 +498,7 @@ export const listen = async (path: string, command: (words: readonly string[], b
       const answer = async (): Promise<Answer> => {
         const { args, budget } = JSON.parse(text.slice(0, text.indexOf("\n"))) as { args?: unknown; budget?: unknown };
         if (!Array.isArray(args) || !args.every((a) => typeof a === "string") || typeof budget !== "number") return no(2, "KAKAO_REFUSED a request the watcher does not read");
-        return command(args, budget * 1000);
+        return command(args, budget * 1000, () => gone);
       };
       void answer().catch((e: unknown) => no(1, `KAKAO_REFUSED ${e instanceof Error ? e.message : String(e)}`)).then((a) => socket.end(`${JSON.stringify(a)}\n`));
     });

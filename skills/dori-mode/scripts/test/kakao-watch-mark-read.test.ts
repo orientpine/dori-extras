@@ -62,3 +62,15 @@ test("a mark the server acks but does not apply is tried again with longer waits
   expect([json(o.marked), json(o.gaveUp), k.at.length]).toEqual([{ "100": "8" }, {}, 1]);
   await w.quit();
 });
+
+test("a mark that nothing can confirm, because a newer message came in, is not called confirmed", async () => {
+  const o = setup(room);
+  const k = fakeKakao({});
+  const w = watch(o, k);
+  await w.pass(MIN);
+  k.arrive("100", msg("6", 2, "hi"));
+  k.arrive("100", msg("7", 2, "not pushed yet"), false);
+  await w.pass(MIN);
+  expect(w.lines.filter((l) => l.startsWith("KAKAO_MARKREAD"))).toEqual(["KAKAO_MARKREAD_SENT R 6 not confirmed: a newer message came in"]);
+  await w.quit();
+});

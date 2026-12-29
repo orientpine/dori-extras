@@ -464,7 +464,8 @@ class InstallerTests(unittest.TestCase):
     def test_a_watcher_that_waits_or_has_stopped_itself_is_up_and_one_that_says_nothing_of_its_login_is_not(self) -> None:
         self.proof_socket()
         for says, up in (("KAKAO_SESSION_WAIT next login in 2 min", True), ("KAKAO_AUTH_WAIT the login expired", True),
-                         ("KAKAO_AUTH_EXPIRED after a refused login", True), ("KAKAO_PROOF_READY dori-kakao-proof", False)):
+                         ("KAKAO_AUTH_EXPIRED after a refused login", True),
+                         ("KAKAO_AUTH_REFRESHED the next login uses the new token\nKAKAO_SESSION_UP held", True), ("KAKAO_PROOF_READY dori-kakao-proof", False)):
             with self.subTest(says):
                 self.says = says + "\n"
                 clock = iter(range(0, 1000, 50))
@@ -472,7 +473,7 @@ class InstallerTests(unittest.TestCase):
                         unittest.mock.patch.object(installer.time, "sleep"):
                     if up:
                         installer.redeploy_watcher(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
-                        self.assertEqual("NOTE the watcher runs but has stopped itself" in "\n".join(self.lines), "AUTH" in says)
+                        self.assertEqual("NOTE the watcher runs but has stopped itself" in "\n".join(self.lines), "EXPIRED" in says or "WAIT the login" in says)
                         installer.rollback(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
                     else:
                         with self.assertRaisesRegex(installer.Stop, "old tree restored and running"):

@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loginArgv, phoneLogin, readAccount } from "../../setups/discord-aoe/kakao-login.ts";
 import { holdKakaoLock, kakaoOptions } from "../../setups/discord-aoe/kakao-core.ts";
-import { ask } from "../../setups/discord-aoe/kakao-watch.ts";
+import { ask, listen } from "../../setups/discord-aoe/kakao-watch.ts";
 import { viaEnvFile } from "./fakes.ts";
 
 const SETUP = join(import.meta.dir, "..", "..", "setups", "discord-aoe");
@@ -110,6 +110,30 @@ test.skipIf(process.platform === "win32")("a socket that cannot be opened keeps 
   const cli = fakeCli(dir);
   const r = await runScript("kakao-watch.ts", [], { DORI_KAKAO_SELF_ID: "9", DORI_KAKAO_STATE_DIR: dir, DORI_KAKAO_CLI: cli, AGENT_MESSENGER_CONFIG_DIR: join(dir, "am"), DORI_KAKAO_PROOF_SOCKET: "off" }, dir);
   expect([r.code, r.err.trim(), existsSync(join(dir, "calls.log"))]).toEqual([1, expect.stringMatching(/^KAKAO_WATCH_OFF its local socket .* cannot be opened/), false]);
+});
+
+test("the watcher knows when a caller has left before its answer, and answers one that waits", async () => {
+  const path = kakaoOptions({ DORI_KAKAO_STATE_DIR: scratch() }).socket;
+  let began: (gone: () => boolean) => void = () => {};
+  const begun = new Promise<() => boolean>((r) => (began = r));
+  let answer: () => void = () => {};
+  const waits = new Promise<void>((r) => (answer = r));
+  const server = await listen(path, async (words, _budget, gone) => {
+    if (words[0] === "whoami") return { code: 0, out: String(gone()), err: "" };
+    began(gone);
+    await waits;
+    return { code: 0, out: "", err: "" };
+  });
+  const left = new Promise<void>((r) => server.once("connection", (s) => s.once("end", () => r())));
+  const caller = connect(path, () => caller.write(`${JSON.stringify({ args: ["message", "send"], budget: 5 })}\n`));
+  const gone = await begun;
+  expect(gone()).toBe(false);
+  caller.destroy();
+  await left;
+  expect(gone()).toBe(true);
+  expect((await ask(path, ["whoami"], 5)).out).toBe("false");
+  answer();
+  await new Promise((down) => server.close(down));
 });
 
 test("an answer that is cut off, or never comes, is a named failure", async () => {
