@@ -8,7 +8,8 @@ separate tasks. Run as the dedicated, unprivileged gate user:
 python3 -I gate.py --config /etc/dori-gate/config.json
 ```
 
-Configure client/admin UIDs, owner IDs/emails, and the approval channel before use.
+Configure client/admin UIDs, owner IDs/emails, and the approval channel before use. The example config serves nobody:
+put the Dori account's UID in `clients` and the administrator's in `admins`, or every caller is refused.
 Only client UIDs may proxy APIs; only admin UIDs may use `/_admin/*`.
 Both may read `/_gate/*`; client restores require an owner message.
 Unknown socket UIDs are disconnected. Identity comes from the caller-side
@@ -102,8 +103,8 @@ checks the DM recipients on history reads too; another person's DM is refused.
 
 Google paths look like `/www.googleapis.com/calendar/v3/calendars/primary/events`.
 The gate supplies Google authorization and strips caller credentials.
-Writes inside the owner's own accounts need no owner command (owner Q850 pick 2, 2026-12-09, "근거 없이 도리
-판단으로 쓰기(바깥 발송만 카드)", retiring ledger key `writes-owner-command-only`). A write that cites no basis, or
+Writes inside the owner's own accounts need no owner command (owner Q850 pick 2, 2026-12-09: the Dori may
+write on its own judgement and only what goes outside needs a card, retiring ledger key `writes-owner-command-only`). A write that cites no basis, or
 one whose basis does not hold, is journaled with `owner_message: "owner-command-not-required"`; every write still
 leaves its `changes.jsonl` row (uid, api, operation, path, resource id, status, time; never the body). Outbound
 writes (mail to others, outside invites, new shares) still park on their approval card, and `limits.deletes_per_hour`

@@ -2379,7 +2379,9 @@ class Gate:
                    for values in [wanted] + [values for values in others if values is not None]):
             print("GATE_HANDOFF_OFF invalid", file=sys.stderr, flush=True)
             return []
-        if wanted and type(proof.get("lead_uid")) is not int:
+        if not wanted:
+            return []
+        if type(proof.get("lead_uid")) is not int:
             print("GATE_HANDOFF_OFF lead-uid-missing", file=sys.stderr, flush=True)
             return []
         reach = {proof.get("lead_uid")}
@@ -2536,8 +2538,8 @@ class Gate:
     async def proof(self, headers: dict, write: bool = False, wait: float | None = None) -> str:
         """The owner's basis for a request.
 
-        A write in the owner's own accounts needs none (owner Q850 pick 2, 2026-12-09, "근거 없이 도리 판단으로
-        쓰기(바깥 발송만 카드)", retiring ledger key writes-owner-command-only): a write citing no basis, or one
+        A write in the owner's own accounts needs none (owner Q850 pick 2, 2026-12-09: the Dori may write on
+        its own judgement and only what goes outside needs a card, retiring ledger key writes-owner-command-only): a write citing no basis, or one
         that does not hold, goes as WRITE_WITHOUT_COMMAND and its journal row says so. A cited basis that holds is
         still kept, so cards it asks for share its thread. Outbound writes park on their approval card either way.
         A write never waits on an open card (its basis would only pick a card thread, and a held write can time out
