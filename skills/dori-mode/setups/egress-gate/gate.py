@@ -2365,11 +2365,11 @@ class Gate:
         """owner_proof.handoff_clients, the UIDs that may ask for a gate-posted phone handoff (empty by default: off).
 
         A handoff carries the owner's authority, so its client must be out of the lead's reach. The whole list is
-        dropped (GATE_HANDOFF_OFF overlap) when any entry is in owner_proof.lead_reachable_uids (the lead's own account
-        and every account it can sudo into), or a UID the gate already serves for anything else (clients, admins, token_clients, ask_clients, receipt_clients, pick_clients). Any of these lists
+        dropped (GATE_HANDOFF_OFF overlap) when any entry is the lead's own account
+        (owner_proof.lead_uid), one in owner_proof.lead_reachable_uids (the accounts the lead can sudo into), or a UID the
+        gate already serves for anything else (clients, admins, token_clients, ask_clients, receipt_clients, pick_clients). Any of these lists
         that is present but not a list of integer UIDs (a scalar, a name, a nested value) turns it off as well
-        (GATE_HANDOFF_OFF invalid), and so does a missing or empty lead_reachable_uids (GATE_HANDOFF_OFF
-        lead-reachable-uids-missing): a reach the gate cannot read must not let a client through."""
+        (GATE_HANDOFF_OFF invalid), and so does a missing lead_uid (GATE_HANDOFF_OFF lead-uid-missing): a reach the gate cannot read must not let a client through."""
         proof = self.config["owner_proof"]
         wanted = proof.get("handoff_clients") or []
         others = [proof.get("lead_reachable_uids"), self.config.get("clients"), self.config.get("admins"),
@@ -2379,10 +2379,10 @@ class Gate:
                    for values in [wanted] + [values for values in others if values is not None]):
             print("GATE_HANDOFF_OFF invalid", file=sys.stderr, flush=True)
             return []
-        if wanted and not proof.get("lead_reachable_uids"):
-            print("GATE_HANDOFF_OFF lead-reachable-uids-missing", file=sys.stderr, flush=True)
+        if wanted and type(proof.get("lead_uid")) is not int:
+            print("GATE_HANDOFF_OFF lead-uid-missing", file=sys.stderr, flush=True)
             return []
-        reach = set()
+        reach = {proof.get("lead_uid")}
         for values in others:
             reach.update(values or [])
         if reach & set(wanted):

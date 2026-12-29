@@ -50,6 +50,7 @@
       "kat_file": "/var/lib/dori-gate/kat.env"
     }],
     "handoff_clients": [],
+    "lead_uid": "REPLACE_WITH_LEAD_ACCOUNT_UID_NUMBER",
     "lead_reachable_uids": [],
     "phone_handoff": {
       "on": false,

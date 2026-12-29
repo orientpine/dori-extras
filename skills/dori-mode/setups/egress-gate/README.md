@@ -185,26 +185,27 @@ transcript, so the relay Dori's account can still word a post during a real call
 
 **Gate-posted phone handoffs** (design of 2026-12-09). The relay above
 trusts a voice bot whose token and bridge sit in an account the lead can reach. With this feature the gate's own bot
-posts the handoff, and only that post counts. It is **off by default** and needs two settings:
+posts the handoff, and only that post counts. It is **off by default** and needs three settings (the fourth, `lead_reachable_uids`, widens the check):
 
 - `owner_proof.handoff_clients` (default `[]`): the UIDs that may call `POST /_gate/handoff` on the Discord loopback
   listener. Empty means every call is refused with `403 handoff-client-required`.
 - `owner_proof.phone_handoff` (default absent): `on` (the switch, default `false`), `channel` (the handoff channel
   id), `kat_file`, `group_id` (and optional `api_base`, `call_seconds` 900, `grace_seconds` 120), exactly as in an
   `owner_call` relay, and `max_per_call` (10). It reuses `owner_proof.release_receipt_key` to sign receipts.
-- `owner_proof.lead_reachable_uids` (default `[]`): the lead's own account and every account it can `sudo` into
-  (`sudo -n -l` of the lead's account). Missing or empty turns the feature off.
+- `owner_proof.lead_uid`: the UID of the lead's own account. Missing, or not an integer, turns the feature off.
+- `owner_proof.lead_reachable_uids` (default `[]`): every account the lead can `sudo` into (`sudo -n -l` of the
+  lead's account).
 
 A handoff client must be out of the lead's reach. The gate drops the whole `handoff_clients` list, logs
 `GATE_HANDOFF_OFF overlap` (at start and on each call) and refuses every caller when any entry is
-a UID in `lead_reachable_uids` or a UID the gate already serves for anything else: `clients`, `admins`, `token_clients`, `ask_clients`, `receipt_clients` or `pick_clients`.
+`lead_uid`, a UID in `lead_reachable_uids` or a UID the gate already serves for anything else:
+`clients`, `admins`, `token_clients`, `ask_clients`, `receipt_clients` or `pick_clients`.
 If `handoff_clients` or any of those lists is present but is not a list of integer UIDs (a single number, a name
 such as `"dori-voice"`, `"1002"`, `true`, a nested list), the list is off too (`GATE_HANDOFF_OFF invalid`): a reach
-the gate cannot read never lets a client through. The same holds when `lead_reachable_uids` is missing or empty
-(`GATE_HANDOFF_OFF lead-reachable-uids-missing`). **Upgrading:** earlier gates had one lead account built in. A host
-that uses `handoff_clients` must add the lead's UID to `owner_proof.lead_reachable_uids` before it installs this
-`gate.py`; until then every handoff is refused with `403 handoff-client-required` and nothing else changes. A list that names
-other accounts but not the lead's own is not detected: the gate cannot tell which account is the lead's.
+the gate cannot read never lets a client through. The same holds when `lead_uid` is missing
+(`GATE_HANDOFF_OFF lead-uid-missing`). **Upgrading:** earlier gates had one lead account built in. A host that uses
+`handoff_clients` must add `owner_proof.lead_uid` before it installs this `gate.py`; until then every handoff is refused
+with `403 handoff-client-required` and nothing else changes.
 
 `POST /_gate/handoff` takes exactly `{"call_id": "<KAT call id>", "text": "<what he ordered>", "phone_mark": false}`
 (16 KiB at most, room for 1500 Korean characters escaped as `\uXXXX`). `text` is one line of 1 to 1500 printable
@@ -244,7 +245,7 @@ included. Change records keep the same `owner_call: {"kat", "direction", "call_a
 
 Not in this change: the root install line. It comes later together with step ④ of the move, when the phone bridge
 moves to a new `dori-phone` system account that is in no sudoers runas list of the lead. Root then installs this
-`gate.py`, sets `lead_reachable_uids`, `phone_handoff` (with `on: true`) and `handoff_clients: [uid(dori-phone)]`,
+`gate.py`, sets `lead_uid`, `lead_reachable_uids`, `phone_handoff` (with `on: true`) and `handoff_clients: [uid(dori-phone)]`,
 and restarts the gate. Until then `handoff_clients` stays empty and the relay keeps working.
 
 The receipt comes from the gate's own Discord gateway session with the proof token (`owner_proof.gateway_url`, default
