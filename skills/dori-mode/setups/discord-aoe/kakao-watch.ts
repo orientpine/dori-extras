@@ -12,6 +12,7 @@ import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { envFilePath, loadEnvFile, resolveInstance } from "../../scripts/src/config.ts";
+import { appendInboxRow } from "../../scripts/src/inbox-append.ts";
 import { type Answer, type CommandClient, delivered, no, OFF, Pace, parseCommand, runCommand, uploads } from "./kakao-commands.ts";
 import {
   addRoom, holdKakaoLock, idString, type KakaoOptions, type KakaoSession, type KakaoState, kakaoOptions, type KMsg, loadKakaoState, loadSdk, type Long, type MarkBack, NO_READ_MARK_TYPES,
@@ -30,6 +31,8 @@ const PAGE = 100;
 // 5 s, doubled: about 2.5 min in all
 const FETCH_TRIES = 6;
 const FETCH_WAIT_MS = 5000;
+const LINE_CHECK_MS = MINUTE;
+const LOCK_STUCK_MS = 20 * MINUTE;
 
 // One login that was tried: when, what for, when and how its connection ended (no end: still up, or the process died).
 // lifted: from before a stop that someone lifted, so it no longer counts.
@@ -54,7 +57,7 @@ type PushedLog = { logId?: unknown; authorId?: KMsg["author_id"]; message?: unkn
 type LoginResult = { chatDatas?: Record<string, unknown>[] };
 export type SessionClient = CommandClient & {
   login(): Promise<unknown>;
-  acquireSession(): Promise<unknown>;
+  acquireSession(): Promise<KakaoSession>;
   executeWithReconnect<T>(run: (state: { session: KakaoSession; loginResult: LoginResult }) => Promise<T>): Promise<T>;
   onPush(handler: (packet: Push) => void): unknown;
   onSessionEvent(handler: (event: { type: string }) => void): unknown;
@@ -88,7 +91,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
   const { now, log } = deps;
   const pace = new Pace(o, now, deps.sleep);
   const logins = readJson<Login[]>(o.logins, []).filter((l) => l.at > now() - 30 * DAY);
-  let up: { client: SessionClient; active: Set<string> } | undefined;
+  let up: { client: SessionClient; session: KakaoSession; active: Set<string> } | undefined;
   let off = "it is starting";
   let release: (() => void) | undefined;
   let endNow: ((end: End) => void) | undefined;
@@ -136,7 +139,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       const link = typeof type === "string" && OPEN_CHAT_TYPES.has(type) ? await openLinkId(session, deps.long(id)) : null;
       const status = await syncAndMark(session, deps.long, id, target, from, link);
       const after = await info();
-      // a newer message since then is unread by right
+      // a newer message since then is unread by right; a count KakaoTalk itself calls invalid is no count, as the library reads it
       const read = after["newMessageCount"] === 0 || after["invalidNewMessageCount"] === true || BigInt(idString(after["lastLogId"]) ?? "0") > BigInt(target);
       return { status, watermark: read ? target : null };
     });
@@ -153,9 +156,37 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     } catch (e) {
       if (up?.client !== client) return; // the connection ended: tried again after the next login
       why = e instanceof Error ? e.message : String(e);
+      void checkLine(client);
     }
     noteMark(o, s, name, id, target, back, why, now, log);
     if (s.retryAt[id] !== undefined) markSoon(id, Math.max(s.retryAt[id] - now(), 0));
+  };
+
+  // Whether the held connection still works. The library learns of an ended one from its socket alone, and not always: one that
+  // ended while a request was on its way stayed "connected" (Bun 1.4.2), and a line that dies silently stays so for about
+  // 15 min. PING is what the library sends every 20 s without looking at the answer; whether KakaoTalk always answers it is not
+  // known, so silence counts only when a room cannot be asked for either.
+  const lineProblem = async (session: KakaoSession): Promise<string | undefined> => {
+    const reply = async (ask: () => Promise<{ statusCode: number }> | undefined): Promise<string | undefined> => {
+      try {
+        const answer = await ask();
+        return !answer || answer.statusCode === -1 ? "it is closed" : undefined;
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      }
+    };
+    const ping = await reply(() => session.getConnection()?.sendPacket("PING", {}));
+    if (!ping?.includes("timeout")) return ping;
+    const [room] = Object.values(s.rooms);
+    return room && reply(() => session.getChannelInfo(deps.long(String(room.id))));
+  };
+  let checking = false;
+  const checkLine = async (client: SessionClient): Promise<void> => {
+    if (checking || up?.client !== client) return;
+    checking = true;
+    const problem = await lineProblem(up.session);
+    checking = false;
+    if (problem !== undefined && up?.client === client) endNow?.({ how: "dropped", text: `the connection is dead (${problem})` });
   };
 
   // Fetches what a room has after its cursor. While that fails its pushed messages wait in `held`: taking one in would move
@@ -170,19 +201,23 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
         for (let complete = false; !complete; ) {
           const from = s.cursors[id] as string;
           const page = await client.getMessagePage(id, { count: PAGE, from });
-          take(name, id, page.messages);
           complete = page.complete;
+          // what was pushed meanwhile goes in with the page it belongs to: the cursor only moves forward
+          const last = page.messages.reduce((max, m) => (BigInt(m.log_id) > max ? BigInt(m.log_id) : max), 0n);
+          take(name, id, [...page.messages, ...(held.get(id) ?? []).filter((m) => complete || BigInt(m.log_id) <= last)]);
           if (!complete && s.cursors[id] === from) throw new Error("an incomplete page without a new message");
         }
     } catch (e) {
       if (up?.client !== client) return;
       const why = (e instanceof Error ? e.message : String(e)).slice(0, 200);
-      if (tried + 1 < FETCH_TRIES) {
+      const empty = why.includes("missing lastLogId"); // the library's word for a room without any message
+      if (!empty) void checkLine(client);
+      if (!empty && tried + 1 < FETCH_TRIES) {
         if (tried === 0) log(`KAKAO_POLL_FAIL ${id} ${why}: tried again`);
         void deps.sleep(FETCH_WAIT_MS * 2 ** tried).then(() => enqueue(() => fetchRoom(client, id, tried + 1)));
         return;
       }
-      log(`KAKAO_MISSED_FAIL ${name} ${id} what came after ${before ?? "its start"} could not be fetched in ${FETCH_TRIES} tries, look in the room; new messages come in from here: ${why}`);
+      if (!empty) log(`KAKAO_MISSED_FAIL ${name} ${id} what came after ${before ?? "its start"} could not be fetched in ${FETCH_TRIES} tries, look in the room; new messages come in from here: ${why}`);
     }
     behind.delete(id);
     take(name, id, held.get(id) ?? []);
@@ -285,22 +320,30 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     behind.clear();
     held.clear();
     for (const { id } of Object.values(s.rooms)) behind.add(String(id));
+    let session: KakaoSession;
     try {
       const first = await Promise.race([
-        client.acquireSession().then(() => undefined),
+        client.acquireSession(),
         ended,
         deps.sleep(LOGIN_LIMIT_MS).then(() => {
           throw new Error(`no answer to the login within ${LOGIN_LIMIT_MS / 1000} s`);
         }),
       ]);
-      if (first) return finish(first);
+      if ("how" in first) return finish(first);
+      session = first;
     } catch (e) {
       client.close();
       return finish(loginEnd(e));
     }
-    up = { client, active: new Set() };
+    up = { client, session, active: new Set() };
     log("KAKAO_SESSION_UP the login was taken and the connection is held");
     enqueue(() => catchUp(client));
+    void (async () => {
+      while (up?.client === client) {
+        await deps.sleep(LINE_CHECK_MS);
+        await checkLine(client);
+      }
+    })();
     return finish(await ended);
   };
 
@@ -308,6 +351,8 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     let why = logins.length === 0 ? "first start" : "the process started";
     let misses = 0;
     let missedAt = 0;
+    let lockSince: number | undefined;
+    let lockSaid = false;
     let halted = s.expiredLogin !== null;
     const halt = (text: string) => {
       off = `it stopped itself: ${text}`;
@@ -341,10 +386,20 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       release ??= await deps.lock();
       if (!release) {
         off = "another KakaoTalk process holds the login's lock";
-        log(`KAKAO_LOCK_BUSY ${o.lock} is held by another KakaoTalk process: no login beside it`);
+        lockSince ??= now();
+        if (lockSince === now()) log(`KAKAO_LOCK_BUSY ${o.lock} is held by another KakaoTalk process: no login beside it`);
+        if (!lockSaid && now() - lockSince >= LOCK_STUCK_MS) {
+          lockSaid = true;
+          const ts = new Date(now()).toISOString();
+          const line = `KAKAO_LOCK_FAIL ${o.lock} has been held by another process for ${Math.round((now() - lockSince) / MINUTE)} min: no KakaoTalk message comes in and no command runs`;
+          log(line);
+          appendInboxRow(o.inbox, { ts, id: `kakao-lock-stuck-${ts}`, kind: "kakao-lock-stuck", content: `${line}. Another watcher or a sign-in on this login is still running: find it with the lock file's inode in /proc/locks and end it.` });
+        }
         await pause(MINUTE);
         continue;
       }
+      lockSince = undefined;
+      lockSaid = false;
       if (quit) break;
       const end = await hold(why);
       if (end.how === "quit") break;
@@ -372,7 +427,10 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     const [room = ""] = operands;
     const run = async (one = parsed): Promise<Answer> => {
       if (!up) return no(OFF, `KAKAO_OFF the KakaoTalk watcher is not connected: ${off}; nothing was done`);
-      return runCommand(up.client, one, up.active);
+      const { client, active } = up;
+      const answer = await runCommand(client, one, active);
+      if (answer.code !== 0) void checkLine(client);
+      return answer;
     };
     if (!up) return run();
     if (name === "message send") return delivered("KAKAO_SEND_FAILED ", "; look in the room before sending it again", await pace.turn(room, 0, deadline, run));

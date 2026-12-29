@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { cliScript, kakaoOptions } from "../../setups/discord-aoe/kakao-core.ts";
+import { addRoom, cliScript, kakaoOptions } from "../../setups/discord-aoe/kakao-core.ts";
 import { handleKakaoProofRequest, startKakaoProofSocket } from "../../setups/discord-aoe/kakao-proof.ts";
 import { cleanScratch, fakeKakao, inbox, json, MIN, msg, setup, START, watch } from "./fixtures/kakao-watch.ts";
 
@@ -131,7 +131,8 @@ test("a new room: named by KakaoTalk, its messages of the last 10 minutes taken 
   await w.pass(MIN);
   k.arrive("400", msg("8", 2, "first words", START / 1000));
   await w.pass(MIN);
-  expect(json(o.rooms)).toEqual({ R: { id: "100" }, "New room": { id: "300" }, [String(big)]: { id: String(big) }, "name of 400": { id: "400" } });
+  expect(addRoom(o, w.state, "500", "New room", () => {})).toBe("New room (500)");
+  expect(json(o.rooms)).toEqual({ R: { id: "100" }, "New room": { id: "300" }, "New room (500)": { id: "500" }, [String(big)]: { id: String(big) }, "name of 400": { id: "400" } });
   expect(inbox(o).map((r) => [r.room, r.id])).toEqual([["New room", "5"], ["name of 400", "8"]]);
   await w.quit();
 });
@@ -161,6 +162,17 @@ test("missed messages that cannot be fetched at first are fetched again on the s
   await w.pass(MIN);
   expect([inbox(o).map((r) => r.id), k.at.length, w.kinds().filter((l) => l === "KAKAO_POLL_FAIL").length]).toEqual([["6", "7"], 1, 1]);
   await w.quit();
+  // KakaoTalk may bring only the newer of the missed ones: what was pushed before them is still taken in
+  const o2 = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" } });
+  const k2 = fakeKakao({});
+  k2.failPages["100"] = 1;
+  const w2 = watch(o2, k2);
+  await w2.pass(1000);
+  for (const id of ["6", "7"]) k2.arrive("100", msg(id, 2, "live"));
+  k2.rooms["100"]?.shift();
+  await w2.pass(MIN);
+  expect(inbox(o2).map((r) => r.id)).toEqual(["6", "7"]);
+  await w2.quit();
 });
 
 test("when they cannot be fetched at all the gap is said once and new messages come in; a connection that ends first leaves them to the next login", async () => {

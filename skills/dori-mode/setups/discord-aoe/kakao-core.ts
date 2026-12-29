@@ -164,6 +164,7 @@ export type KakaoSession = {
   syncMessages(chatId: Long, count: number, cur: Long, max: Long): Promise<LocoReply>;
   markRead(chatId: Long, watermark: Long, linkId?: Long): Promise<LocoReply>;
   getChannelInfo(chatId: Long): Promise<LocoReply>;
+  getConnection(): { sendPacket(method: string, body: object): Promise<{ statusCode: number }> } | null;
 };
 
 // status: NOTIREAD's own; watermark: how far the room is known to be read; type: set only for a room of a type in
@@ -262,7 +263,8 @@ export const loadSdk = async (o: KakaoOptions) => {
 };
 
 export const addRoom = (o: KakaoOptions, s: KakaoState, id: string, title: string | null | undefined, log: (line: string) => void): string => {
-  const name = title || id;
+  // a title another room has already is told apart by the id
+  const name = !title ? id : title in s.rooms ? `${title} (${id})` : title;
   s.rooms[name] = { id };
   save(o.rooms, s.rooms);
   log(`KAKAO_NEW_ROOM ${name} ${id}`);

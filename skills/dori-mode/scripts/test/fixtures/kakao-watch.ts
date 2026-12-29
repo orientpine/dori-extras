@@ -61,6 +61,13 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
   const at: number[] = [];
   let now = () => 0;
   let live: { event: (type: string) => void; push: (method: string, body?: object) => void } | undefined;
+  // line.is: "ended": every packet fails at once; "silent": nothing is answered; "no pings": only PING goes unanswered. In all
+  // of them the library believes it is connected.
+  const line = { is: "up" as "up" | "ended" | "silent" | "no pings" };
+  const wire = (method: string) => {
+    if (line.is === "ended") throw new Error("This socket has been ended by the other party");
+    if (line.is === "silent" || (line.is === "no pings" && method === "PING")) throw new Error(`LOCO packet timeout: ${method} (15000ms)`);
+  };
   const last = (id: string) => rooms[id]?.at(-1)?.log_id ?? "0";
   const session: KakaoSession = {
     syncMessages: async (c, _n, cur, max) => (calls.push(`SYNCMSG ${c} ${cur} ${max}`), { statusCode: 0, body: { isOK: true } }),
@@ -70,7 +77,9 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
       else read[String(c)] = String(w);
       return { statusCode: 0, body: { status: 0 } };
     },
+    getConnection: () => ({ sendPacket: async (method) => (wire(method), { statusCode: 0 }) }),
     getChannelInfo: async (c) => {
+      wire("CHATINFO");
       const unread = (rooms[String(c)] ?? []).filter((m) => BigInt(m.log_id) > BigInt(read[String(c)] ?? "0")).length;
       return { statusCode: 0, body: { chatInfo: { type: types[String(c)] ?? "MultiChat", li: 77, newMessageCount: unread, lastLogId: Number(last(String(c))) } } };
     },
@@ -82,11 +91,12 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
     let onEvent: (e: { type: string }) => void = () => {};
     const connect = async () => {
       if (closed) throw new Error("Client is closed");
-      if (up) return;
+      if (up) return session;
       at.push(now());
       const answer = logins.shift() ?? "taken";
       if (answer !== "taken") throw answer;
       up = true;
+      line.is = "up";
       live = {
         event: (type) => {
           up = false;
@@ -94,9 +104,11 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
         },
         push: (method, body = {}) => onPush({ method, body: body as Record<string, unknown> }),
       };
+      return session;
     };
     const ask = async <T>(what: string, answer: () => T): Promise<T> => {
       await connect();
+      wire(what);
       calls.push(what);
       return answer();
     };
@@ -142,7 +154,7 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
     };
   };
   return {
-    client, calls, at, types, dropMarks, failPages, rooms,
+    client, calls, at, types, dropMarks, failPages, line, rooms,
     marks: () => calls.filter((c) => c.startsWith("NOTIREAD")).map((c) => c.slice(9)),
     clock: (f: () => number) => {
       now = f;
@@ -157,13 +169,13 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
   };
 };
 
-export const watch = (o: KakaoOptions, k: ReturnType<typeof fakeKakao>, refresh: () => Promise<RefreshBack> = async () => ({ ok: false, why: "no_refresh_token" }), time = clock()) => {
+export const watch = (o: KakaoOptions, k: ReturnType<typeof fakeKakao>, refresh: () => Promise<RefreshBack> = async () => ({ ok: false, why: "no_refresh_token" }), time = clock(), busy = false) => {
   const lines: string[] = [];
-  const locks = { held: 0 };
+  const locks = { held: 0, busy };
   k.clock(time.now);
   const w = startSession(o, loadKakaoState(o), {
     client: k.client, long: (id) => id, refresh, now: time.now, sleep: time.sleep, log: (l) => lines.push(l),
-    lock: async () => (locks.held++, () => void locks.held--),
+    lock: async () => (locks.busy ? undefined : (locks.held++, () => void locks.held--)),
   });
   const done = w.run();
   const kinds = () => lines.map((l) => l.split(" ")[0]);

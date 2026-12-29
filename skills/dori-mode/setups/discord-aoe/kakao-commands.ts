@@ -14,7 +14,7 @@ export type CommandClient = {
   getMessages(chat: string, options: { count: number; from?: string }): Promise<Message[]>;
   getMembers(chat: string): Promise<unknown[]>;
   getProfile(): Promise<unknown>;
-  leaveChat(chat: string): Promise<unknown>;
+  leaveChat(chat: string): Promise<Sent>;
   markRead(chat: string, log: string, options?: { linkId: string }): Promise<Sent>;
   sendMessage(chat: string, text: string, options?: { replyTo: Message }): Promise<Sent>;
   sendMultiPhoto(chat: string, photos: { data: Uint8Array; filename: string }[]): Promise<Sent>;
@@ -117,7 +117,10 @@ export const runCommand = async (client: CommandClient, c: Command, active: Read
       case "chat list":
         return say(await chats(client, options, active));
       case "chat leave":
-        return say(await client.leaveChat(chat));
+        {
+          const result = await client.leaveChat(chat);
+          return say(result, result.success ? 0 : 1);
+        }
       case "member list":
         return say(await client.getMembers(chat));
       case "message list":
@@ -204,7 +207,10 @@ export class Pace {
         return no(LIMIT, `KAKAO_FILE_LIMIT ${sent.length} files went out in the last 24 hours and ${this.o.filesADay} is the limit; nothing was sent`);
       if (files > 0) save(this.o.files, [...sent, ...Array<number>(files).fill(this.now())]);
       try {
-        return await job();
+        const answer = await job();
+        // the connection was gone before the job began: nothing went out, so it costs nothing
+        if (files > 0 && answer.code === OFF) save(this.o.files, sent);
+        return answer;
       } finally {
         this.last = this.now();
         this.rooms.set(room, this.last);

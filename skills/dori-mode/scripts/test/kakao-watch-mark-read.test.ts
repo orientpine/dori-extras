@@ -23,6 +23,7 @@ test("a sync from a read mark below the server's floor (isOK false, minLogId) is
     syncMessages: async (c, n, cur, max) => (calls.push(`SYNCMSG ${c} ${n} ${cur} ${max}`), { statusCode: 0, body: BigInt(String(cur)) >= 6n ? { isOK: true } : { isOK: false, minLogId: { low: 6, high: 0 } } }),
     markRead: async (c, wm) => (calls.push(`NOTIREAD ${c} ${wm}`), { statusCode: 0, body: { status: 0 } }),
     getChannelInfo: async () => ({ statusCode: 0, body: {} }),
+    getConnection: () => null,
   };
   expect(await syncAndMark(session, String, "100", "7", "4", null)).toBe(0);
   expect(calls).toEqual(["SYNCMSG 100 80 4 7", "SYNCMSG 100 80 6 7", "NOTIREAD 100 7"]);

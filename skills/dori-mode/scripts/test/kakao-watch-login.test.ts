@@ -147,3 +147,35 @@ test("an unreachable network is no login: it is tried again 1 min to 1 h apart, 
   expect(k.at.length).toBe(before + 1);
   await again.quit();
 });
+
+test("a login's lock that another process keeps holds the watcher back without a login, and is said once after 20 minutes", async () => {
+  const o = setup({ rooms });
+  const k = fakeKakao({});
+  const w = watch(o, k, undefined, undefined, true);
+  await w.pass(5 * 60 * MIN);
+  expect([k.at.length, w.kinds().filter((l) => l?.startsWith("KAKAO_LOCK")), inbox(o).map((r) => r.kind)]).toEqual([0, ["KAKAO_LOCK_BUSY", "KAKAO_LOCK_FAIL"], ["kakao-lock-stuck"]]);
+  w.locks.busy = false;
+  await w.pass(2 * MIN);
+  expect(k.at.length).toBe(1);
+  await w.quit();
+});
+
+test("a dead connection the library does not notice is found within two minutes, or at once by a failing command, and replaced; one that only leaves PING unanswered is kept", async () => {
+  const o = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" } });
+  const k = fakeKakao({});
+  const w = watch(o, k);
+  await w.pass(40 * MIN);
+  k.line.is = "no pings";
+  await w.pass(60 * MIN);
+  expect(k.at.length).toBe(1);
+  k.line.is = "silent";
+  k.arrive("100", msg("6", 2, "in the dark"), false);
+  await w.pass(3 * MIN);
+  expect([k.at.length, inbox(o).map((r) => r.id), w.lines.some((l) => l.startsWith("KAKAO_SESSION_DOWN dropped: the connection is dead"))]).toEqual([2, ["6"], true]);
+  await w.pass(40 * MIN);
+  k.line.is = "ended";
+  expect((await w.ask(["message", "send", "100", "x"])).code).toBe(1);
+  await w.pass(MIN + 1000);
+  expect([k.at.length, (await w.ask(["message", "send", "100", "x"])).code]).toEqual([3, 0]);
+  await w.quit();
+});

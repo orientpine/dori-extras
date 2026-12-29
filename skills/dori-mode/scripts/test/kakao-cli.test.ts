@@ -41,7 +41,7 @@ const log = (line) => appendFileSync(${calls}, line + "\\n");
 export const Long = { fromString: (s) => s };
 export class KakaoTalkClient {
   async login() {}
-  async acquireSession() { log("login"); }
+  async acquireSession() { log("login"); return {}; }
   onPush() {}
   onSessionEvent() {}
   close() { log("close"); }
@@ -130,10 +130,10 @@ test("login reads the account file, formats a phone login, and hands the passwor
   expect([loginArgv("/l", "am", "a@b", "/p", "tablet", "linux"), loginArgv("/l", "am", "a@b", "/p", "tablet", "win32"), loginArgv("/l", "am", "a@b", "/p", "tablet", "darwin")]).toEqual([["flock", "-w", "120", "-E", "200", "/l", ...login], login, login]);
   const dir = scratch();
   writeFileSync(join(dir, "kakao.env"), "KAKAO_EMAIL=010-1234-5678\nKAKAO_PASSWORD=secret\n");
-  const r = await runScript("kakao-login.ts", ["--phone", "82"], { DORI_KAKAO_STATE_DIR: dir, DORI_KAKAO_ACCOUNT_FILE: join(dir, "kakao.env"), DORI_KAKAO_CLI: fakeCli(dir), TMPDIR: dir }, dir);
+  const r = await runScript("kakao-login.ts", ["--phone", "82"], { DORI_KAKAO_STATE_DIR: dir, DORI_KAKAO_ACCOUNT_FILE: join(dir, "kakao.env"), DORI_KAKAO_CLI: fakeCli(dir), AGENT_MESSENGER_CONFIG_DIR: join(dir, "am"), TMPDIR: dir }, dir);
   expect([r.code, r.out.trim(), readFileSync(join(dir, "seen-password"), "utf8")]).toEqual([3, "KAKAO_LOGIN_EXIT 3", "secret"]);
   expect(readFileSync(join(dir, "calls.log"), "utf8").trim()).toMatch(/^kakaotalk auth login --email \+82 1012345678 --password-file \S+[\\/]password --device-type tablet --pretty$/);
-  expect(existsSync(join(dir, ".config", "agent-messenger", "kakao.lock"))).toBe(true);
+  expect(existsSync(join(dir, "am", "kakao.lock"))).toBe(true);
   expect(readFileSync(join(dir, "calls.log"), "utf8")).not.toContain("secret");
   expect([...new Bun.Glob("kakao-login-*").scanSync({ cwd: dir, onlyFiles: false })]).toEqual([]);
 });
