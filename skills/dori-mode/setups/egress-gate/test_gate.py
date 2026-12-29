@@ -3039,6 +3039,16 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             code, out = await tool("x", "mail", "--to", "a@example.net", "--subject", "s", "--text-file", "-", user="root")
         self.assertEqual((code, out, len(self.service.pending())), (1, "", seen))
 
+    async def test_the_tool_judges_its_own_connection_not_who_listens_now(self):
+        control = load("gatectl")
+        first = socket.create_server(("127.0.0.1", 0))
+        with first, socket.create_connection(first.getsockname()) as connection:
+            self.assertIsNone(control.peer_uid(connection, 0.1))  # nobody has taken it yet: not known, so not trusted
+            taken, _ = first.accept()
+            with taken:
+                first.close()  # another program may listen on the port from here on
+                self.assertEqual(control.peer_uid(connection), os.getuid())
+
     async def test_a_waiting_mail_never_joins_a_batch_card(self):
         self.mail_on()
         await self.request(path="/_gate/mail", data=self.MAIL)

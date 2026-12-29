@@ -5,18 +5,27 @@ import http.client
 import json
 from pathlib import Path
 import pwd
+import socket
 import sys
+import time
 from urllib.parse import quote, urlencode
 
 
-def listener_uid(port: int, table: str = "/proc/net/tcp") -> int | None:
-    """The account whose program listens on 127.0.0.1:port."""
-    with open(table, encoding="ascii") as stream:
-        for line in stream:
-            cells = line.split()
-            if len(cells) > 7 and cells[1] == f"0100007F:{port:04X}" and cells[3] == "0A":
-                return int(cells[7])
-    return None
+def peer_uid(connection: socket.socket, seconds: float = 5) -> int | None:
+    """The account at the other end of this very connection. Who listens on the port now may be somebody else.
+
+    The kernel names the account once the other side has taken the connection, so this waits a moment for it."""
+    server, client = (f"0100007F:{end[1]:04X}" for end in (connection.getpeername(), connection.getsockname()))
+    deadline = time.monotonic() + seconds
+    while True:
+        with open("/proc/net/tcp", encoding="ascii") as stream:
+            for cells in map(str.split, stream):
+                # An inode says that a program holds the socket; before that the account column reads 0.
+                if len(cells) > 9 and cells[1] == server and cells[2] == client and cells[9] != "0":
+                    return int(cells[7])
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.02)
 
 
 def request(port: int, gate_user: str, method: str, path: str, data=None, proof=None):
@@ -27,8 +36,8 @@ def request(port: int, gate_user: str, method: str, path: str, data=None, proof=
     try:
         connection.connect()
         # Any account may open this port while the gate is down. A program in its place could show the owner a consent
-        # page of its own or take the mail, so nothing is sent before the listener is known to be the gate.
-        if listener_uid(port) != pwd.getpwnam(gate_user).pw_uid:
+        # page of its own or take the mail, so nothing is sent before the other end is known to be the gate.
+        if peer_uid(connection.sock) != pwd.getpwnam(gate_user).pw_uid:
             raise SystemExit(f"port {port} is not held by {gate_user}; nothing was sent. Stop that program, then restart the gate")
         connection.request(method, path, json.dumps(data).encode() if data is not None else b"", headers)
         response = connection.getresponse()

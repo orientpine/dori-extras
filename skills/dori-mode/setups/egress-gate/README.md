@@ -537,8 +537,8 @@ gatectl.py mail --to friend@example.net --subject '회의 시간' --text-file bo
   gate: `/_gate/access-token` refuses that grant, and any grant for `gmail.send` alone, also for `token_clients` and
   after `mail_send` was removed. A mixed grant such as `jobs` may hold a send scope and is still minted, so do not give
   `token_clients` one on a host that relies on these cards.
-- **The right listener.** `gatectl.py` sends nothing until it sees that the port belongs to the gate's account
-  (`--gate-user`, `dori-gate` by default): any account can open the port while the gate is down.
+- **The right listener.** `gatectl.py` sends nothing until the kernel says that the other end of its own connection is
+  the gate's account (`--gate-user`, `dori-gate` by default): any account can open the port while the gate is down.
 - **The card's bot.** `owner_proof.token_file` must hold a bot of the gate's own. With the Dori's bot, the Dori could
   reword a card while the owner reads it and put the text back before the gate checks it.
 
