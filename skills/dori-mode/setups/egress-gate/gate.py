@@ -61,6 +61,9 @@ MCP_READS = {
 }
 MCP_PLUMBING = {"initialize", "ping", "tools/list"}
 MCP_HEADERS = {"mcp-session-id", "mcp-protocol-version"}
+# Google refused a grant's refresh token (approval taken back, client removed): the next try waits 5 min, doubled up to
+# 1 h, or until the token or client file changes.
+GRANT_REFUSED_WAIT, GRANT_REFUSED_WAIT_MAX = 300, 3600
 BAD_SCOPES = {"gmail.send", "gmail.compose", "gmail.insert", "gmail.modify",
               "gmail.settings.basic", "gmail.settings.sharing"}
 READS = {"GET", "HEAD"}
@@ -1401,6 +1404,7 @@ class Gate:
         self.access = ""
         self.expiry = 0.0
         self.grant_access = {}
+        self.grant_refused = {}  # grant name -> when Google refused its refresh token (refuse_grant)
         self.auth_pending = None
         self.servers = {}
         self.connections = set()
@@ -1544,12 +1548,23 @@ class Gate:
             path = self.state / spec["token_file"]
             if not path.exists():
                 raise Refused("google-auth-required", 503)
+            stamp = [(s.st_mtime_ns, s.st_size) for s in (path.stat(), (self.state / (
+                spec.get("client_secret") or "client_secret.json")).stat())]
+            refused = self.grant_refused.get(spec["name"])
+            if refused and refused["stamp"] == stamp and time.monotonic() < refused["until"]:
+                raise Refused("google-approval-refused", 503, extra={"message": refused["message"]})
             stored = json.loads(path.read_text())
             secret = self.secret(spec)
-            result = await self.fetch_json("POST", secret["token_uri"],
+            status, _, content = await self.fetch("POST", secret["token_uri"],
                 {"content-type": "application/x-www-form-urlencoded"},
                 urlencode(dict(client_id=secret["client_id"], client_secret=secret["client_secret"],
                                refresh_token=stored["refresh_token"], grant_type="refresh_token")).encode())
+            if status in {400, 401, 403}:
+                self.refuse_grant(spec["name"], stamp, refused)
+            if not 200 <= status < 300:
+                raise Refused("upstream-check-failed", 502)
+            self.grant_refused.pop(spec["name"], None)
+            result = json_object(content)
             token = result["access_token"]
             expiry = time.time() + int(result.get("expires_in", 3600))
             scope = str(result.get("scope") or stored.get("scope", ""))
@@ -1558,6 +1573,18 @@ class Gate:
             else:
                 self.grant_access[spec["name"]] = (token, expiry, scope)
             return token, expiry, scope
+
+    def refuse_grant(self, name: str, stamp: list, before: dict | None) -> None:
+        """Google said no to this grant's refresh token: remember it, tell it once, and answer the caller why."""
+        tries = before["tries"] + 1 if before and before["stamp"] == stamp else 1
+        message = (f"Google no longer accepts the gate's approval (grant {name}), so nothing that uses it works. Approve "
+                   "it again (gatectl: auth-url, then auth-finish); it works at once after that, no restart needed. The "
+                   "gate also tries again by itself, in 5 minutes and then less often, at least once an hour.")
+        self.grant_refused[name] = dict(stamp=stamp, tries=tries, message=message, until=time.monotonic() + min(
+            GRANT_REFUSED_WAIT * 2 ** (tries - 1), GRANT_REFUSED_WAIT_MAX))
+        if tries == 1:
+            print(f"GATE_GOOGLE_REFUSED {message}", file=sys.stderr, flush=True)
+        raise Refused("google-approval-refused", 503, extra={"message": message})
 
     async def mint(self, uid, method, query, writer) -> None:
         """Night jobs on the node get a short access token of a named grant, never a refresh token."""

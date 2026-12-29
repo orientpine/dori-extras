@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from unittest.mock import AsyncMock, patch
 
@@ -271,6 +272,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.service.close)
         self.ports = {name: server.sockets[0].getsockname()[1] for name, server in self.service.servers.items()}
 
+    token_reply = None  # (status, body) the fake Google answers a token request with instead of a token
+
     async def close_fake(self):
         self.fake.close()
         await self.fake.wait_closed()
@@ -282,6 +285,9 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             path = urlsplit(target).path
             data = {}
             status = 200
+            if path == "/token" and getattr(self, "token_reply", None):  # NodeGateTests borrows this fake
+                await gate.reply(writer, *self.token_reply)
+                return
             if path == "/token":
                 data = {"access_token": "access-secret", "expires_in": 3600,
                         "refresh_token": "refresh-new", "scope": self.scope}
@@ -5901,6 +5907,38 @@ class NodeGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(journal)["grant"], "jobs")
         self.assertNotIn("access-secret", journal)
         self.assertNotIn("jobs-refresh", journal)
+
+    async def test_an_approval_google_took_back_is_asked_slowly_told_once_and_works_at_once_after_a_new_one(self):
+        self.jobs()
+        clock = [1000.0]
+        self.token_reply = (400, b'{"error":"invalid_grant"}')
+        asked = lambda: len([r for r in self.seen if r[1] == "/token"])
+        err = io.StringIO()
+        with (patch.object(gate, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: clock[0]})),
+              contextlib.redirect_stderr(err)):
+            counts = []
+            for minutes in (0, 1, 4, 5, 9, 1):  # asked at 0, 5 and 19 minutes; in between nothing goes out
+                clock[0] += minutes * 60
+                answer, body = await self.request("GET", "/_gate/access-token?grant=jobs", proof=False)
+                self.assertEqual((answer, json.loads(body)["error"]), (503, "google-approval-refused"))
+                self.assertIn("auth-url", json.loads(body)["message"])
+                counts.append(asked())
+            self.assertEqual(counts, [1, 1, 2, 2, 3, 3])
+            self.assertEqual(err.getvalue().count("GATE_GOOGLE_REFUSED"), 1)
+            # another grant is not held up, and a new approval ends the wait at once
+            self.token_reply = None
+            self.assertEqual((await self.request())[0], 200)
+            (self.state / "jobs-token.json").write_text('{"refresh_token":"jobs-refresh-new","scope":"openid"}')
+            self.assertEqual((await self.request("GET", "/_gate/access-token?grant=jobs", proof=False))[0], 200)
+
+    async def test_an_outage_at_google_is_no_refusal(self):
+        self.jobs()
+        self.token_reply = (503, b"{}")
+        for _ in range(2):
+            answer, body = await self.request("GET", "/_gate/access-token?grant=jobs", proof=False)
+            self.assertEqual((answer, json.loads(body)["error"]), (502, "upstream-check-failed"))
+        self.token_reply = None
+        self.assertEqual((await self.request("GET", "/_gate/access-token?grant=jobs", proof=False))[0], 200)
 
     async def test_access_tokens_are_refused_to_everyone_else_and_never_for_the_reverse_apis_grant(self):
         self.jobs(consented=False)

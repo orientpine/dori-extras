@@ -856,7 +856,9 @@ jobs that cannot carry an owner message (scheduled reminders, Drive publishing):
 `{"access_token", "expires_in", "scope"}` (never a refresh token) and appends
 `{ts, uid, grant}` to `tokens.jsonl`; everyone else gets `403 token-client-required`, a grant not yet
 consented `503 google-auth-required`, and the reverse API's own grant is never minted
-(`400 grant-required`). A named grant may hold send-capable scopes (the jobs it serves send approved
+(`400 grant-required`). When Google refuses a grant's refresh token (the approval was taken back) the answer is
+`503 google-approval-refused` with what to do, the gate says it once (`GATE_GOOGLE_REFUSED ...`) and asks Google again
+after 5 min, doubled up to 1 h, or at once after a new consent. A named grant may hold send-capable scopes (the jobs it serves send approved
 mail themselves); the reverse API's grant still may not. Consent per grant:
 `gatectl.py auth-url --grant jobs`, then `gatectl.py auth-finish --grant jobs '<redirect>'`.
 `gatectl.py status` lists `grants` with presence and scopes only.
