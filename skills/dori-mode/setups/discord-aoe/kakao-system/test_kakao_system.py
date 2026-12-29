@@ -3,13 +3,16 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import os
-import signal
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -48,105 +51,70 @@ class ServerTests(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp()
         os.mkdir(os.path.join(self.home, "state"))
-        self.calls: list[tuple[list[str], dict, list[bytes]]] = []
-        self.answers: list[tuple[int, bytes]] = []
+        self.calls: list[tuple[list[str], float, list[bytes]]] = []
 
-    def runner(self, argv, env, stdout):
-        files = [Path(a).read_bytes() for a in argv if a.startswith(self.home)]
-        self.calls.append((list(argv), env, files))
-        if stdout is None:
-            return 0
-        rc, answer = self.answers.pop(0) if self.answers else (0, SENT)
-        stdout.write(answer)
-        return rc
+    def asked(self, words, budget):
+        self.calls.append((list(words), budget, [Path(a).read_bytes() for a in words if a.startswith(self.home)]))
+        return server.Answer(0, SENT.decode(), "")
 
-    def upload(self, *names: str, options: tuple[str, ...] = ()) -> tuple[int, str, str]:
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = self.call("message", "upload-tar", *options, "100",
-                             stdin=tar_of(*((name, name.encode(), tarfile.REGTYPE) for name in names)))
-        return code, out.getvalue(), err.getvalue()
+    def call(self, *args: str, stdin: io.BytesIO | None = None, clock=lambda: 1000.0) -> int:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return server.main(list(args), stdin or io.BytesIO(), home=self.home, asked=self.asked, clock=clock)
 
-    def call(self, *args: str, stdin: io.BytesIO | None = None) -> int:
-        return server.main(list(args), stdin or io.BytesIO(), cli="/x/agent-messenger", lock="/x/kakao.lock",
-                           home=self.home, runner=self.runner, clock=lambda: 1000.5)
-
-    def test_allowed_commands_pass_through_under_the_lock(self):
+    def test_allowed_commands_are_asked_of_the_watcher_with_their_budget(self):
         for args in (["message", "send", "100", "hi"], ["chat", "list", "--all"], ["message", "list", "100", "-n", "5"],
                      ["member", "list", "100"], ["message", "mark-read", "100", "7"], ["whoami"]):
             self.assertEqual(self.call(*args), 0)
-            wait, deadline = ("14", "1015") if args[:2] == ["message", "send"] else ("94", "1095")  # start 1000.5
-            self.assertEqual(self.calls[-1][0], ["flock", "-w", wait, "-E", "200", "/x/kakao.lock", "sh", "-c",
-                                                 server.DEADLINED, deadline, "/x/agent-messenger", "kakaotalk", *args])
-            self.assertEqual(self.calls[-1][1]["HOME"], self.home)
+            self.assertEqual(self.calls[-1][:2], (args, 20 if args[:2] == ["message", "send"] else 100))
 
-    def test_every_budget_with_its_lock_wait_ends_before_the_vault_gives_up_on_the_call(self):
+    def test_every_budget_ends_before_the_vault_gives_up_on_the_call(self):
         vault = load("kakao_vault_limits", "kakao-vault.py")
-        self.assertLess(server.TOTALS[("message", "send")] + 1, vault.KAKAO_TIMEOUT)
-        self.assertLess(server.TOTALS[("message", "upload")] + 1, vault.UPLOAD_TIMEOUT)
-        self.assertLess(server.DEFAULT_TOTAL + 1, vault.READ_TIMEOUT)
+        self.assertLess(server.BUDGETS[("message", "send")] + 1, vault.KAKAO_TIMEOUT)
+        self.assertLess(server.BUDGETS[("message", "upload")] + 1, vault.UPLOAD_TIMEOUT)
+        self.assertLess(server.DEFAULT_BUDGET + 1, vault.READ_TIMEOUT)
 
-    def test_a_budget_spent_before_the_lock_runs_nothing(self):
-        clock = iter([1000.0, 1016.0])
-        with contextlib.redirect_stderr(io.StringIO()):
-            code = server.main(["message", "send", "100", "hi"], io.BytesIO(), cli="/x/agent-messenger",
-                               lock="/x/kakao.lock", home=self.home, runner=self.runner, clock=lambda: next(clock))
-        self.assertEqual(code, 124)
-        self.assertFalse(self.calls)
+    def test_unpacking_counts_against_the_upload_s_budget(self):
+        tar = lambda: tar_of(("a", b"A", tarfile.REGTYPE))
+        self.assertEqual(self.call("message", "upload-tar", "100", stdin=tar(), clock=iter([0.0, 80.0]).__next__), 0)
+        self.assertEqual(self.calls[-1][1], 500)
+        self.assertEqual(self.call("message", "upload-tar", "100", stdin=tar(), clock=iter([0.0, 580.0]).__next__), 2)
+        self.assertEqual(len(self.calls), 1)
 
-    def test_the_wrapper_runs_nothing_once_its_deadline_passed(self):
-        ran = os.path.join(self.home, "ran")
-        up = int(float(Path("/proc/uptime").read_text().split()[0]))
-        code = subprocess.run(["sh", "-c", server.DEADLINED, str(up), "touch", ran]).returncode
-        self.assertEqual(code, 200)
-        self.assertFalse(os.path.exists(ran))
+    def wire(self, answer) -> tuple[server.Answer, dict]:
+        """ask() against a socket whose server answers with `answer` (bytes, or None: it never answers)."""
+        path = os.path.join(self.home, "w.sock")
+        seen: dict = {}
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(path)
+            listener.listen()
 
-    def test_a_busy_lock_or_a_timeout_is_named(self):
-        for rc, word in ((200, "KAKAO_LOCK_BUSY"), (124, "KAKAO_TIMEOUT"), (137, "KAKAO_TIMEOUT")):
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                code = server.main(["message", "list", "100"], io.BytesIO(), cli="/x/agent-messenger",
-                                   lock="/x/kakao.lock", home=self.home, runner=lambda argv, env, stdout: rc)
-            self.assertEqual(code, rc)
-            self.assertTrue(err.getvalue().startswith(word), err.getvalue())
+            def serve():
+                peer, _ = listener.accept()
+                with peer:
+                    seen.update(json.loads(peer.makefile().readline()))
+                    if answer is None:
+                        peer.recv(1)  # until the caller gives up
+                    else:
+                        peer.sendall(answer)
+            thread = threading.Thread(target=serve)
+            thread.start()
+            got = server.ask(["message", "send", "100", "secret body"], 0.3 if answer is None else 20, path)
+            thread.join()
+        return got, seen
 
-    def test_a_command_past_its_limit_ends_with_its_children_and_frees_the_lock(self):
-        lock = os.path.join(self.home, "state", "kakao.lock")
-        cli = os.path.join(self.home, "agent-messenger")
-        Path(cli).write_text("#!/bin/sh\n(trap '' TERM; sleep 30) &\nwait\n")
-        os.chmod(cli, 0o755)
-        old = server.DEFAULT_TOTAL
-        server.DEFAULT_TOTAL = 10
-        try:
-            with contextlib.redirect_stderr(io.StringIO()):
-                code = server.main(["message", "list", "100"], io.BytesIO(), cli=cli, lock=lock, home=self.home)
-        finally:
-            server.DEFAULT_TOTAL = old
-        self.assertEqual(code, 124)
-        self.assertEqual(subprocess.run(["flock", "-w", "5", lock, "true"]).returncode, 0)
+    def test_the_socket_carries_one_request_and_a_long_answer(self):
+        out = "x" * 300_000
+        got, seen = self.wire(json.dumps({"code": 4, "out": out, "err": "e\n"}).encode() + b"\n")
+        self.assertEqual((got, seen), (server.Answer(4, out, "e\n"), {"args": ["message", "send", "100", "secret body"], "budget": 20}))
 
-    def test_a_lock_held_past_the_budget_runs_nothing(self):
-        lock = os.path.join(self.home, "state", "kakao.lock")
-        ran = os.path.join(self.home, "ran")
-        cli = os.path.join(self.home, "agent-messenger")
-        Path(cli).write_text(f"#!/bin/sh\ntouch {ran}\n")
-        os.chmod(cli, 0o755)
-        holder = subprocess.Popen(["flock", lock, "sh", "-c", "echo held; exec sleep 30"], stdout=subprocess.PIPE, text=True,
-                                  start_new_session=True)
-        old = server.DEFAULT_TOTAL
-        try:
-            self.assertEqual(holder.stdout.readline().strip(), "held")
-            server.DEFAULT_TOTAL = 8
-            with contextlib.redirect_stderr(io.StringIO()):
-                code = server.main(["message", "list", "100"], io.BytesIO(), cli=cli, lock=lock, home=self.home)
-        finally:
-            server.DEFAULT_TOTAL = old
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(holder.pid, signal.SIGKILL)
-            holder.wait()
-            holder.stdout.close()
-        self.assertEqual(code, 200)
-        self.assertFalse(os.path.exists(ran))
+    def test_no_watcher_a_silent_one_and_one_that_dies_are_named_and_never_a_success(self):
+        got = server.ask(["message", "send", "100", "secret body"], 1, os.path.join(self.home, "none.sock"))
+        self.assertEqual((got.code, got.err[:9]), (3, "KAKAO_OFF"))
+        for answer, code, word in ((None, 124, "KAKAO_TIMEOUT"), (b"", 1, "KAKAO_FAIL"), (b'{"code":0', 1, "KAKAO_FAIL")):
+            got, _ = self.wire(answer)
+            self.assertEqual((got.code, got.err.split()[0]), (code, word))
+            self.assertNotIn("secret body", got.err)
+            os.unlink(os.path.join(self.home, "w.sock"))
 
     def test_login_logout_and_path_uploads_are_refused(self):
         for args in (["auth", "login"], ["auth", "status"], ["auth", "logout"], ["message", "upload", "100", "/etc/passwd"],
@@ -157,84 +125,19 @@ class ServerTests(unittest.TestCase):
     def test_upload_tar_extracts_plain_files_in_order_and_cleans_up(self):
         code = self.call("message", "upload-tar", "--as", "multi", "100",
                          stdin=tar_of(("b.png", b"B", tarfile.REGTYPE), ("a.jpg", b"A", tarfile.REGTYPE)))
-        self.assertEqual(code, 0)
-        argv, _, files = self.calls[0]
-        self.assertEqual(argv[:16], ["flock", "-w", "574", "-E", "200", "/x/kakao.lock", "sh", "-c", server.DEADLINED, "1575",
-                                     "/x/agent-messenger", "kakaotalk", "message", "upload", "--as", "multi"])
-        self.assertEqual(argv[16], "100")
-        self.assertEqual([os.path.basename(a) for a in argv[17:]], ["b.png", "a.jpg"])
+        words, _, files = self.calls[0]
+        self.assertEqual((code, words[:5]), (0, ["message", "upload", "--as", "multi", "100"]))
+        self.assertEqual([os.path.basename(a) for a in words[5:]], ["b.png", "a.jpg"])
         self.assertEqual(files, [b"B", b"A"])
         self.assertEqual(os.listdir(os.path.join(self.home, "state")), [])
 
-    def test_files_without_as_multi_go_one_message_each(self):
-        code, out, err = self.upload("b.png", "a.png", options=("--mime", "image/png"))
-        self.assertEqual((code, out.encode(), err), (0, SENT * 2, ""))
-        self.assertEqual([argv[12:-1] for argv, _, _ in self.calls],
-                         [["message", "upload", "--mime", "image/png", "100"]] * 2)
-        self.assertEqual([files for _, _, files in self.calls], [[b"b.png"], [b"a.png"]])
-
-    def test_an_upload_that_did_not_arrive_fails_and_names_its_file(self):
-        for rc, answer in ((0, b'{"success":true,"status_code":0,"log_id":"0","sent_at":0}'),
-                           (0, b'{"success":true}'),
-                           (0, b'{"success":false,"log_id":"0"}'), (1, b'{"success":false,"log_id":"0"}'),
-                           (1, b'{"error":"SHIP rejected (status -203)"}'), (0, b"not json"), (0, b""), (124, b""), (1, SENT)):
-            with self.subTest(rc=rc, answer=answer):
-                self.calls.clear()
-                self.answers = [(0, SENT), (rc, answer)]
-                code, out, err = self.upload("1.png", "2.png", "3.png")
-                self.assertEqual(code, rc or 1)
-                self.assertEqual(out.encode(), SENT + answer)
-                self.assertIn("KAKAO_UPLOAD_FAILED '2.png': ", err)
-                self.assertIn("1 of 3 sent before it, 1 not tried", err)
-                self.assertEqual(len(self.calls), 2)
-                self.assertEqual(os.listdir(os.path.join(self.home, "state")), [])
-
-    def test_only_as_multi_sends_an_album_and_it_needs_a_log_id_too(self):
-        for options, calls in ((("--as", "multi"), 1), (("--account", "multi"), 2), (("--as", "multi", "--as", "photo"), 2)):
-            self.calls.clear()
-            self.assertEqual(self.upload("1.png", "2.png", options=options)[0], 0)
-            self.assertEqual(len(self.calls), calls, options)
-        self.answers = [(0, b'{"success":true,"log_id":"0"}')]
-        code, _, err = self.upload("1.png", "2.png", options=("--as", "multi"))
-        self.assertEqual(code, 1)
-        self.assertIn("KAKAO_UPLOAD_FAILED '1.png', '2.png': ", err)
-
-    def test_a_result_that_cannot_be_kept_is_a_failure(self):
-        os.rmdir(os.path.join(self.home, "state"))
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            self.assertEqual(self.call("message", "send", "100", "hi"), 1)
-        self.assertIn("KAKAO_SEND_FAILED its result could not be kept", err.getvalue())
-        self.assertFalse(self.calls)
-
-    def test_a_text_that_did_not_arrive_fails(self):
-        for rc, answer in ((0, SENT), (0, b'{"success":false,"status_code":-203,"log_id":"0"}'),
-                           (0, b'{"success":true,"log_id":"0"}'), (1, b""), (200, b"")):
-            with self.subTest(rc=rc, answer=answer):
-                self.answers = [(rc, answer)]
-                out, err = io.StringIO(), io.StringIO()
-                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                    code = self.call("message", "send", "--", "100", "secret body")
-                self.assertEqual(out.getvalue().encode(), answer)
-                self.assertNotIn("secret body", err.getvalue())
-                if answer == SENT:
-                    self.assertEqual((code, err.getvalue()), (0, ""))
-                else:
-                    self.assertEqual(code, rc or 1)
-                    self.assertIn("KAKAO_SEND_FAILED ", err.getvalue().splitlines()[-1])
-
     def test_a_file_over_the_limit_refuses_the_whole_upload(self):
-        old = server.MAX_FILE_BYTES
-        server.MAX_FILE_BYTES = 5
-        try:
-            self.assertEqual(self.upload("a.png")[0], 0)
-            self.calls.clear()
-            code, _, err = self.upload("a.png", "too-big.zip")
-        finally:
-            server.MAX_FILE_BYTES = old
-        self.assertEqual(code, 2)
-        self.assertIn("KAKAO_REFUSED 'too-big.zip' is ", err)
-        self.assertFalse(self.calls)
+        err = io.StringIO()
+        with unittest.mock.patch.object(server, "MAX_FILE_BYTES", 5), contextlib.redirect_stderr(err):
+            for names in (["a.png"], ["a.png", "too-big.zip"]):
+                code = self.call("message", "upload-tar", "100", stdin=tar_of(*((n, n.encode(), tarfile.REGTYPE) for n in names)))
+        self.assertEqual((code, len(self.calls)), (2, 1))
+        self.assertIn("KAKAO_REFUSED 'too-big.zip' is ", err.getvalue())
 
     def test_upload_tar_refuses_links_paths_and_bad_options(self):
         secret = os.path.join(self.home, "secret")

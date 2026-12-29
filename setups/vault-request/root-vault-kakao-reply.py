@@ -134,7 +134,7 @@ FINALS = ("", "k", "k", "k", "n", "n", "n", "t", "l", "k", "m", "l", "l", "l", "
           "t", "t", "k", "t", "p", "t")
 LIVE_PINS = {
     CARD_CHECKER: "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a",
-    KAKAO: "2031318f1d96195f994fc1694e4829a1db28d84565b91198215c5606b36c0085",
+    KAKAO: "cb52da367c7453f30aa1424e697fa93233ace7b3db30498b6e6ecde0aa68283b",
 }
 # What okdori's sudo line reaches (kakao's own allow-list) -> the vault request that gives the lead the same.
 PARITY = {

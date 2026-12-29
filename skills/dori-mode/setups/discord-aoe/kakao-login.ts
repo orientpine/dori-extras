@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-// Signs the Dori's Kakao account in for kakao-watch.ts: agent-messenger kakaotalk auth login, under the watcher's lock.
+// Signs the Dori's Kakao account in for kakao-watch.ts: agent-messenger kakaotalk auth login, under the login's lock, which a
+// running watcher holds: stop the watcher first, unless it has stopped itself (KAKAO_AUTH_EXPIRED).
 // The login and password come from DORI_KAKAO_ACCOUNT_FILE (KAKAO_EMAIL=, KAKAO_PASSWORD=); the password reaches
 // agent-messenger only through a 0600 file that is removed afterwards. --phone <country code> turns a phone number
 // login like 010-1234-5678 into +82 1012345678.
@@ -7,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { envFilePath, loadEnvFile, resolveInstance } from "../../scripts/src/config.ts";
-import { type KakaoLock, kakaoOptions, LOCK_BUSY, LOCK_WAIT_S, ownsLock, takeKakaoLock } from "./kakao-watch.ts";
+import { type KakaoLock, kakaoOptions, LOCK_BUSY, LOCK_WAIT_S, ownsLock, takeKakaoLock } from "./kakao-core.ts";
 
 export const readAccount = (text: string): { login: string; password: string } => {
   const lines = text.split("\n").map((l) => /^\s*([A-Z_]+)=(.*)$/.exec(l));

@@ -38,5 +38,10 @@ jobs:
             ./test/windows-install.test.ts `
             ./test/windows-skills.test.ts `
             ./test/windows-serve.test.ts `
-            ./test/windows-lock.test.ts
+            ./test/windows-lock.test.ts `
+            ./test/kakao-cli.test.ts `
+            ./test/kakao-commands.test.ts `
+            ./test/kakao-watch.test.ts `
+            ./test/kakao-watch-login.test.ts `
+            ./test/kakao-watch-mark-read.test.ts
           exit $LASTEXITCODE

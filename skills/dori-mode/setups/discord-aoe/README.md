@@ -15,7 +15,7 @@ What you get:
 | `session-watch.ts` (unit `dori-session-watch`) | Notices when another aoe session stops for a human (waiting, error, idle after a turn, a new `MILESTONE` line) and writes the event with the pane's tail, the lane's thread and what the session last said. |
 | `self-restart.sh` | The one safe way to restart an aoe session, the Dori's own included, e.g. after an agent update. A lane restarts with `launchEnv` unless it uses the GPU (`dori launch-env`). |
 | `google-watch.ts` (unit `dori-google-watch`) | Read-only zele polling for new unread mail and upcoming calendar events; writes JSONL and remembers notified ids. |
-| `kakao-watch.ts`, `kakao-login.ts` | Optional, for a Dori with its own KakaoTalk account: polls its rooms through agent-messenger, appends new messages to the inbox, prints `KAKAO_MSG` for the Dori's monitor and marks the rooms read, again until it holds. Off unless `DORI_KAKAO_SELF_ID` is set. |
+| `kakao-watch.ts`, `kakao-login.ts` | Optional, for a Dori with its own KakaoTalk account: holds one agent-messenger connection, appends the messages it brings to the inbox, prints `KAKAO_MSG` for the Dori's monitor, marks the rooms read, and sends, uploads and lists on that connection. Off unless `DORI_KAKAO_SELF_ID` is set. |
 | `slack-watch.ts`, `slack-app-manifest.yaml` | Optional, for a Dori that answers on Slack as its own Slack app (a bot, no member seat): Socket Mode, so no public port. Each message the bot can see from a person or another agent or bot (not its own, not edits or joins; upstream #308) becomes an inbox row (`scope: "slack"`); a DM, a mention or a reply in a thread the Dori posted in also prints `SLACK_MSG` for the Dori's monitor. Off unless `DORI_SLACK_APP_TOKEN` is set. |
 | `usage-snapshot.ts` | Captures the omo-usage TUI with ANSI colors and renders a PNG using headless Firefox. |
 | `dori.sh` | Starts `dori-inbound` and `dori-google-watch`, starts the current lead session if needed, then attaches to it. Requires the separate `dori lead` PR. |
@@ -103,7 +103,7 @@ One `KEY=VALUE` per line, `#` comments, absolute paths (neither systemd nor the 
 | `DORI_FILE_RELAY_DORIS`, `DORI_FILE_RELAY_MAX_BYTES`, `DORI_FILE_RELAY_SETTLE_SEC`, `DORI_FILE_RELAY_INTERVAL`, `DORI_FILE_RELAY_MAX_DEPTH` | no | no | Files between Dori accounts on a host (step 4): the Dori accounts and their lead inboxes (the service needs two or more), the size cap (100 MiB), how long a file must stay unchanged (10 s), the scan interval (10 s) and how many folders deep a file may sit (12); read by `dori-file-relay` on the host that may `sudo -n -u` the others |
 | `DORI_GOOGLE_ACCOUNT`, `DORI_GOOGLE_EVENTS`, `DORI_GOOGLE_STATE`, `DORI_GOOGLE_INTERVAL_MS`, `DORI_GOOGLE_WINDOW_MIN`, `DORI_GOOGLE_TIME_ZONE` | no | no | Google mail and calendar watcher; it runs when its unit `dori-google-watch` is enabled, these only tune it ([table](#google-mail-and-calendar)) |
 | `DORI_KAKAO_SELF_ID` | no | no | Turns the KakaoTalk watcher on (unset: `KAKAO_WATCH_OFF`) |
-| `DORI_KAKAO_OWNER_ID`, `DORI_KAKAO_MENTION`, `DORI_KAKAO_STATE_DIR`, `DORI_KAKAO_INBOX`, `DORI_KAKAO_CLI`, `DORI_KAKAO_POLL_MS`, `DORI_KAKAO_SWEEP_MS`, `DORI_KAKAO_DISCOVER_MS`, `DORI_KAKAO_NEW_ROOM_BACKLOG_S`, `DORI_KAKAO_AUTH_FAILS`, `DORI_KAKAO_LOGIN_REFUSALS` | no | no | Tune the KakaoTalk watcher ([table](#kakaotalk)) |
+| `DORI_KAKAO_OWNER_ID`, `DORI_KAKAO_MENTION`, `DORI_KAKAO_STATE_DIR`, `DORI_KAKAO_INBOX`, `DORI_KAKAO_CLI`, `DORI_KAKAO_NEW_ROOM_BACKLOG_S`, `DORI_KAKAO_LOGINS_A_DAY`, `DORI_KAKAO_ROOM_GAP_MS`, `DORI_KAKAO_SEND_GAP_MS`, `DORI_KAKAO_FILES_A_DAY` | no | no | Tune the KakaoTalk watcher ([table](#kakaotalk)) |
 | `DORI_KAKAO_ACCOUNT_FILE`, `DORI_KAKAO_DEVICE_TYPE` | no | the file it names is | Login only (`kakao-login.ts`); the password lives in that separate 0600 file, never in `dori.env` |
 | `DORI_USAGE_DIR`, `DORI_USAGE_SNAP_DIR` | no | no | Usage screenshot ([below](#usage-screenshot)) |
 | `DORI_SLACK_TOKEN`, `DORI_SLACK_COOKIE`, `DORI_TELEGRAM_TOKEN` | no | yes | Other messengers: `dori send slack\|telegram`, `dori presence`, `dori inbound slack\|telegram` |
@@ -298,65 +298,90 @@ phone number) and `KAKAO_PASSWORD=` in a 0600 file, point `DORI_KAKAO_ACCOUNT_FI
 temporary 0600 file that is removed afterwards; the script prints `KAKAO_LOGIN_EXIT <code>`. Delete the password line once
 you are signed in. `DORI_KAKAO_DEVICE_TYPE` (default `tablet`) picks the second-device slot, so the phone stays signed in.
 
+Then keep one watcher running (`bun "$S/kakao-watch.ts"` as the lead's monitor; `dori serve` on native Windows; the systemd
+unit of `kakao-system/` below). It logs in **once** and holds that connection: messages come in as KakaoTalk pushes them,
+and everything else runs on the same connection by asking the watcher:
+
+```bash
+bun "$S/kakao-watch.ts" message send <chat> "text"        # -- before a text that starts with -
+bun "$S/kakao-watch.ts" message upload <chat> a.png b.pdf  # one message each; --as multi: one album
+bun "$S/kakao-watch.ts" message list <chat> -n 20          # also: chat list [--all], chat leave, member list, message mark-read, whoami
+```
+
+The words and the JSON are agent-messenger's own (`agent-messenger kakaotalk ...`), but **never call `agent-messenger
+kakaotalk` itself beside a watcher**: that is a second login, KakaoTalk ends the watcher's session for it, and the watcher
+stops. Exit codes: 3 `KAKAO_OFF` (no watcher, or it is not connected: nothing was done, and no command logs in), 4
+`KAKAO_BUSY` and 5 `KAKAO_FILE_LIMIT` (nothing was sent), 124 `KAKAO_TIMEOUT` (it may have been done: look in the room).
+
+**Updating from a version that polled the rooms:** start the watcher again once, with the same command as before (restart
+`dori serve`, the unit, or the monitor), and send through `kakao-watch.ts message send` instead of `agent-messenger`. Its
+state files carry over; `DORI_KAKAO_POLL_MS`, `_SWEEP_MS`, `_DISCOVER_MS`, `_AUTH_FAILS` and `_LOGIN_REFUSALS` do nothing any
+more. `kakao-system/` is installed again by root.
+
 Read this before turning it on:
 
-- **Account risk.** agent-messenger is not an official KakaoTalk client. Kakao may restrict an account it sees signing
-  in or calling over and over from one; one node's account got a temporary "service operation policy" restriction while
-  more than one Dori used it (orientpine/cytoplasm#321). Use an account made for the Dori, not the owner's own, and do
-  not lower `DORI_KAKAO_POLL_MS`, `DORI_KAKAO_DISCOVER_MS` or `DORI_KAKAO_SWEEP_MS` below their defaults.
-- **One watcher per account.** `kakao.lock` sits beside the login (`AGENT_MESSENGER_CONFIG_DIR`, default
-  `~/.config/agent-messenger`), so every Dori on one computer that uses that login waits for the others' calls, whatever
-  its state directory, and a call that cannot get the lock in 120 s runs nothing (`KAKAO_LOCK_BUSY`). It cannot see a
-  second login of the same account: another computer, another OS user or another config directory each hold their own
-  lock and evict each other's session, and every eviction is one more login. Run exactly one watcher per KakaoTalk
-  account; any other Dori reaches KakaoTalk through that one (for example the `kakao-system/` relay below), never with
-  its own login.
-- **Platforms.** The watcher is built and tested on Linux (`kakao-system/`, systemd) and on native Windows (`--bounded`
-  below). macOS ships neither `flock` nor `timeout(1)`, so there the watcher and `kakao-login.ts` take the lock in Bun
-  (`--bounded`, below), never through those programs; that path is tested on Linux, not yet run on a Mac, and
-  `kakao-system/` (a system account, a Linux abstract socket) has no macOS counterpart.
-- **After a restriction.** Stop the watcher and every other agent-messenger use of the account (`pgrep -f agent-messenger`
-  shows none) and wait until Kakao lifts it; sign in again with `kakao-login.ts` only after that, once.
+- **Account risk.** agent-messenger is not an official KakaoTalk client, and KakaoTalk may restrict an account that signs in
+  over and over: one was restricted on 2026-12-29 under the old watcher, which logged in for every room and every call,
+  50,000 to 70,000 times a day (computed from its log: 43 rooms and the room list every 50 to 70 s). Use an account made for
+  the Dori, not the owner's own, and do not raise the limits below.
+- **One watcher per account.** The watcher holds `kakao.lock` beside the login (`AGENT_MESSENGER_CONFIG_DIR`, default
+  `~/.config/agent-messenger`) for as long as it runs, so a second watcher on that login waits (`KAKAO_LOCK_BUSY`) and
+  `kakao-login.ts` gives up after 120 s, both without logging in (orientpine/cytoplasm#321). It cannot see a login of the
+  same account on another computer, by another OS user or in another config directory: those evict each other. Any other Dori
+  reaches KakaoTalk through the one watcher (for example the `kakao-system/` relay below), never with its own login.
+- **Platforms.** The commands reach the watcher over a Unix socket (`kakao-watch.sock` in the state directory, mode 0600) on
+  Linux and macOS and over a named pipe on native Windows. Where it cannot be opened the watcher does not start and says why
+  (`KAKAO_WATCH_OFF its local socket ...`). Linux is what it runs on; the macOS path is the same code, not yet run on a Mac.
+- **After a restriction.** Stop the watcher and wait until KakaoTalk lifts it; start it again only after that, once.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `DORI_KAKAO_SELF_ID` | unset: the watcher is off | The account's own Kakao user id; its own messages are not taken in |
 | `DORI_KAKAO_OWNER_ID` | none | The owner's Kakao user ids, comma-separated; their rows get `author_kind: "owner"`. In an open chat (오픈채팅) the owner writes as that room's open profile, a different id: add it only after the owner confirms it is his. Kakao's server sets the author id, so another member cannot write as it |
 | `DORI_KAKAO_MENTION` | none | Case-insensitive regex of the Dori's names; sets `mentions_self` on a row |
-| `DORI_KAKAO_STATE_DIR` | `<DORI_STATE_DIR or ~/.dori/state>` | `kakao-rooms.json`, `kakao-cursors.json`, `kakao-markread.json`, `kakao-markread-giveup.json`, `kakao-login-refused.json`, `kakao-auth-expired.json` |
+| `DORI_KAKAO_STATE_DIR` | `<DORI_STATE_DIR or ~/.dori/state>` | `kakao-rooms.json`, `kakao-cursors.json`, `kakao-markread.json`, `kakao-markread-giveup.json`, `kakao-logins.json`, `kakao-files.json`, `kakao-auth-expired.json`, `kakao-watch.sock` |
 | `DORI_KAKAO_INBOX` | `DORI_DISCORD_INBOX`, else `<DORI_STATE_DIR or ~/.dori/state>/discord/inbox.jsonl` | Inbox the rows go to |
-| `DORI_KAKAO_CLI` | `agent-messenger` | The CLI, always run as `flock -w 120 -E 200 <login dir>/kakao.lock sh -c '<timeout -k 5 <limit>, then SIGKILL what is left of its group>' <cli> kakaotalk ...` (below; native Windows and macOS hold the lock in Bun instead, `--bounded`); read marks use the agent-messenger SDK installed beside it (on native Windows, beside the script npm's `.cmd` shim starts) |
-| `DORI_KAKAO_POLL_MS` | `8000` | Pause between two polls of all rooms |
-| `DORI_KAKAO_SWEEP_MS` | `300000` | Mark-read sweep interval |
-| `DORI_KAKAO_DISCOVER_MS` | `20000` | New-room discovery interval |
+| `DORI_KAKAO_CLI` | `agent-messenger` | Where agent-messenger is: the watcher uses the SDK installed beside it (on native Windows, beside the script npm's `.cmd` shim starts), `kakao-login.ts` runs it |
 | `DORI_KAKAO_NEW_ROOM_BACKLOG_S` | `600` | A room seen for the first time takes in its messages of the last this many seconds; older backlog is skipped |
-| `DORI_KAKAO_AUTH_FAILS` | `3` | `invalid access token (status -950)` replies in a row before the one refresh, and again before polling stops (below) |
-| `DORI_KAKAO_LOGIN_REFUSALS` | `8` | Refused logins in a row, of any status, before polling stops (below): with the waits in between, about 2 hours |
-| `DORI_KAKAO_PROOF_SOCKET` | `dori-kakao-proof` | Linux abstract Unix attestation socket; `off` disables it. Normal watch only, never `--once` or `--mark-read`. Native Windows has none: one `KAKAO_PROOF_OFF win32: ...` line and the watch goes on |
+| `DORI_KAKAO_LOGINS_A_DAY` | `20` | Logins in 24 hours before the watcher stops itself (below). A normal day needs one, and one more for each time the connection ends |
+| `DORI_KAKAO_ROOM_GAP_MS`, `DORI_KAKAO_SEND_GAP_MS` | `5000`, `2000` | Pause between two sends in one room, and between any two sends |
+| `DORI_KAKAO_FILES_A_DAY` | `60` | Files sent in 24 hours, twice the 30 one upload may hold; more are refused |
+| `DORI_KAKAO_PROOF_SOCKET` | `dori-kakao-proof` | Linux abstract Unix attestation socket; `off` disables it. Native Windows has none: one `KAKAO_PROOF_OFF win32: ...` line and the watch goes on |
 | `DORI_KAKAO_ACCOUNT_FILE`, `DORI_KAKAO_DEVICE_TYPE` | none, `tablet` | Login only |
 
-- **Rooms.** Every chat the account is in is added to `kakao-rooms.json` (`KAKAO_NEW_ROOM`). `chat list` returns only rooms changed since the last sync and is usually empty once a sync state exists, so the watcher also adds every room in agent-messenger's `kakaotalk-sync-state-*.json` (in `AGENT_MESSENGER_CONFIG_DIR`, default `~/.config/agent-messenger`); such a room is named by its id. A room's first poll starts at its newest message (`KAKAO_CURSOR_INIT`): its backlog is neither taken in nor marked read.
-- **Messages.** Each message from someone else becomes one inbox row and one `KAKAO_MSG <room> <log id> <author>: <text>` line; `kakao-cursors.json` is how far the Dori has read. A message without text (a photo, a feed post) is one row too, with `content` `""`, prints `[no text]` as its text and is never an owner basis.
+- **Logins.** Each one is a line, `KAKAO_LOGIN <n> of at most 20 in 24 h: <why>`, and an entry in `kakao-logins.json`. When the
+  connection ends (`KAKAO_SESSION_DOWN <how>`: dropped, or moved by the server) the next login waits 1 min, doubled for every
+  connection in a row that did not last 30 min, up to 1 h; a restart does not shorten the wait. A network that is not there
+  is tried again on the same steps and is no login. agent-messenger would log in again by itself on the next call, so the
+  watcher closes its client the moment a connection ends.
+- **Stops.** A refused login of any status, a takeover by another device (KICKOUT) and the daily limit each stop the watcher
+  at once: one `KAKAO_AUTH_EXPIRED ...: the watcher is off until the login file changes` line and one inbox row
+  `{ts,id,kind:"kakao-auth-expired",content}`. No status leads to a new sign-in. One status is known, `-950` (the access token
+  ran out, every 5 to 8 days in December 2026): the stored refresh token renews it once (`KAKAO_AUTH_REFRESHED`) and the login
+  is tried again after the wait; refused again, the watcher stops. The process stays up, since `Restart=always` would only
+  start it again, and a restart prints `KAKAO_AUTH_WAIT` and stays off. It lets go of `kakao.lock`, so `kakao-login.ts` can sign
+  in; the new login file, or removing `kakao-auth-expired.json` (the same login is tried once more), starts it again.
+- **Rooms.** Every chat the account is in is added to `kakao-rooms.json` (`KAKAO_NEW_ROOM`): the ones a login brings, the ones in
+  agent-messenger's `kakaotalk-sync-state-*.json`, and any room a message arrives in. A room seen for the first time starts at
+  its newest message (`KAKAO_CURSOR_INIT`), except that messages of the last `DORI_KAKAO_NEW_ROOM_BACKLOG_S` seconds are taken in.
+- **Messages.** Each message from someone else becomes one inbox row and one `KAKAO_MSG <room> <log id> <author id>: <text>` line;
+  `kakao-cursors.json` is how far the Dori has read. A message without text (a photo, a feed post) is one row too, with
+  `content` `""`, prints `[no text]` as its text and is never an owner basis. After each login every room is asked once for what
+  came after its cursor (`KAKAO_CAUGHT_UP`); a line that died silently is noticed by the operating system after about 15 min,
+  and what came meanwhile is fetched then.
 - **Owner basis.** Alongside the watch loop, `KAKAO_PROOF_READY <name>` announces the abstract socket; a bind failure prints one `KAKAO_PROOF_OFF <reason>` and watching continues. The socket answers one JSON line `{chat,log,text}` per connection (16 KiB, 2 seconds total), with `{found,chat,log,author_id,author_kind,sent_at,quoted}` or `{found:false}`. It never returns message text. `quoted` is true only when the relay, without its `-# 카톡 근거 kakao:<chat>/<log>` lines and Discord `> `/`>>> ` quote marks, is exactly the cited messages in the order cited (Discord markdown escapes removed, whitespace collapsed): a short owner message with anything added to it does not attest, and every message the relay cites must be one this watcher received. Only messages this watcher process received from the KakaoTalk server are held in memory, for 24 hours and at most 5000 entries. The inbox file is never a proof source: a row appended by another process cannot attest. After a watcher restart only messages it receives after the restart can be cited. The verifier checks the peer UID against its configured watcher account.
-- **Read marks.** `kakao-markread.json` keeps, apart from the cursor, how far the server confirmed a mark. A room whose cursor is ahead is marked read at the cursor by `kakao-watch.ts --mark-read <room> <log id> <older log id>` under the lock: it reads the account's own read mark from the server (CHATONROOM), then in a fresh session syncs the room from that mark up to the log id (SYNCMSG) and marks it (NOTIREAD), then reads the mark back in another fresh session. The server acks a NOTIREAD without that sync and drops it, which is why `message mark-read` is not used. From a read mark older than the server keeps, SYNCMSG answers `isOK` false with the oldest id it keeps (`minLogId`) and a NOTIREAD after it is dropped too, so that sync is sent once more from `minLogId`. Only a read-back at or past the log id counts: `KAKAO_MARKREAD_OK <room> <log id> server <read mark>` (with `after <n> failed` after failures). Anything else prints `KAKAO_MARKREAD_FAIL <room> <log id> attempt <n>, retry in <s>s: <error>`, for example `server read mark <id> is behind <log id>`, and backs off (the poll interval doubling, at most two sweeps). A mark-read still pending at a restart is retried. After five failed tries at one log id it prints `KAKAO_MARKREAD_GIVEUP <room> <log id> after 5 failed, not marked again until a newer message: <error>` once, keeps that id in `kakao-markread-giveup.json` (so a restart or a sweep does not start over) and tries again only when a newer message moves the room's cursor.
-- **Rooms with no read mark.** A KakaoTalk channel (room type `PlusChat`, such as the "카카오계정" room the account's notices come from) keeps no read mark the watcher can move, so it is never marked read; its messages still come in. The type comes from `chat list` or from the CHATONROOM the mark reads first, never from a room id; it is saved in `kakao-rooms.json` and the room gets one `KAKAO_MARKREAD_SKIP <room> <chat id> <type>: ...` line.
-- **Open chats.** In an open chat (CHATONROOM type `OM` or `OD`) the server takes a NOTIREAD only with the room's link id. The mark session reads it from CHATINFO, which leaves the read state alone, and sends it as `li`; other rooms send no `li`. An open chat whose CHATINFO has no link id is a `KAKAO_MARKREAD_FAIL` and marks nothing. The account joins an open chat in the official app (agent-messenger has no join command); after that the watcher lists, reads and marks it like any room.
-- **Sweeps.** At start every room is marked once more (a miss from before a restart is remembered nowhere else); after that a sweep marks again only a room `chat list` showed unread whose marked log id the server was not seen to confirm in this run. A room with a confirmed mark sends nothing until a newer message, so `KAKAO_MARKREAD_OK` comes once per log id, and once more per room after a restart. `chat list` returns only chats changed since the account's last sync: its unread counts are a hint, and an empty list does not mean nothing is unread.
-- **Refused login.** Every call is a login of its own, so one that KakaoTalk refuses (`KakaoTalk LOGINLIST ... (status <n>)`) ends the round: no other room is asked for, one `KAKAO_LOGIN_REFUSED status <n>, <k> in a row: ...` line is printed and the next login waits 1 min, doubled with every refusal in a row up to 1 h (on 2026-12-29 status -329 was taken for one room's failure: about 40 logins a minute for 31 minutes). `kakao-login-refused.json` keeps the wait over a restart; a login that is taken, or a new login file, ends it. A status other than -950 never leads to a refresh or a new sign-in. After `DORI_KAKAO_LOGIN_REFUSALS` refusals in a row polling stops with the same single `KAKAO_AUTH_EXPIRED` line and inbox row as an expired login (next bullet), and starts again when the login file changes or `kakao-auth-expired.json` is removed (the same login is then tried once more).
-- **Expired login.** agent-messenger never renews the access token itself, so once it expires every call answers `KakaoTalk LOGINLIST invalid access token (status -950)` (2026-11-17 07:49Z: 138 `KAKAO_POLL_FAIL` lines in 2 min 20 s until the owner stopped the unit as root; more logins with a dead token risk the account being restricted). After `DORI_KAKAO_AUTH_FAILS` such replies in a row (one a round, so with the waits above; any success starts the count over, any other failure is neither counted nor reset) the watcher runs `kakao-watch.ts --refresh` once under the lock: the stored refresh token through the SDK's `refreshKakaoOAuthToken`, saved back as the current account (what brought the login back on 2026-11-17, `KAKAO_RELOGIN_OK via=refresh`). It works: `KAKAO_AUTH_REFRESHED after <n> invalid access token replies in a row: polling goes on`. It fails, or the refreshed login gets as many -950 again: one `KAKAO_AUTH_EXPIRED after <n> invalid access token replies in a row, refresh failed (<why>): polling stopped until the login file changes` line and one inbox row `{ts,id,kind:"kakao-auth-expired",content}`, and from then on no KakaoTalk call at all. The process stays up (the proof socket too) instead of exiting, because `Restart=always` would start it again every 10 s and log in again. `kakao-auth-expired.json` keeps the login file's stamp (mtime and size of `kakaotalk-credentials.json`, never its content), so a restart with the same login prints `KAKAO_AUTH_WAIT ...` once and calls nothing, with no second alert. When that file changes (a new login or a refresh as root), the next tick prints `KAKAO_AUTH_RESUMED the login file changed: polling again` and polls.
-- **One login at a time.** Two agent-messenger calls on one device evict each other's session. Anything else that uses the account (sending, uploads) takes the same lock, bounded the same way (next bullet). The one exception is `kakao-login.ts`, run by hand as root: it takes `flock -w 120 -E 200 <login dir>/kakao.lock agent-messenger kakaotalk auth login ...` without `timeout(1)`, which would put the login in a background process group where it cannot read the terminal. A lock still busy after 120 s ends it with `KAKAO_LOGIN_LOCK_BUSY` having run nothing, rather than a second login beside a running one.
-- **Bounded lock.** On 2026-12-11 a `message list` whose `flock` the run timeout killed left its agent-messenger children holding the inherited lock for 4.5 hours, and every send waited behind it. So every call runs `timeout(1)` inside the lock: it ends its whole process group at the call's limit (chat list 90 s; message list, `--mark-read` and `--refresh` 60 s), so the holder goes even when a kill reaches only `flock`. `timeout(1)` waits only for its own child, so the wrapper then SIGKILLs whatever is left of that group (a grandchild that ignored SIGTERM) before the lock is let go; only a descendant that leaves the group (`setsid`) could escape, and agent-messenger does not. `flock` waits 120 s at most and then answers 200 (no wrapped command exits with it; a busy `--refresh` counts the same and is not a failed refresh): the tick stops there with one `KAKAO_LOCK_BUSY waited 120s for <lock>: this tick stops` line per run of busy replies. When the lock has been busy 20 minutes (longer than the longest bounded call, an upload), one `KAKAO_LOCK_STUCK <lock> has been busy for <n> min: ...` line and one inbox row `{ts,id,kind:"kakao-lock-stuck",content}`; the next call that gets the lock prints `KAKAO_LOCK_FREE ...`. The system wrapper `kakao-system/kakao.py` uses the same wrapper for the relay Dori's calls, with one budget per call counted from its start, lock wait included (send 20 s, upload 580 s, others 100 s, each under kakao-vault's own timeout for the call, whose kill `timeout(1)`'s group outlives, so a call the vault gave up on is already over): `flock` waits only for what is left before 6 s of the end, the command gets only what is left once the lock is held (one second less, rounded down), and with nothing left it runs nothing (exit 200, `KAKAO_LOCK_BUSY`; 124 when the budget was spent before the lock, e.g. unpacking); the clock is CLOCK_BOOTTIME (`/proc/uptime`), so a wall-clock step cannot stretch a budget; a call past its budget prints `KAKAO_TIMEOUT`.
-- **Native Windows.** There is no `flock`, `sh` or `timeout(1)`, so every call runs as `kakao-watch.ts --bounded <lock> <limit> <command...>`, the counterpart of the `flock -w 120 -E 200 ... sh -c` wrapper: it takes `<login dir>\kakao.lock` (the fork's kernel lock, `holdAdmission`: an open of the file that shares nothing) waiting 120 s at most, apart from the call's limit, and otherwise answers 200 having run nothing (so `KAKAO_LOCK_BUSY` and `KAKAO_LOCK_STUCK` come as above). It opens the lock with an inheritable handle, so the command's whole tree holds it as the inherited flock fd does on Linux, and a watcher that dies (a restart of `dori serve`) does not free it under a running call. At the limit it ends the command's tree with `taskkill /T /F` (the `.cmd` shim starts cmd.exe, which starts node) and, if the command is still there 5 s later (taskkill failed, hung or missed it), kills the command itself (a grandchild it leaves keeps the lock, and `KAKAO_LOCK_STUCK` names it); the limit holds while the wrapper lives. `kakao-login.ts` takes the same lock the same way and gives up after 120 s with `KAKAO_LOGIN_LOCK_BUSY` (exit 200). `dori serve` runs the watcher as its `kakao` loop when `DORI_KAKAO_SELF_ID` is set in the instance's `dori.env`, on native Windows only ([Windows setup](../windows/README.md)); on Linux `kakao-system/` installs it as `dori-kakao-watch.service`. Not yet covered there: a node that escapes the tree (only a Job Object would end it), the SDK found beside an npm `.cmd` shim only (`cliScript`), `DORI_KAKAO_CLI` as a bare `agent-messenger` resolved to that shim by Bun.spawn (not yet run on Windows), and a lock file the account may not open, which waits as if busy.
-- **macOS.** Every call runs through the same `kakao-watch.ts --bounded`, so nothing depends on `flock`, `sh` or `timeout(1)` being installed (orientpine/cytoplasm#321: before this every call there failed with 127, and `kakao-login.ts` with `Executable not found`). The lock is `flock(2)` on `<login dir>/kakao.lock` through libc, the very kernel lock `flock(1)` takes, so it excludes any other holder of that file; the kernel lets go when the last holder exits, so a killed holder or a lock file some other tool left behind never blocks a call. The wrapper hands the lock to the command as its fd 3, so the command's tree holds it after a killed wrapper, as on Linux. The command runs as its own session and process group (`setsid`: no controlling terminal, which no watcher call reads; the login is not run this way): at the limit that group gets SIGTERM, the command is SIGKILLed if still there 5 s later, and whatever is left of the group is SIGKILLed before the lock is let go (at the limit or not), as the Linux wrapper does; the call answers 124, a busy lock 200 after 120 s as above. The group is outside the wrapper's own, so a wrapper stopped with SIGTERM, SIGINT or SIGHUP (a service stop or restart, Ctrl-C) ends the group the same way before it lets the lock go and answers 128 + the signal number; only a wrapper SIGKILLed alone leaves its command unbounded. `kakao-login.ts` takes the lock in Bun the same way, hands it to the login and runs the login without a time limit.
+- **Read marks.** `kakao-markread.json` keeps, apart from the cursor, how far a room was marked. A second after a message the room
+  is synced from its last mark up to the cursor (SYNCMSG) and marked (NOTIREAD) on the held connection; the server acks a
+  NOTIREAD without that sync and drops it. The mark counts (`KAKAO_MARKREAD_OK`) when the room's unread count (CHATINFO) is 0;
+  otherwise it is tried again 8 s to 10 min apart and given up after 5 tries until a newer message (`KAKAO_MARKREAD_GIVEUP`). A
+  KakaoTalk channel (type `PlusChat`) keeps no read mark: one `KAKAO_MARKREAD_SKIP` line, and it is never marked.
+- **Sending.** One send at a time, with the pauses above. A send that could not begin before its caller stops waiting is
+  refused (`KAKAO_BUSY`) and never goes out later. A text or file counts only when KakaoTalk answers with a real `log_id`:
+  otherwise `KAKAO_SEND_FAILED` or `KAKAO_UPLOAD_FAILED <file>: <reason>; <n> of <m> sent before it` and a non-zero exit. A file may
+  be 60 MB at most.
 
-Run it as a persistent monitor in the Dori's own session (see "The Dori's monitors"); its output is the notification.
-agent-messenger needs node: put node's bin directory first in the monitor's PATH. `bun "$S/kakao-watch.ts" --once` runs
-one tick and prints `KAKAO_WATCH_ONCE`. For a check beside a running watcher, copy the state files to a scratch directory and point
-`DORI_KAKAO_STATE_DIR` and `DORI_KAKAO_INBOX` there; the check takes the live `kakao.lock`, which sits beside the login,
-not in the state directory (a second lock means a second login, which evicts the first). `KAKAO_MARKREAD_OK` means the server holds the account's read mark at
-or past that message, which is what the sender's "1" counts.
-A monitor keeps running the code it started with: after an update that changes `kakao-watch.ts`, stop the running watcher
-and arm the monitor again once (`pgrep -f kakao-watch.ts` shows exactly one).
+agent-messenger needs node: put node's bin directory first in the monitor's PATH. A monitor keeps running the code it started
+with: after an update start it again once (`pgrep -f kakao-watch.ts` shows exactly one).
 
 #### KakaoTalk under its own account
 
@@ -377,12 +402,11 @@ The relay Dori sends through one sudo rule (`<relay user> ALL=(dori-kakao) NOPAS
 `message list|send|mark-read`, `member list` and `whoami` (`KAKAO_REFUSED` otherwise, so no `auth`); `message upload`
 files are read by `kakao-client.py` with the relay account's own permissions and reach the watcher account as a tar on
 stdin (plain regular files only, at most 30 and 300 MB together, 60 MB each), so no path the watcher account can read is
-ever named. Files go one message each, in order (`--as multi` sends one album), and each must come back with a real
-`log_id`: the first that does not ends the upload with `KAKAO_UPLOAD_FAILED <file>: <reason>` and a non-zero exit. A text is
-checked the same way (`KAKAO_SEND_FAILED <reason>`). Install
+ever named. It asks the running watcher on its socket, as any command
+does, and never logs in. Install
 as root with `install.sh install --relay-user <user> --bundle <dir> --env-from <relay dori.env>`, then `install.sh login`
 (asks for the KakaoTalk login and password on that terminal; signing in again on the same device slot ends the old
-session) and `install.sh start` (waits for `KAKAO_PROOF_READY`). The relay Dori then watches
+session) and `install.sh start` (logs in once and waits for `KAKAO_SESSION_UP`). The relay Dori then watches
 `tail -n 0 -F /var/lib/dori-kakao-out/watch.log` through its alert filter (it must pass `KAKAO_AUTH_EXPIRED`; the
 watcher's unit cannot reach any other Dori, so the relay Dori passes it on in the pair channel) instead of running the watcher, and its
 `dori.env` points `DORI_KAKAO_INBOX` at `/var/lib/dori-kakao-out/inbox.jsonl` with `DORI_KAKAO_SELF_ID` removed.

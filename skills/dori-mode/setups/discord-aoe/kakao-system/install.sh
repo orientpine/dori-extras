@@ -46,7 +46,7 @@ install_all() {
   ln -sfn ../lib/node_modules/agent-messenger/dist/src/cli.js "$OPT.new/node/bin/agent-messenger"
   chown -R root:root "$OPT.new"
   chmod -R go-w,a+rX "$OPT.new"
-  # a watcher still running the old tree could take another kakao.lock than the new kakao.py: stopped until `start`
+  # a watcher still running the old tree has no socket for the new kakao.py: stopped until `start`
   systemctl stop dori-kakao-watch.service 2>/dev/null || true
   rm -rf "$OPT.old"
   [ -e "$OPT" ] && mv "$OPT" "$OPT.old"
@@ -111,17 +111,19 @@ login() {
 
 start() {
   # watch.log is append-only: only lines written by this start count, and the unit must still be running
-  local from
+  local from new
   from=$(($(stat -c %s "$OUT/watch.log") + 1))
   systemctl enable dori-kakao-watch.service
   systemctl restart dori-kakao-watch.service
-  for _ in $(seq 1 60); do
-    if tail -c "+$from" "$OUT/watch.log" | grep -q 'KAKAO_PROOF_READY' && systemctl is-active --quiet dori-kakao-watch.service; then
+  for _ in $(seq 1 90); do
+    new=$(tail -c "+$from" "$OUT/watch.log")
+    if grep -q ' KAKAO_SESSION_UP ' <<< "$new" && systemctl is-active --quiet dori-kakao-watch.service; then
       echo "KAKAO_SYSTEM_STARTED"; return 0
     fi
+    if grep -qE ' KAKAO_AUTH_(EXPIRED|WAIT) ' <<< "$new"; then break; fi
     sleep 1
   done
-  echo "KAKAO_SYSTEM_START_FAIL no KAKAO_PROOF_READY from this start in $OUT/watch.log" >&2
+  echo "KAKAO_SYSTEM_START_FAIL no login was taken from this start ($OUT/watch.log)" >&2
   tail -n 20 "$OUT/watch.log" >&2
   return 1
 }

@@ -15,7 +15,7 @@ from typing import BinaryIO, Sequence
 
 ACCOUNT = "dori-kakao"
 SERVER = "/opt/dori-kakao/bin/kakao"
-VALUE_OPTIONS = {"--mime", "--as", "--account", "--reply-to"}
+VALUE_OPTIONS = {"--mime", "--as"}
 
 
 def split_upload(args: Sequence[str]) -> tuple[list[str], str, list[str]]:

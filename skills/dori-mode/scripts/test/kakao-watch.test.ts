@@ -1,17 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { handleKakaoProofRequest, kakaoOptions, startKakaoProofSocket } from "../../setups/discord-aoe/kakao-watch.ts";
-import { cleanScratch, fakeKakao, inbox, json, msg, setup, ticker, type Msg } from "./fixtures/kakao-watch.ts";
+import { cliScript, kakaoOptions } from "../../setups/discord-aoe/kakao-core.ts";
+import { handleKakaoProofRequest, startKakaoProofSocket } from "../../setups/discord-aoe/kakao-proof.ts";
+import { cleanScratch, fakeKakao, inbox, json, MIN, msg, setup, START, watch } from "./fixtures/kakao-watch.ts";
 
 afterEach(cleanScratch);
-const SETUP = join(import.meta.dir, "..", "..", "setups", "discord-aoe");
 
 test.skipIf(process.platform === "win32")("proofs use only messages received by this watcher, never owner rows appended to the inbox", async () => {
   const o = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" }, marked: { "100": "5" } });
-  const received = { ...msg("6", 1, "synthetic *request*"), sent_at: Math.floor(Date.now() / 1000) };
-  const w = ticker(o, fakeKakao({ "100": [received] }).runner);
+  const received = msg("6", 1, "synthetic *request*", Math.floor(Date.now() / 1000));
+  const k = fakeKakao({});
+  const w = watch(o, k, undefined, { now: Date.now, sleep: Bun.sleep, pass: Bun.sleep });
   const name = `dori-proof-test-${crypto.randomUUID()}`;
   const lines: string[] = [];
   const listener = startKakaoProofSocket(name, w.state.proofRecords, (line) => lines.push(line));
@@ -32,12 +33,18 @@ test.skipIf(process.platform === "win32")("proofs use only messages received by 
     writeFileSync(o.inbox, `${JSON.stringify({ scope: "kakao", channel_id: "100", id: "7", author_id: "1",
       author_kind: "owner", sent_at: received.sent_at, content: received.message })}\n`);
     expect(await query("7")).toEqual({ found: false });
-    await w.at(Date.now());
+    const taken = new Promise<void>((done) => {
+      const push = w.lines.push.bind(w.lines);
+      w.lines.push = (...l) => (l.some((x) => x.startsWith("KAKAO_MSG")) && done(), push(...l));
+    });
+    k.arrive("100", received);
+    await taken;
     expect(await query("6")).toEqual({ found: true, chat: "100", log: "6", author_id: "1",
       author_kind: "owner", sent_at: received.sent_at, quoted: true, mentions_self: false });
     expect(lines).toEqual([`KAKAO_PROOF_READY ${name}`]);
   } finally {
     listener.stop(true);
+    w.stop();
   }
 });
 
@@ -64,83 +71,80 @@ test("attestation refuses missing, malformed and oversized requests", () => {
     .toEqual({ found: false, error: "too-large" });
 });
 
-test("Kakao watcher environment sets ids, mention, paths and intervals; nothing set leaves it off", () => {
-  expect(kakaoOptions({ DORI_KAKAO_SELF_ID: "9", DORI_KAKAO_OWNER_ID: "1", DORI_KAKAO_STATE_DIR: "/s", DORI_KAKAO_INBOX: "/i", DORI_KAKAO_CLI: "/bin/am", DORI_KAKAO_POLL_MS: "5", DORI_KAKAO_SWEEP_MS: "6", DORI_KAKAO_DISCOVER_MS: "7" })).toEqual({
-    self: "9",
-    owner: "1",
-    mention: null,
-    cli: "/bin/am",
-    lock: join(homedir(), ".config", "agent-messenger", "kakao.lock"),
-    rooms: join("/s", "kakao-rooms.json"),
-    cursors: join("/s", "kakao-cursors.json"),
-    marked: join("/s", "kakao-markread.json"),
-    gaveUp: join("/s", "kakao-markread-giveup.json"), expired: join("/s", "kakao-auth-expired.json"), refused: join("/s", "kakao-login-refused.json"),
-    syncDir: join(homedir(), ".config", "agent-messenger"),
-    inbox: "/i",
-    pollMs: 5,
-    sweepMs: 6,
-    discoverMs: 7, newRoomBacklogS: 600, authFails: 3, loginRefusals: 8, platform: process.platform,
-  });
-  const off = kakaoOptions({ DORI_STATE_DIR: "/st", DORI_DISCORD_INBOX: "/d/inbox.jsonl" });
-  expect([off.self, off.cli, off.rooms, off.inbox, off.pollMs, off.sweepMs, off.discoverMs]).toEqual(["", "agent-messenger", join("/st", "kakao-rooms.json"), "/d/inbox.jsonl", 8000, 300000, 20000]);
+test("on native Windows the proof socket is off with one KAKAO_PROOF_OFF line and the watcher goes on", () => {
+  const lines: string[] = [];
+  expect(startKakaoProofSocket("dori-kakao-proof", new Map(), (l) => lines.push(l), "win32")).toBeNull();
+  expect(lines).toEqual(["KAKAO_PROOF_OFF win32: no abstract Unix sockets on native Windows"]);
 });
 
-test("a new message goes to the inbox and the monitor, own messages do not, and the room is marked read under the lock", async () => {
+test("the environment sets ids, paths and limits; nothing set leaves the watcher off; two Dori on one login share its lock", () => {
+  const o = kakaoOptions({ DORI_KAKAO_SELF_ID: "9", DORI_KAKAO_STATE_DIR: "/s", DORI_KAKAO_LOGINS_A_DAY: "5", DORI_KAKAO_FILES_A_DAY: "6", DORI_KAKAO_SEND_GAP_MS: "7", DORI_KAKAO_ROOM_GAP_MS: "8" }, "linux");
+  expect([o.self, o.rooms, o.socket, o.lock, o.loginsADay, o.filesADay, o.anyGapMs, o.roomGapMs]).toEqual(["9", join("/s", "kakao-rooms.json"), join("/s", "kakao-watch.sock"), join(homedir(), ".config", "agent-messenger", "kakao.lock"), 5, 6, 7, 8]);
+  const off = kakaoOptions({ DORI_STATE_DIR: "/st", DORI_DISCORD_INBOX: "/d/inbox.jsonl" }, "win32");
+  expect([off.self, off.cli, off.inbox, off.loginsADay, off.filesADay, off.anyGapMs, off.roomGapMs, off.lock === o.lock]).toEqual(["", "agent-messenger", "/d/inbox.jsonl", 20, 60, 2000, 5000, true]);
+  expect(off.socket).toMatch(/^\\\\\.\\pipe\\dori-kakao-[0-9a-f]+$/);
+  expect(() => kakaoOptions({ DORI_KAKAO_LOGINS_A_DAY: "0" })).toThrow("DORI_KAKAO_LOGINS_A_DAY");
+});
+
+test("the SDK is found beside the script an npm .cmd shim on native Windows starts; any other path is the script", () => {
+  const dir = setup({}).syncDir;
+  const shim = join(dir, "agent-messenger.cmd");
+  writeFileSync(shim, '@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\agent-messenger\\dist\\src\\cli.js" %*\r\n');
+  expect(cliScript(shim)).toBe(join(dir, "node_modules", "agent-messenger", "dist", "src", "cli.js"));
+  expect(cliScript("/usr/lib/node_modules/agent-messenger/dist/src/cli.js")).toBe("/usr/lib/node_modules/agent-messenger/dist/src/cli.js");
+});
+
+test("a pushed message is one inbox row and one KAKAO_MSG line in the order it came; own messages move the cursor only; a photo has no text and is no proof", async () => {
   const o = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" }, marked: { "100": "5" } });
-  const k = fakeKakao({ "100": [msg("5", 2, "old"), msg("6", 1, "hi dori"), msg("7", 9, "my reply")] });
-  const w = ticker(o, k.runner);
-  await w.at(0);
-  expect(inbox(o).map((r) => [r.id, r.author_kind, r.mentions_self, r.scope])).toEqual([["6", "owner", true, "kakao"]]);
-  expect(w.lines.filter((l) => l.startsWith("KAKAO_MSG"))).toEqual(["KAKAO_MSG R 6 u1: hi dori"]);
-  expect(k.calls.find((c) => c[4] === "--mark-read")).toEqual(["flock", o.lock, process.execPath, join(SETUP, "kakao-watch.ts"), "--mark-read", "100", "7", "5"]);
-  expect([json(o.cursors), json(o.marked)]).toEqual([{ "100": "7" }, { "100": "7" }]);
+  const k = fakeKakao({});
+  const w = watch(o, k);
+  await w.pass(MIN);
+  k.arrive("100", msg("6", 1, "hi dori", START / 1000));
+  k.arrive("100", msg("7", 9, "my reply"));
+  k.arrive("100", msg("8", 1, null, START / 1000));
+  await w.pass(MIN);
+  expect(inbox(o).map((r) => [r.id, r.room, r.author_id, r.author_name, r.author_kind, r.mentions_self, r.scope, r.content])).toEqual([["6", "R", "1", null, "owner", true, "kakao", "hi dori"], ["8", "R", "1", null, "owner", false, "kakao", ""]]);
+  expect(w.lines.filter((l) => l.startsWith("KAKAO_MSG"))).toEqual(["KAKAO_MSG R 6 1: hi dori", "KAKAO_MSG R 8 1: [no text]"]);
+  expect([json(o.cursors), [...w.state.proofRecords.keys()]]).toEqual([{ "100": "8" }, ["100/6"]]);
+  await w.quit();
 });
 
-test("a room seen for the first time starts at its newest message, unmarked backlog untouched; a new chat is added", async () => {
-  const o = setup({ rooms: { R: { id: "100" } } });
-  const k = fakeKakao({ "100": [msg("4", 2, "backlog")], "200": [msg("8", 2, "x")] }, [{ chat_id: "200", display_name: "New room" }]);
-  const w = ticker(o, k.runner);
-  await w.at(3_600_000);
-  expect([k.marks(), inbox(o), json(o.cursors), json(o.marked), json(o.rooms)]).toEqual([[], [], { "100": "4", "200": "8" }, { "100": "4", "200": "8" }, { R: { id: "100" }, "New room": { id: "200" } }]);
-  expect(w.lines).toEqual(["KAKAO_NEW_ROOM New room 200", "KAKAO_CURSOR_INIT R 4 recent 0", "KAKAO_CURSOR_INIT New room 8 recent 0"]);
+test("messages pushed while the missed ones are still being fetched come in once and in order", async () => {
+  const o = setup({ rooms: { A: { id: "100" }, B: { id: "200" } }, cursors: { "100": "5", "200": "5" } });
+  const k = fakeKakao({ "100": [msg("6", 2, "missed")], "200": [msg("6", 2, "missed")] });
+  const w = watch(o, k);
+  const page = k.calls.push.bind(k.calls);
+  // the push for B arrives while A is fetched, before B's own page
+  k.calls.push = (...c) => (c[0] === "page 100 5" && k.arrive("200", msg("7", 2, "live")), page(...c));
+  await w.pass(MIN);
+  expect(inbox(o).map((r) => `${r.room}${r.id}`)).toEqual(["A6", "B6", "B7"]);
+  await w.quit();
 });
 
-test("a room seen for the first time takes in its messages of the last 10 minutes, not older backlog", async () => {
-  const o = setup({ rooms: { R: { id: "100" } } });
-  const k = fakeKakao({ "100": [msg("4", 2, "backlog"), { ...msg("5", 2, "hello"), sent_at: 3_500 }] }, []);
-  const w = ticker(o, k.runner);
-  await w.at(3_600_000);
-  expect([inbox(o).map((r) => r.id), json(o.cursors)]).toEqual([["5"], { "100": "5" }]);
-  expect(w.lines).toContain("KAKAO_CURSOR_INIT R 4 recent 1");
-  expect(w.lines.some((l) => l.startsWith("KAKAO_MSG R 5 "))).toBe(true);
-});
-
-test("a room only the sync state knows is added once, by its unsigned id, when chat list comes back empty; a broken sync state is logged and polling goes on", async () => {
-  const o = setup({ rooms: { R: { id: "100" } } });
-  mkdirSync(o.syncDir, { recursive: true });
-  const sync = join(o.syncDir, "kakaotalk-sync-state-abc.json");
-  const big = (BigInt(2) << 56n) + 3_000_000_000n;
+test("a new room: named by KakaoTalk, its messages of the last 10 minutes taken in, older ones not; one only the sync state knows is named by its id", async () => {
+  const o = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "1" } });
   const long = (v: bigint) => ({ low: Number(BigInt.asIntN(32, v)), high: Number(BigInt.asIntN(32, v >> 32n)) });
-  writeFileSync(sync, JSON.stringify({ chatIds: [long(100n), long(big)] }));
-  const k = fakeKakao({ "100": [msg("4", 2, "old")], [String(big)]: [msg("8", 2, "x")] });
-  const w = ticker(o, k.runner);
-  await w.at(0);
-  await w.at(30_000);
-  expect(json(o.rooms)).toEqual({ R: { id: "100" }, [String(big)]: { id: String(big) } });
-  expect(w.lines.filter((l) => l.startsWith("KAKAO_NEW_ROOM"))).toEqual([`KAKAO_NEW_ROOM ${big} ${big}`]);
-  writeFileSync(sync, "{broken");
-  await w.at(60_000);
-  expect(w.lines.filter((l) => l.startsWith("KAKAO_DISCOVER_FAIL sync state:")).length).toBe(1);
-  expect(k.calls.filter((c) => c[5] === "list" && c[6] === "100").length).toBe(3);
+  const big = (2n << 56n) + 3_000_000_000n;
+  writeFileSync(join(o.syncDir, "kakaotalk-sync-state-abc.json"), JSON.stringify({ chatIds: [long(100n), long(big)] }));
+  const k = fakeKakao({ "300": [msg("4", 2, "backlog"), msg("5", 2, "hello", START / 1000 - 60)] }, [], [{ chat_id: "300", display_name: "New room" }]);
+  const w = watch(o, k);
+  await w.pass(MIN);
+  k.arrive("400", msg("8", 2, "first words", START / 1000));
+  await w.pass(MIN);
+  expect(json(o.rooms)).toEqual({ R: { id: "100" }, "New room": { id: "300" }, [String(big)]: { id: String(big) }, "name of 400": { id: "400" } });
+  expect(inbox(o).map((r) => [r.room, r.id])).toEqual([["New room", "5"], ["name of 400", "8"]]);
+  await w.quit();
 });
 
-test("an open chat author past 2^53 comes as a BSON Long and is written as its decimal id; any id in the owner list is the owner", async () => {
+test("a broken sync state is said once a login and the missed messages still come in; an open chat author past 2^53 is written as its decimal id", async () => {
   const o = setup({ rooms: { OM: { id: "300" } }, cursors: { "300": "1" } }, { DORI_KAKAO_OWNER_ID: "1, 7185371331051498725" });
+  writeFileSync(join(o.syncDir, "kakaotalk-sync-state-abc.json"), "{broken");
   const big = 7185371331051498725n;
-  const long = { low: Number(BigInt.asIntN(32, big)), high: Number(BigInt.asIntN(32, big >> 32n)), unsigned: false };
-  const k = fakeKakao({ "300": [msg("1", 2, "old"), { ...msg("2", 2, "hi"), author_id: long, author_name: null } as unknown as Msg, msg("3", 5, "member")] });
-  const w = ticker(o, k.runner);
-  await w.at(0);
+  const author = { low: Number(BigInt.asIntN(32, big)), high: Number(BigInt.asIntN(32, big >> 32n)) };
+  const k = fakeKakao({ "300": [msg("2", author, "hi"), msg("3", 5, "member")] });
+  const w = watch(o, k);
+  await w.pass(MIN);
   expect(inbox(o).map((r) => [r.author_id, r.author_kind])).toEqual([[String(big), "owner"], ["5", "member"]]);
-  expect(w.lines.filter((l) => l.startsWith("KAKAO_MSG"))[0]).toBe(`KAKAO_MSG OM 2 ${big}: hi`);
+  expect([w.kinds().filter((l) => l === "KAKAO_DISCOVER_FAIL").length, w.lines.find((l) => l.startsWith("KAKAO_MSG"))]).toEqual([1, `KAKAO_MSG OM 2 ${big}: hi`]);
+  await w.quit();
 });
