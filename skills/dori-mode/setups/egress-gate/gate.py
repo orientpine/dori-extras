@@ -3560,7 +3560,9 @@ class Gate:
         if not self.config.get("mail_send"):
             raise Refused("mail-send-off")
         mail = mail_fields(body)
-        self.grant(self.config["mail_send"]["grant"])
+        grant = self.grant(self.config["mail_send"].get("grant"))
+        if grant["name"] == "default" or MAIL_SCOPE not in grant["scopes"] or not (self.state / grant["token_file"]).exists():
+            raise Refused("mail-not-ready", 503)  # no consent to send yet: the owner's press could not send it
         proof = await self.proof(headers, write=True)
         return await self.park(uid, "POST", "/_gate/mail", [], {}, json_bytes(mail), proof,
                                "gmail", "messages.send", ["mail"], mail)

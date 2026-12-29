@@ -3000,6 +3000,40 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m for m, *_ in self.seen if m == "DELETE"], ["DELETE"])
         self.assertFalse(self.service.pending())
 
+    async def test_a_mail_that_no_press_could_send_gets_no_card(self):
+        self.mail_on()
+        for case, change in (("no consent", lambda: (self.state / "mail-send-token.json").unlink()),
+                             ("the default grant", lambda: self.config.update(mail_send={"grant": "default"})),
+                             ("a grant that cannot send", lambda: self.config["grants"].update({"mail-send": {"scopes": ["openid"]}}))):
+            with self.subTest(case=case):
+                self.mail_on()
+                change()
+                self.assertEqual(await self.mail(), (503, {"error": "mail-not-ready"}))
+        self.assertFalse(self.cards)
+
+    async def test_the_command_line_tool_asks_for_the_mail_and_reads_the_consent_address(self):
+        self.mail_on()
+
+        async def tool(text, *arguments):
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-I", str(Path(gate.__file__).with_name("gatectl.py")), "--port", str(self.ports["google"]),
+                *arguments, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, _ = await asyncio.wait_for(process.communicate(text.encode()), 20)
+            return process.returncode, out.decode()
+
+        code, out = await tool("첫 줄\r\n둘째 줄\n", "mail", "--to", "a@example.net", "--to", "b@example.net",
+                               "--cc", "c@example.net", "--subject", "회의", "--text-file", "-")
+        self.assertEqual((code, json.loads(out)["status"]), (0, "pending_approval"))
+        self.assertEqual(json.loads(base64.b64decode(self.service.pending()[0]["body"])),
+                         dict(to=["a@example.net", "b@example.net"], cc=["c@example.net"], bcc=[], subject="회의",
+                              text="첫 줄\n둘째 줄\n"))
+        self.config["admins"] = [os.getuid()]
+        self.scope = gate.MAIL_SCOPE
+        _, out = await tool("", "auth-url", "--grant", "mail-send")
+        state = parse_qs(urlsplit(json.loads(out)["url"]).query)["state"][0]
+        code, out = await tool(f"http://localhost/?state={state}&code=c\n", "auth-finish", "--grant", "mail-send")
+        self.assertEqual((code, json.loads(out)["scopes"]), (0, [gate.MAIL_SCOPE]))
+
     async def test_a_waiting_mail_never_joins_a_batch_card(self):
         self.mail_on()
         await self.request(path="/_gate/mail", data=self.MAIL)

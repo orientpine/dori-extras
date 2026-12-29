@@ -532,7 +532,8 @@ gatectl.py mail --to friend@example.net --subject '회의 시간' --text-file bo
 - **Once.** ✅ sends it one time. ⛔, a day without an answer (`💤 시간이 지나 취소됨`), a deleted card or an edited card
   never sends. When Gmail gives no clear answer, or the gate stopped while sending, the mail may have gone: it is not sent
   again and the card says to look in the sent mail folder.
-- **Keys.** The send consent is a grant of its own (`gatectl.py auth-url --grant mail-send`). Its token never leaves the
+- **Keys.** The send consent is a grant of its own (`gatectl.py auth-url --grant mail-send`). Until it is given, a mail is
+  refused with `503 mail-not-ready` and no card is posted. Its token never leaves the
   gate: `/_gate/access-token` refuses that grant, and any grant for `gmail.send` alone, also for `token_clients` and
   after `mail_send` was removed. A mixed grant such as `jobs` may hold a send scope and is still minted, so do not give
   `token_clients` one on a host that relies on these cards.
