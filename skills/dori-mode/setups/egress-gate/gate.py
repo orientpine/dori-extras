@@ -1560,7 +1560,7 @@ class Gate:
                 urlencode(dict(client_id=secret["client_id"], client_secret=secret["client_secret"],
                                refresh_token=stored["refresh_token"], grant_type="refresh_token")).encode())
             if status in {400, 401, 403}:
-                self.refuse_grant(spec["name"], stamp, refused)
+                self.refuse_grant(spec["name"], stamp, refused, content)
             if not 200 <= status < 300:
                 raise Refused("upstream-check-failed", 502)
             self.grant_refused.pop(spec["name"], None)
@@ -1574,12 +1574,18 @@ class Gate:
                 self.grant_access[spec["name"]] = (token, expiry, scope)
             return token, expiry, scope
 
-    def refuse_grant(self, name: str, stamp: list, before: dict | None) -> None:
+    def refuse_grant(self, name: str, stamp: list, before: dict | None, answer: bytes) -> None:
         """Google said no to this grant's refresh token: remember it, tell it once, and answer the caller why."""
         tries = before["tries"] + 1 if before and before["stamp"] == stamp else 1
-        message = (f"Google no longer accepts the gate's approval (grant {name}), so nothing that uses it works. Approve "
-                   "it again (gatectl: auth-url, then auth-finish); it works at once after that, no restart needed. The "
-                   "gate also tries again by itself, in 5 minutes and then less often, at least once an hour.")
+        code = ""
+        with contextlib.suppress(ValueError, AttributeError):
+            code = json.loads(answer).get("error")
+        fix = ("The OAuth client is not accepted: check the gate's client file"
+               if code in ("invalid_client", "unauthorized_client")
+               else "Approve it again (gatectl: auth-url, then auth-finish)")
+        message = (f"Google no longer accepts the gate's approval (grant {name}), so nothing that uses it works. {fix}; it "
+                   "works at once after that, no restart needed. Until then a call asks Google again only after a wait "
+                   "of 5 minutes, which grows to an hour at most.")
         self.grant_refused[name] = dict(stamp=stamp, tries=tries, message=message, until=time.monotonic() + min(
             GRANT_REFUSED_WAIT * 2 ** (tries - 1), GRANT_REFUSED_WAIT_MAX))
         if tries == 1:

@@ -5931,6 +5931,29 @@ class NodeGateTests(unittest.IsolatedAsyncioTestCase):
             (self.state / "jobs-token.json").write_text('{"refresh_token":"jobs-refresh-new","scope":"openid"}')
             self.assertEqual((await self.request("GET", "/_gate/access-token?grant=jobs", proof=False))[0], 200)
 
+    async def test_a_refused_client_is_sent_to_the_client_file_and_the_wait_ends_at_an_hour_or_with_a_new_file(self):
+        self.jobs()
+        clock = [1000.0]
+        asked = lambda: len([r for r in self.seen if r[1] == "/token"])
+        with (patch.object(gate, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: clock[0]})),
+              contextlib.redirect_stderr(io.StringIO())):
+            for status, body in ((401, b'{"error":"invalid_client"}'), (403, b"not json")):
+                self.token_reply = (status, body)
+                self.service.grant_refused.clear()
+                _, answer = await self.request("GET", "/_gate/access-token?grant=jobs", proof=False)
+                self.assertIn("client file" if status == 401 else "auth-url", json.loads(answer)["message"])
+            for _ in range(6):
+                clock[0] += 3600
+                await self.request("GET", "/_gate/access-token?grant=jobs", proof=False)
+            self.assertEqual(self.service.grant_refused["jobs"]["until"] - clock[0], 3600)
+            before = asked()
+            await self.request("GET", "/_gate/access-token?grant=jobs", proof=False)
+            self.assertEqual(asked(), before)
+            self.token_reply = None
+            client = self.state / "client_secret.json"
+            client.write_text(client.read_text() + "\n")
+            self.assertEqual((await self.request("GET", "/_gate/access-token?grant=jobs", proof=False))[0], 200)
+
     async def test_an_outage_at_google_is_no_refusal(self):
         self.jobs()
         self.token_reply = (503, b"{}")
