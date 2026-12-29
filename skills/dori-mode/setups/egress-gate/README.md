@@ -531,8 +531,9 @@ gatectl.py mail --to friend@example.net --subject '회의 시간' --text-file bo
   never sends. When Gmail gives no clear answer, or the gate stopped while sending, the mail may have gone: it is not sent
   again and the card says to look in the sent mail folder.
 - **Keys.** The send consent is a grant of its own (`gatectl.py auth-url --grant mail-send`). Its token never leaves the
-  gate: `/_gate/access-token` refuses that grant, also for `token_clients`. Do not list a second grant with a send scope
-  for `token_clients` on a host that relies on these cards.
+  gate: `/_gate/access-token` refuses that grant, and any grant that holds send scopes only, also for `token_clients` and
+  after `mail_send` was removed. A mixed grant such as `jobs` may hold a send scope and is still minted, so do not give
+  `token_clients` one on a host that relies on these cards.
 - **The card's bot.** `owner_proof.token_file` must hold a bot of the gate's own. With the Dori's bot, the Dori could
   reword a card while the owner reads it and put the text back before the gate checks it.
 

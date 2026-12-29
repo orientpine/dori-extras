@@ -114,6 +114,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.state = Path(self.temporary.name)
         self.seen = []
         self.cards = {}
+        self.card_files = {}  # message id -> the files Discord says it holds
         self.card_channels = {}
         self.reactions = {}
         self.threads = {"555"}
@@ -349,7 +350,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                         elif message in self.card_answers:
                             data = self.card_answers[message]
                         elif message in self.cards:
-                            data = {"id": message, "content": self.cards[message]}
+                            data = {"id": message, "content": self.cards[message],
+                                    "attachments": self.card_files.get(message, [])}
                         else:
                             status = 404
                     elif method == "PATCH":
@@ -365,10 +367,12 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                             b"Content-Type: " + headers["content-type"].encode() + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
                         fields = {part.get_param("name", header="content-disposition"): part for part in form.iter_parts()}
                         self.cards[message] = json.loads(fields["payload_json"].get_payload(decode=True)).get("content", "")
+                        self.card_files[message] = [{"id": "f" + message, "size": len(fields["files[0]"].get_payload(decode=True) or b"")}
+                                                    ] if "files[0]" in fields else []
                     else:
                         self.cards[message] = json.loads(body).get("content", "") if body.startswith(b"{") else ""
                     self.card_channels[message] = parts[2]
-                    data = {"id": message, "content": self.cards[message]}
+                    data = {"id": message, "content": self.cards[message], "attachments": self.card_files.get(message, [])}
                     if getattr(self, "bot_id", None) and json.loads(body).get("flags") == 32768:
                         data = {**json.loads(body), "id": CARD, "channel_id": parts[2], "author": {"id": self.bot_id, "bot": True}}
                         self.card_answers[CARD] = data
@@ -2905,6 +2909,10 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 ("GET", "/_gate/access-token?grant=mail-send", "mail-grant-stays-in-gate")):
             status, body = await self.request(method, path, data={"raw": "eA"} if method == "POST" else None)
             self.assertEqual((status, json.loads(body)["error"]), (403, reason))
+        mail_send = self.config.pop("mail_send")  # turned off, the consent still in place
+        status, body = await self.request("GET", "/_gate/access-token?grant=mail-send")
+        self.assertEqual((status, json.loads(body)["error"]), (403, "mail-grant-stays-in-gate"))
+        self.config["mail_send"] = mail_send
         self.config.update(clients=[], admins=[os.getuid()])
         self.assertEqual(await self.mail(), (403, {"error": "client-uid-required"}))
         self.assertFalse(self.cards or self.writes())
@@ -2950,7 +2958,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                         {"bcc": [f"{'a' * 60}{n}@{'b' * 60}.example.net" for n in range(18)]},
                         {"subject": "두 줄\nBcc: b@example.net"}, {"subject": "```"}, {"text": "보임\u202e숨김"},
                         {"text": "숨은\u200b글"}, {"text": " "},
-                        {"text": "가\U0001bca0나"}, {"text": "가\U0001d173나"}, {"text": "가\u200d\u200c\u200d나"}, {"text": "가\ufe0f\ufe0e나"}, {"subject": "\u200d회의"},
+                        {"text": "가\U0001bca0나"}, {"text": "가\U0001d173나"}, {"text": "가\U00013430나"}, {"text": "가\ue000나"}, {"text": "가\u200d\u200c\u200d나"}, {"text": "가\ufe0f\ufe0e나"}, {"subject": "\u200d회의"},
                         {"to": ["=?utf-8?q?ceo?=@example.net"]}, {"html": "<b>x</b>"}):
             with self.subTest(changed=changed):
                 self.assertEqual(await self.mail(**changed), (400, {"error": "invalid-mail"}))
@@ -2962,6 +2970,22 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(b'filename="mail.txt"', post[3])
                 self.assertIn(b"\r\n\r\n" + text.encode() + b"\r\n--", post[3])
                 self.assertIn("첨부한 mail.txt", self.cards[self.service.pending()[-1]["message"]])
+
+    async def test_a_mail_whose_attached_text_is_gone_from_the_card_does_not_go(self):
+        self.mail_on()
+        await self.mail(text="가" * 3000)
+        entry = self.approve()
+        self.card_files[entry["message"]] = []
+        await self.service.poll_approvals()
+        self.assertFalse(self.sent() or self.service.pending())
+        with patch.dict(self.card_files), patch.object(gate, "card_files", return_value=[]):
+            self.assertEqual(await self.mail(text="나" * 3000), (502, {"error": "approval-post-failed"}))
+        self.assertFalse(self.service.pending())
+
+    async def test_a_waiting_mail_never_joins_a_batch_card(self):
+        self.mail_on()
+        await self.request(path="/_gate/mail", data=self.MAIL)
+        self.assertIsNone(self.service.parked_key(self.service.pending()[0]))
 
     async def test_a_second_mail_to_the_same_person_about_something_else_keeps_both_cards(self):
         self.mail_on()

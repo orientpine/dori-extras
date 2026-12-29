@@ -31,6 +31,7 @@ import struct
 import sys
 import tempfile
 import time
+import unicodedata
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit
 import zlib
 
@@ -1126,7 +1127,7 @@ MAIL_ADDRESS = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_{|}~-]+(?:\.[A-Za-z0-9!#$%&'*
 # blank letters, tags, lone surrogates. Emoji and some scripts need the joiners U+200C and U+200D and the variation
 # selectors U+FE00-FE0F, so one of them may follow a visible character; a run of them could carry text nobody sees.
 MAIL_HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u200e\u200f"
-                         "\u2028-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff0-\ufffb\ud800-\udfff\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+                         "\u2028-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff0-\ufffb\ud800-\udfff\U000e0000-\U000e0fff]"
                          "|(?:^|[\\s\u200c\u200d\ufe00-\ufe0f])[\ufe00-\ufe0f]|(?:^|[\\s\u200c\u200d])[\u200c\u200d]")
 MAIL_RECIPIENTS, MAIL_SUBJECT_MAX, MAIL_TEXT_MAX = 20, 200, 100_000
 MAIL_HEAD_MAX, MAIL_CARD_MAX = 1500, 1900  # of Discord's 2000 characters
@@ -1290,11 +1291,17 @@ def grantee(body: bytes) -> str:
         return ""
     if not isinstance(data, dict):
         return ""
-    if isinstance(data.get("to"), list):
+    if isinstance(data.get("to"), list) and not {"emailAddress", "domain", "scope", "type"} & set(data):
         return json.dumps([data.get(key) for key in ("to", "cc", "bcc")]).lower()
     scope = data.get("scope") if isinstance(data.get("scope"), dict) else {}
     who = data.get("emailAddress") or data.get("domain") or scope.get("value") or data.get("type") or scope.get("type") or ""
     return str(who).lower()
+
+
+def mail_hidden(text: str) -> bool:
+    """Whether a card would not show all of this text: MAIL_HIDDEN, or any other format or private-use character."""
+    return bool(MAIL_HIDDEN.search(text)) or any(
+        unicodedata.category(char) in {"Cf", "Co"} and char not in "\u200c\u200d" for char in text)
 
 
 def mail_fields(body: bytes) -> dict:
@@ -1307,8 +1314,8 @@ def mail_fields(body: bytes) -> dict:
                                                    and MAIL_ADDRESS.fullmatch(a) for a in v) for v in lists.values())
             or sum(map(len, lists.values())) > MAIL_RECIPIENTS
             or not isinstance(subject, str) or not subject.strip() or len(subject) > MAIL_SUBJECT_MAX
-            or "\n" in subject or "\t" in subject or "```" in subject or MAIL_HIDDEN.search(subject)
-            or not isinstance(text, str) or not text.strip() or len(text) > MAIL_TEXT_MAX or MAIL_HIDDEN.search(text)):
+            or "\n" in subject or "\t" in subject or "```" in subject or mail_hidden(subject)
+            or not isinstance(text, str) or not text.strip() or len(text) > MAIL_TEXT_MAX or mail_hidden(text)):
         raise Refused("invalid-mail", 400)
     mail = dict(lists, subject=subject, text=text)
     if len(mail_head(mail).encode("utf-16-le")) // 2 > MAIL_HEAD_MAX:
@@ -1334,6 +1341,11 @@ def mail_card(mail: dict) -> tuple[str, bytes | None]:
         return whole, None
     return (f"{top}\n```\n{mail_head(mail)}\n```\n{count}: 첨부한 mail.txt에 전부 있습니다. 읽고 눌러 주세요.\n{foot}",
             mail["text"].encode())
+
+
+def card_files(message: dict) -> list:
+    """The files on a Discord message as [id, size]: what a mail card must keep from its posting to the owner's press."""
+    return [[str(item.get("id")), item.get("size")] for item in message.get("attachments") or []]
 
 
 def mail_mime(mail: dict) -> bytes:
@@ -1553,8 +1565,11 @@ class Gate:
             raise Refused("grant-required", 400)
         if spec["name"] == (self.config.get("workspace_mcp") or {}).get("grant"):
             raise Refused("mcp-grant-stays-in-gate")  # a raw token would skip the MCP tool check
-        if spec["name"] == (self.config.get("mail_send") or {}).get("grant"):
-            raise Refused("mail-grant-stays-in-gate")  # a raw token would send mail without the owner's card
+        # A raw token of the mail card's grant would send without the card. A grant that can do nothing but send is that
+        # grant too, also after `mail_send` was taken out of the config and its consent stayed.
+        if (spec["name"] == (self.config.get("mail_send") or {}).get("grant")
+                or spec["scopes"] and all(forbidden_scope(scope) for scope in spec["scopes"])):
+            raise Refused("mail-grant-stays-in-gate")
         token, expiry, scope = await self.grant_token(spec)
         self.append("tokens.jsonl", dict(ts=utc(), uid=uid, grant=spec["name"]))
         await reply(writer, 200, json_bytes(dict(access_token=token, scope=scope,
@@ -3651,7 +3666,11 @@ class Gate:
                                                      {"content": content, "allowed_mentions": {"parse": []}, "flags": 4}, file)
             if not 200 <= status < 300:
                 raise Refused("approval-post-failed", 502)
-            message = str(json_object(response)["id"])
+            posted = json_object(response)
+            message = str(posted["id"])
+            attached = card_files(posted)
+            if [size for _, size in attached] != ([len(file)] if file is not None else []):
+                raise Refused("approval-post-failed", 502)  # the owner could not read the whole mail
             identity = f"{time.time_ns():020d}-{secrets.token_hex(6)}"
             link = f"https://discord.com/channels/{self.config['owner_guild']}/{channel}/{message}"
             host, _, route = path[1:].partition("/")
@@ -3667,6 +3686,8 @@ class Gate:
                          snapshot_hash=hashlib.sha256(json_bytes(snapshot)).hexdigest(),
                          restoring=restoring,
                          delete=op in {"events.delete", "tasks.delete"} or op == "files.update" and data.get("trashed") is True)
+            if api == "gmail":
+                entry["files"] = attached
             if api == "obsidian":
                 entry["vault_path"] = dict(query)["path"]
                 entry["vault_content"] = vault_content
@@ -3827,6 +3848,8 @@ class Gate:
                 elif status != 200:
                     continue
                 elif hashlib.sha256(json_object(body).get("content", "").encode()).hexdigest() != entry["content_hash"]:
+                    outcome, edit = "card-tampered", False
+                elif entry["api"] == "gmail" and card_files(json_object(body)) != entry["files"]:
                     outcome, edit = "card-tampered", False
                 elif day_over:
                     outcome = MAIL_EXPIRED if entry["api"] == "gmail" else "만료됨"
