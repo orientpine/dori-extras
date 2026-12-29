@@ -81,4 +81,13 @@ test("an approval Google took back is asked at most hourly, and told even when t
 test("a longer configured interval is never shortened", () => {
   const after = slowdown(30 * 60_000);
   expect(["offline", "offline", "offline", "offline"].map((e) => after(e).ms)).toEqual(Array.from({ length: 4 }, () => 30 * 60_000));
+  const told = slowdown(30 * 60_000);
+  expect(["offline", "offline", "offline"].map((e) => told(e).row?.content).at(-1)).toContain("every 30 minutes");
+});
+
+test("a lost approval is recognised behind a long warning", async () => {
+  const runner: Runner = async () => ({ code: 1, out: "", err: `${"warning ".repeat(60)}invalid_grant` });
+  const error = await googleTick(googleOptions({}), { mail: [], cal: [], primed: false }, runner, new Date("2026-10-12T01:00:00Z"), () => {}).then(() => "", (e: Error) => e.message);
+  const after = slowdown(120_000);
+  expect([error, error, error].map((e) => after(e).row?.content).at(-1)).toContain("sign zele in again");
 });

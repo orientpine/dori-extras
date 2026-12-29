@@ -77,7 +77,8 @@ const fmtUtc = (d: Date) => `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.g
 export async function googleTick(options: GoogleOptions, state: GoogleState, runner: Runner, now: Date, emit: (row: Doc) => void): Promise<void> {
   const zele = async (args: string[]): Promise<Doc> => {
     const r = await runner(["zele", ...args, ...(options.account ? ["--account", options.account] : [])]);
-    if (r.code !== 0) throw new Error(`zele ${args.slice(0, 2).join(" ")} failed: ${r.err.slice(0, 200)}`);
+    const why = REVOKED.exec(r.err)?.[0]; // may stand after the 200 characters that are kept
+    if (r.code !== 0) throw new Error(`zele ${args.slice(0, 2).join(" ")} failed: ${why ? `${why}: ` : ""}${r.err.slice(0, 200)}`);
     return doc(Bun.YAML.parse(r.out));
   };
   const items = (d: Doc): Item[] => Array.isArray(d["items"]) ? d["items"].flatMap((value: unknown) => {
@@ -136,7 +137,7 @@ export const slowdown = (intervalMs: number, now: () => number = Date.now) => {
       ? "Google took the approval back: sign zele in again, then restart dori-google-watch to check at once"
       : "Check the network and zele on this computer";
     const at = new Date(now()).toISOString();
-    return { ms, row: { at, id: `google-watch-slow-${at}`, kind: "google-watch-slow", content: `Google mail and calendar could not be read ${fails} times in a row, so no new-mail or meeting notice arrives. ${fix}. Without a restart the watcher also tries again by itself, less often until it works, at least every ${max / 60_000} minutes.` } };
+    return { ms, row: { at, id: `google-watch-slow-${at}`, kind: "google-watch-slow", content: `Google mail or calendar could not be read ${fails} times in a row, so new-mail and meeting notices come late or not at all. ${fix}. Without a restart the watcher also tries again by itself, less often until it works, at least every ${Math.ceil(Math.max(intervalMs, max) / 60_000)} minutes.` } };
   };
 };
 
