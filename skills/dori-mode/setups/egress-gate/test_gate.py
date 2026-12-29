@@ -2950,6 +2950,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.sent()) - before, 1 if case == "5xx" else 0)
                 self.assertFalse(self.service.pending())
                 self.assertTrue(self.cards[entry["message"]].startswith(gate.MAIL_UNSURE + "\n"))
+                self.assertTrue(self.thread_meta[entry["thread"]]["name"].startswith("❗"))
+                self.assertTrue(self.thread_meta[entry["thread"]]["archived"])
 
     async def test_a_mail_the_card_cannot_show_as_written_is_refused_or_attached_whole(self):
         self.mail_on()
@@ -2980,6 +2982,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.sent() or self.service.pending())
         with patch.dict(self.card_files), patch.object(gate, "card_files", return_value=[]):
             self.assertEqual(await self.mail(text="나" * 3000), (502, {"error": "approval-post-failed"}))
+        self.assertEqual([m for m, *_ in self.seen if m == "DELETE"], ["DELETE"])
         self.assertFalse(self.service.pending())
 
     async def test_a_waiting_mail_never_joins_a_batch_card(self):

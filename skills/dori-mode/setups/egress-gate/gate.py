@@ -1120,6 +1120,7 @@ MAIL_EXPIRED = "💤 시간이 지나 취소됨 · 보내지 않았습니다"
 MAIL_UNSURE = "❗ 보냈는지 확인하지 못함 · 보낸편지함을 확인하세요"
 # Mail through the gate (`mail_send` in the config, off when absent): plain fields only. The gate writes the MIME itself,
 # so the text on the owner's card is the text that goes; a caller's own MIME could show a reader something else.
+MAIL_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 MAIL_KEYS = {"to", "cc", "bcc", "subject", "text"}
 MAIL_ADDRESS = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_{|}~-]+)*"
                           r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}")
@@ -1565,10 +1566,10 @@ class Gate:
             raise Refused("grant-required", 400)
         if spec["name"] == (self.config.get("workspace_mcp") or {}).get("grant"):
             raise Refused("mcp-grant-stays-in-gate")  # a raw token would skip the MCP tool check
-        # A raw token of the mail card's grant would send without the card. A grant that can do nothing but send is that
-        # grant too, also after `mail_send` was taken out of the config and its consent stayed.
+        # A raw token of the mail card's grant would send without the card. A grant for gmail.send alone is that grant
+        # too, also after `mail_send` was taken out of the config and its consent stayed.
         if (spec["name"] == (self.config.get("mail_send") or {}).get("grant")
-                or spec["scopes"] and all(forbidden_scope(scope) for scope in spec["scopes"])):
+                or set(spec["scopes"]) == {MAIL_SCOPE}):
             raise Refused("mail-grant-stays-in-gate")
         token, expiry, scope = await self.grant_token(spec)
         self.append("tokens.jsonl", dict(ts=utc(), uid=uid, grant=spec["name"]))
@@ -3670,7 +3671,9 @@ class Gate:
             message = str(posted["id"])
             attached = card_files(posted)
             if [size for _, size in attached] != ([len(file)] if file is not None else []):
-                raise Refused("approval-post-failed", 502)  # the owner could not read the whole mail
+                # The owner could not read the whole mail, and a card without a record would take a press for nothing.
+                await self.bot_call("DELETE", f"/channels/{channel}/messages/{message}")
+                raise Refused("approval-post-failed", 502)
             identity = f"{time.time_ns():020d}-{secrets.token_hex(6)}"
             link = f"https://discord.com/channels/{self.config['owner_guild']}/{channel}/{message}"
             host, _, route = path[1:].partition("/")
@@ -3831,14 +3834,17 @@ class Gate:
                 if entry.get("status") == "merged":
                     continue  # its batch card decides it (poll_batches)
                 if entry.get("status") == "executing":
-                    # Never replay an uncertain write after a crash. A mail's card says so first: until it does, the
-                    # entry stays and only the card is tried again, for the card's one day.
-                    if entry["api"] == "gmail" and not day_over:
+                    # Never replay an uncertain write after a crash. A mail's card says so first; while Discord refuses
+                    # that, the entry stays and only the card is tried again, until the card's day is over.
+                    if entry["api"] == "gmail":
                         status, _, body = await self.bot_call("GET", base)
-                        if status != 404 and not (status == 200 and await self.close_card(entry, body, MAIL_UNSURE)):
+                        told = status == 404 or status == 200 and await self.mark_card(entry, body, MAIL_UNSURE)
+                        if not told and not day_over:
                             continue
                     self.deny(entry["uid"], "google", entry["method"], entry["path"], "approval-execution-uncertain")
                     pending_path.unlink()
+                    if entry["api"] == "gmail":
+                        await self.close_card_thread(entry.get("thread"), MAIL_UNSURE)
                     continue
                 status, _, body = await self.bot_call("GET", base)
                 outcome = None
@@ -3893,17 +3899,15 @@ class Gate:
                     if not outcome.startswith("✅") and outcome != UPSTREAM_FAILED:
                         self.deny(entry["uid"], "google", entry["method"], entry["path"], outcome)
                     if edit:
-                        await self.close_card(entry, body, outcome)
+                        await self.mark_card(entry, body, outcome)
+                        await self.close_card_thread(entry.get("thread"), outcome)
 
-    async def close_card(self, entry, body, outcome) -> bool:
+    async def mark_card(self, entry, body, outcome) -> bool:
         """Keep what was approved on the card: the outcome goes on top of the posted text. False when Discord refused."""
         original = json_object(body).get("content", "")
         status, _, _ = await self.bot_call("PATCH", f"/channels/{entry['channel']}/messages/{entry['message']}",
                                            {"content": (outcome + "\n" + original)[:2000], "allowed_mentions": {"parse": []}})
-        if not 200 <= status < 300:
-            return False
-        await self.close_card_thread(entry.get("thread"), outcome)
-        return True
+        return 200 <= status < 300
 
     async def close_card_thread(self, thread, outcome) -> None:
         """Owner 2026-10-19 16:44 KST "승인 결과를 스레드 제목에 반영하게 해줘": a card thread the gate opened

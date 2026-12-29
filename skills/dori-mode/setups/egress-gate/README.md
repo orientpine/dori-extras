@@ -505,7 +505,9 @@ vault writes at 1 MiB. Chunked requests are decoded; trailers cannot alter heade
 
 ## Mail
 
-Off unless the config has `mail_send`; without it `POST /_gate/mail` answers `403 mail-send-off` and nothing changes.
+Off unless the config has `mail_send`; without it `POST /_gate/mail` answers `403 mail-send-off`. One rule holds either way: `/_gate/access-token`
+no longer hands out a token of a grant whose only scope is `gmail.send` (`403 mail-grant-stays-in-gate`); check
+`token_clients` jobs that use such a grant before upgrading.
 With it, a `clients` UID may ask for one plain-text mail and the owner's ✅ on its card sends it:
 
 ```json
@@ -531,7 +533,7 @@ gatectl.py mail --to friend@example.net --subject '회의 시간' --text-file bo
   never sends. When Gmail gives no clear answer, or the gate stopped while sending, the mail may have gone: it is not sent
   again and the card says to look in the sent mail folder.
 - **Keys.** The send consent is a grant of its own (`gatectl.py auth-url --grant mail-send`). Its token never leaves the
-  gate: `/_gate/access-token` refuses that grant, and any grant that holds send scopes only, also for `token_clients` and
+  gate: `/_gate/access-token` refuses that grant, and any grant for `gmail.send` alone, also for `token_clients` and
   after `mail_send` was removed. A mixed grant such as `jobs` may hold a send scope and is still minted, so do not give
   `token_clients` one on a host that relies on these cards.
 - **The card's bot.** `owner_proof.token_file` must hold a bot of the gate's own. With the Dori's bot, the Dori could
