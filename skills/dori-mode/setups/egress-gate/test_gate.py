@@ -5,6 +5,7 @@ import asyncio
 import base64
 import contextlib
 import datetime as dt
+import email.header
 import email.parser
 import email.policy
 import hashlib
@@ -2845,6 +2846,49 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.changes()[0]["approved_by"], entry["card"])
         self.assertNotIn("friend@example.net", (self.state / "changes.jsonl").read_text())
 
+    async def test_a_subject_that_looks_encoded_reaches_the_reader_as_the_card_shows_it(self):
+        self.mail_on()
+        hidden = base64.b64encode("다른 제목\nBcc: x@example.net".encode()).decode()
+        for subject in (f"=?utf-8?b?{hidden}?=", "=?utf-8?q?a=0ABcc:_x@example.net?=", "가족 👨‍👩‍👧 모임 ❤️ " + "긴 제목 " * 30):
+            with self.subTest(subject=subject[:20]):
+                await self.mail(subject=subject[:200])
+                self.assertIn(f"제목: {subject[:200]}\n", self.cards[self.approve()["message"]])
+                await self.service.poll_approvals()
+                raw = base64.urlsafe_b64decode(self.sent()[-1]["raw"])
+                head = raw.split(b"\r\n\r\n")[0]
+                self.assertEqual([line.split(b":")[0] for line in head.split(b"\r\n") if not line.startswith(b" ")][:4],
+                                 [b"To", b"Cc", b"Bcc", b"Subject"])
+                self.assertTrue(all(len(line) <= 76 + len("Subject: ") for line in head.split(b"\r\n")))
+                encoded = email.header.decode_header(email.parser.BytesParser().parsebytes(raw)["Subject"])
+                self.assertEqual("".join(part.decode(charset) for part, charset in encoded), subject[:200])
+
+    async def test_a_mail_that_cannot_start_is_reported_as_not_sent(self):
+        self.mail_on()
+        await self.mail()
+        entry = self.approve()
+        (self.state / "client_secret.json").unlink()
+        await self.service.poll_approvals()
+        self.assertFalse(self.sent() or self.service.pending())
+        self.assertTrue(self.cards[entry["message"]].startswith("실행 실패\n"))
+
+    async def test_an_interrupted_mail_keeps_trying_to_say_so_until_the_card_shows_it(self):
+        self.mail_on()
+        await self.mail()
+        entry = self.approve()
+        (self.state / "pending" / (entry["id"] + ".json")).write_text(json.dumps({**entry, "status": "executing"}))
+        real_call, down = self.service.bot_call, [True]
+
+        async def call(method, path, data=None, file=None):
+            return (503, {}, b"{}") if down[0] and method == "PATCH" else await real_call(method, path, data, file)
+
+        self.service.bot_call = call
+        await self.service.poll_approvals()
+        self.assertEqual(len(self.service.pending()), 1)
+        down[0] = False
+        await self.service.poll_approvals()
+        self.assertFalse(self.sent() or self.service.pending())
+        self.assertTrue(self.cards[entry["message"]].startswith(gate.MAIL_UNSURE + "\n"))
+
     async def test_mail_has_no_second_way_out_when_it_is_on(self):
         self.mail_on()
         self.config["token_clients"] = [os.getuid()]
@@ -2899,7 +2943,9 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                         {"to": ["Name <a@example.net>"]}, {"cc": [f"{n}@example.net" for n in range(20)]},
                         {"bcc": [f"{'a' * 60}{n}@{'b' * 60}.example.net" for n in range(18)]},
                         {"subject": "두 줄\nBcc: b@example.net"}, {"subject": "```"}, {"text": "보임\u202e숨김"},
-                        {"text": "숨은\u200b글"}, {"text": " "}, {"html": "<b>x</b>"}):
+                        {"text": "숨은\u200b글"}, {"text": " "},
+                        {"text": "가\u200d\u200c\u200d나"}, {"text": "가\ufe0f\ufe0e나"}, {"subject": "\u200d회의"},
+                        {"to": ["=?utf-8?q?ceo?=@example.net"]}, {"html": "<b>x</b>"}):
             with self.subTest(changed=changed):
                 self.assertEqual(await self.mail(**changed), (400, {"error": "invalid-mail"}))
         self.assertFalse(self.cards)

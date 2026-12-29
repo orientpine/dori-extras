@@ -1123,9 +1123,11 @@ MAIL_KEYS = {"to", "cc", "bcc", "subject", "text"}
 MAIL_ADDRESS = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_{|}~-]+)*"
                           r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}")
 # Characters a card does not show or shows in another order: controls (tab and newline aside), direction changes,
-# blank letters, tags, lone surrogates. The joiners U+200C and U+200D stay: emoji and some scripts need them.
+# blank letters, tags, lone surrogates. Emoji and some scripts need the joiners U+200C and U+200D and the variation
+# selectors U+FE00-FE0F, so one of them may follow a visible character; a run of them could carry text nobody sees.
 MAIL_HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u200e\u200f"
-                         "\u2028-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff0-\ufffb\ud800-\udfff\U000e0000-\U000e0fff]")
+                         "\u2028-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff0-\ufffb\ud800-\udfff\U000e0000-\U000e0fff]"
+                         "|(?:^|[\\s\u200c\u200d\ufe00-\ufe0f])[\ufe00-\ufe0f]|(?:^|[\\s\u200c\u200d])[\u200c\u200d]")
 MAIL_RECIPIENTS, MAIL_SUBJECT_MAX, MAIL_TEXT_MAX = 20, 200, 100_000
 MAIL_HEAD_MAX, MAIL_CARD_MAX = 1500, 1900  # of Discord's 2000 characters
 
@@ -1301,8 +1303,8 @@ def mail_fields(body: bytes) -> dict:
     lists = {key: data.get(key, []) for key in ("to", "cc", "bcc")}
     subject, text = data.get("subject"), data.get("text")
     if (set(data) - MAIL_KEYS or not lists["to"]
-            or not all(isinstance(v, list) and all(isinstance(a, str) and len(a) <= 254 and MAIL_ADDRESS.fullmatch(a)
-                                                   for a in v) for v in lists.values())
+            or not all(isinstance(v, list) and all(isinstance(a, str) and len(a) <= 254 and "=?" not in a
+                                                   and MAIL_ADDRESS.fullmatch(a) for a in v) for v in lists.values())
             or sum(map(len, lists.values())) > MAIL_RECIPIENTS
             or not isinstance(subject, str) or not subject.strip() or len(subject) > MAIL_SUBJECT_MAX
             or "\n" in subject or "\t" in subject or "```" in subject or MAIL_HIDDEN.search(subject)
@@ -1335,13 +1337,22 @@ def mail_card(mail: dict) -> tuple[str, bytes | None]:
 
 
 def mail_mime(mail: dict) -> bytes:
-    message = email.message.EmailMessage(policy=email.policy.SMTP)
-    for key, header in (("to", "To"), ("cc", "Cc"), ("bcc", "Bcc")):
-        if mail[key]:
-            message[header] = ", ".join(mail[key])
-    message["Subject"] = mail["subject"]
-    message.set_content(mail["text"], cte="base64")
-    return message.as_bytes()
+    """The mail's bytes, written out here and not by the email package: that one decodes an encoded word it finds in a
+    value (=?utf-8?b?...?=), so the reader would get other words than the card's. Subject and text go encoded whole."""
+    words, word = [], ""
+    for char in mail["subject"]:
+        if len((word + char).encode()) > 45:  # an encoded word holds at most 75 characters
+            words.append(word)
+            word = ""
+        word += char
+    words.append(word)
+    subject = "\r\n ".join(f"=?utf-8?b?{base64.b64encode(part.encode()).decode()}?=" for part in words)
+    heads = [f"{header}: " + ",\r\n ".join(mail[key])
+             for key, header in (("to", "To"), ("cc", "Cc"), ("bcc", "Bcc")) if mail[key]]
+    heads += [f"Subject: {subject}", "MIME-Version: 1.0", 'Content-Type: text/plain; charset="utf-8"',
+              "Content-Transfer-Encoding: base64"]
+    text = base64.encodebytes(mail["text"].replace("\n", "\r\n").encode()).replace(b"\n", b"\r\n")
+    return "\r\n".join(heads).encode("ascii") + b"\r\n\r\n" + text
 
 
 def bare_thread_name(name: str) -> str:
@@ -3533,14 +3544,17 @@ class Gate:
 
     async def mail_send(self, entry) -> int:
         """Send the parked mail as it was shown. No answer, or a 5xx, may still have sent it: said so, never repeated."""
-        mail = mail_fields(base64.b64decode(entry["body"]))
-        token, _, _ = await self.grant_token(self.grant(self.config["mail_send"]["grant"]))
+        try:
+            raw = json_bytes({"raw": base64.urlsafe_b64encode(mail_mime(mail_fields(base64.b64decode(entry["body"])))).decode()})
+            token, _, _ = await self.grant_token(self.grant(self.config["mail_send"]["grant"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            raise Refused("mail-not-ready", 503) from None  # before the send starts: surely not sent
         status, response = 502, b"{}"
         with contextlib.suppress(Refused, OSError, http.client.HTTPException):
             status, _, response = await self.fetch(
                 "POST", self.base("gmail.googleapis.com") + "/gmail/v1/users/me/messages/send",
                 {"authorization": "Bearer " + token, "content-type": "application/json"},
-                json_bytes({"raw": base64.urlsafe_b64encode(mail_mime(mail)).decode()}),
+                raw,
                 self.config.get("google_write_timeout_seconds", GOOGLE_WRITE_TIMEOUT))
         self.record(entry["uid"], "gmail", "messages.send", "POST", "/_gate/mail", [], status, response,
                     entry["owner_message"], None, entry["card"])
@@ -3795,13 +3809,14 @@ class Gate:
                 if entry.get("status") == "merged":
                     continue  # its batch card decides it (poll_batches)
                 if entry.get("status") == "executing":
-                    # Never replay an uncertain write after a crash.
-                    self.deny(entry["uid"], "google", entry["method"], entry["path"], "approval-execution-uncertain")
-                    pending_path.unlink()
+                    # Never replay an uncertain write after a crash. A mail's card says so first: until it does, the
+                    # entry stays and only the card is tried again.
                     if entry["api"] == "gmail":
                         status, _, body = await self.bot_call("GET", base)
-                        if status == 200:
-                            await self.close_card(entry, body, MAIL_UNSURE)
+                        if status != 404 and not (status == 200 and await self.close_card(entry, body, MAIL_UNSURE)):
+                            continue
+                    self.deny(entry["uid"], "google", entry["method"], entry["path"], "approval-execution-uncertain")
+                    pending_path.unlink()
                     continue
                 status, _, body = await self.bot_call("GET", base)
                 outcome = None
@@ -3854,12 +3869,15 @@ class Gate:
                     if edit:
                         await self.close_card(entry, body, outcome)
 
-    async def close_card(self, entry, body, outcome) -> None:
-        """Keep what was approved on the card: the outcome goes on top of the posted text."""
+    async def close_card(self, entry, body, outcome) -> bool:
+        """Keep what was approved on the card: the outcome goes on top of the posted text. False when Discord refused."""
         original = json_object(body).get("content", "")
-        await self.bot_call("PATCH", f"/channels/{entry['channel']}/messages/{entry['message']}",
-                            {"content": (outcome + "\n" + original)[:2000], "allowed_mentions": {"parse": []}})
+        status, _, _ = await self.bot_call("PATCH", f"/channels/{entry['channel']}/messages/{entry['message']}",
+                                           {"content": (outcome + "\n" + original)[:2000], "allowed_mentions": {"parse": []}})
+        if not 200 <= status < 300:
+            return False
         await self.close_card_thread(entry.get("thread"), outcome)
+        return True
 
     async def close_card_thread(self, thread, outcome) -> None:
         """Owner 2026-10-19 16:44 KST "승인 결과를 스레드 제목에 반영하게 해줘": a card thread the gate opened
