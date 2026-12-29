@@ -106,19 +106,38 @@ export async function googleTick(options: GoogleOptions, state: GoogleState, run
   state.primed = true;
 }
 
-// The wait after a tick. Two failures in a row keep the pace; more double it. Google taking the approval back
-// (invalid_grant) is asked at most once an hour; any other failure at most every 10 min, well inside the calendar window.
+// The wait after each tick, and the one row that tells why it grew. Two failures in a row keep the pace; more double
+// it. Google taking the approval back (invalid_grant) is asked at most once an hour; any other failure at most every
+// 10 min, well inside the calendar window. A cause is told once per run of failures: a network failure that turns out to
+// be a lost approval is told again, as only signing in fixes that.
 const REVOKED = /invalid_grant|expired or revoked|unauthorized|\b401\b/i;
 const FAILS_AT_PACE = 2;
 const FAIL_WAIT_MAX_MS = 10 * 60_000;
 const REVOKED_WAIT_MAX_MS = 60 * 60_000;
-export const waitAfter = (intervalMs: number, fails: number, error: string): { readonly ms: number; readonly note?: string } => {
-  if (fails <= FAILS_AT_PACE) return { ms: intervalMs };
-  const revoked = REVOKED.test(error);
-  const ms = Math.max(intervalMs, Math.min(intervalMs * 2 ** (fails - FAILS_AT_PACE), revoked ? REVOKED_WAIT_MAX_MS : FAIL_WAIT_MAX_MS));
-  if (fails > FAILS_AT_PACE + 1) return { ms };
-  const fix = revoked ? "Google took the approval back: sign zele in again" : "Check the network and zele on this computer";
-  return { ms, note: `Google mail and calendar could not be read ${fails} times in a row, so no new-mail or meeting notice arrives. ${fix}. The watcher tries again by itself, less often until it works, at least every ${(revoked ? REVOKED_WAIT_MAX_MS : FAIL_WAIT_MAX_MS) / 60_000} minutes; no restart is needed.` };
+type SlowRow = { readonly at: string; readonly id: string; readonly kind: "google-watch-slow"; readonly content: string };
+
+export const slowdown = (intervalMs: number, now: () => number = Date.now) => {
+  let fails = 0;
+  let told: "" | "failing" | "revoked" = "";
+  return (error: string): { readonly ms: number; readonly row?: SlowRow } => {
+    if (!error) {
+      fails = 0;
+      told = "";
+      return { ms: intervalMs };
+    }
+    fails++;
+    if (fails <= FAILS_AT_PACE) return { ms: intervalMs };
+    const revoked = REVOKED.test(error);
+    const max = revoked ? REVOKED_WAIT_MAX_MS : FAIL_WAIT_MAX_MS;
+    const ms = Math.max(intervalMs, Math.min(intervalMs * 2 ** (fails - FAILS_AT_PACE), max));
+    if (told === "revoked" || (told === "failing" && !revoked)) return { ms };
+    told = revoked ? "revoked" : "failing";
+    const fix = revoked
+      ? "Google took the approval back: sign zele in again, then restart dori-google-watch to check at once"
+      : "Check the network and zele on this computer";
+    const at = new Date(now()).toISOString();
+    return { ms, row: { at, id: `google-watch-slow-${at}`, kind: "google-watch-slow", content: `Google mail and calendar could not be read ${fails} times in a row, so no new-mail or meeting notice arrives. ${fix}. Without a restart the watcher also tries again by itself, less often until it works, at least every ${max / 60_000} minutes.` } };
+  };
 };
 
 if (import.meta.main) {
@@ -144,15 +163,15 @@ if (import.meta.main) {
     console.log("GOOGLE_WATCH_ONCE");
   } else {
     console.log("GOOGLE_WATCH_READY");
-    for (let fails = 0; ;) {
+    const after = slowdown(options.intervalMs);
+    for (;;) {
       const error = await tick().then(() => "", (e: unknown) => (e instanceof Error ? e.message : String(e)) || "unknown error");
       if (error) console.error(`GOOGLE_WATCH_FAIL ${error}`);
-      fails = error ? fails + 1 : 0;
-      const { ms, note } = waitAfter(options.intervalMs, fails, error);
-      if (note) {
-        console.error(`GOOGLE_WATCH_SLOW ${note}`);
+      const { ms, row } = after(error);
+      if (row) {
+        console.error(`GOOGLE_WATCH_SLOW ${row.content}`);
         try {
-          appendFileSync(options.out, `${JSON.stringify({ at: new Date().toISOString(), kind: "google-watch-slow", content: note })}\n`, { mode: 0o600 });
+          appendFileSync(options.out, `${JSON.stringify(row)}\n`, { mode: 0o600 });
         } catch (e) {
           console.error(`GOOGLE_WATCH_NOTICE_FAIL ${e instanceof Error ? e.message : String(e)}`); // the watcher goes on
         }

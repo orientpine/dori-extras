@@ -265,7 +265,8 @@ Recurring DAILY/WEEKLY rules with interval 1 are supported; COUNT and other rule
 `bun "$S/google-watch.ts" --once` performs one tick, writes output/state, prints `GOOGLE_WATCH_ONCE`, and exits;
 point both paths at a temporary directory for a scratch check. Failures exit nonzero in one-shot mode.
 After three failures in a row the watcher asks less often (every 10 min at most, every hour when Google took the approval
-back), writes one `google-watch-slow` row with what to do, and is back at its pace with the first success.
+back), writes one `google-watch-slow` row with what to do (a
+bridge source with a `kinds` list must name it), and is back at its pace with the first success.
 
 The unit's `EnvironmentFile` overrides its default PATH. Set a full literal `PATH=/.../bin:/...`
 in `dori.env` to include the host's zele and Node locations (including nvm's versioned Node bin directory).
