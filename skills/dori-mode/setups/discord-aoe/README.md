@@ -6,7 +6,7 @@ What you get:
 
 | Piece | What it does |
 |---|---|
-| `dori inbound discord` (unit `dori-inbound`) | Gateway listener. Takes only the owner's messages in the Dori's channel, its threads and DMs. Puts the eyes reaction on at once and takes it off when the bot writes back in that channel or thread, transcribes voice notes, backfills what it missed during a reconnect, records question-card answers, and appends one JSON row per event to the inbox file. |
+| `dori inbound discord` (unit `dori-inbound`) | Gateway listener. Takes only the owner's messages in the Dori's channel, its threads and DMs. Puts the eyes reaction on at once and takes it off when the bot writes back in that channel or thread, transcribes voice notes, backfills what it missed during a reconnect, records question-card answers, and appends one JSON row per event to the inbox file. When Discord refuses the connection (bad token, an intent that is off) it stays up, adds one `discord-refused` row that says what to fix, and tries again by itself after 5 min, then less often, at least once an hour. |
 | `dori ask` / `questions` / `reopen` / `resolve` | Question cards: one tap answers a decision the owner has to make. |
 | `dori thread open\|set\|map\|list` | Open work threads, set their status through the shared queue, and keep non-lane session mappings in `<cardDir>/threads.json`. Standalone threads require `--first`. |
 | `dori lead` | Print the lead's aoe id and tmux name (` stopped` when its tmux is not running yet); used by no-argument `self-restart.sh` and `dori-lead.service`. |

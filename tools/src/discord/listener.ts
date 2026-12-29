@@ -4,7 +4,7 @@ import type { Handoff } from "../inbox/contract.ts";
 import { runGateway } from "./gateway.ts";
 import { backfill } from "./history.ts";
 
-type ListenerOptions = Omit<Parameters<typeof runGateway>[0], "dispatch"> &
+type ListenerOptions = Omit<Parameters<typeof runGateway>[0], "dispatch" | "refused"> &
   Parameters<typeof backfill>[0] & {
     readonly handoff: Handoff;
     readonly shadow: boolean;
@@ -58,6 +58,10 @@ export async function listen(options: ListenerOptions): Promise<void> {
   try {
     await runGateway({
       ...options,
+      refused(note) {
+        warn(note);
+        track(handoff(`[REPORT] discord listener: ${note}`, "discord"), "Discord refusal notice failed");
+      },
       dispatch(event) {
         switch (event.t) {
           case "READY":
