@@ -115,14 +115,14 @@ OWN_VALUES = {
     "private address": re.compile(r"(?<![0-9.])(?:10\.[0-9]+|192\.168|172\.(?:1[6-9]|2[0-9]|3[01])|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))"
                                   r"\.[0-9]+\.[0-9]+"),
     "mail address": re.compile(r"[A-Za-z0-9._+-]+@(?!(?:[a-z0-9-]+\.)*example\.(?:com|net|org)\b)[A-Za-z0-9-]+\.(?!service|socket|timer)[A-Za-z.]{2,}"),
-    "Dori or account name": re.compile(r"(?i)(?:yoo|ok|moo|zzang|gong|geum)dori|유도리|옥도리|(?:짱|유|옥|무|공|금)돌"),
 }
-# Account names that once stood in these files, as hashes: this repository is public.
-OWN_ACCOUNTS = {"55e9541d006ea239"}
 
 
-def names_an_account(line: str) -> bool:
-    return any(hashlib.sha256(word.lower().encode()).hexdigest()[:16] in OWN_ACCOUNTS for word in re.findall(r"[A-Za-z]+", line))
+def private_terms():
+    """Names one owner wants kept out, a line each, from a file outside this public repository; none when it is not set."""
+    listed = os.environ.get("PUBLIC_GATE_DENYLIST")
+    lines = Path(listed).read_text().splitlines() if listed else []
+    return [line.strip().lower() for line in lines if line.strip() and not line.startswith("#")]
 
 
 class ShippedFileTests(unittest.TestCase):
@@ -136,19 +136,24 @@ class ShippedFileTests(unittest.TestCase):
         found = [f"{path.relative_to(here)}:{number}: {rule}" for path in files
                  for number, line in enumerate(path.read_text().splitlines(), 1)
                  for rule, found in ((rule, pattern.search(line)) for rule, pattern in OWN_VALUES.items()) if found]
-        found += [f"{path.relative_to(here)}: account name" for path in files
-                  if any(map(names_an_account, path.read_text().splitlines()))]
+        terms = private_terms()
+        found += [f"{path.relative_to(here)}:{number}: a listed private name" for path in files if terms
+                  for number, line in enumerate(path.read_text().lower().splitlines(), 1) if any(term in line for term in terms)]
         self.assertEqual(found, [])
 
     def test_the_check_sees_each_kind_of_value(self):
         for rule, text in (("Discord id", '"owner_id": "' + "1" * 18 + '"'), ("home path", "/home/" + "someone/x"),
-                           ("private address", "192.168." + "1.2"), ("mail address", "someone@" + "mail.test"),
-                           ("Dori or account name", "Yoo" + "Dori")):
+                           ("private address", "192.168." + "1.2"), ("mail address", "someone@" + "mail.test")):
             with self.subTest(rule=rule):
                 self.assertTrue(OWN_VALUES[rule].search(text))
-        with patch.dict(globals(), OWN_ACCOUNTS={hashlib.sha256(b"someone").hexdigest()[:16]}):
-            self.assertTrue(names_an_account("sudo -u Someone id"))
-            self.assertFalse(names_an_account("sudo -u anyone id"))
+        with tempfile.NamedTemporaryFile("w", suffix=".txt") as listed:
+            listed.write("# a note\n\nSomeone\n")
+            listed.flush()
+            with patch.dict(os.environ, PUBLIC_GATE_DENYLIST=listed.name):
+                self.assertEqual(private_terms(), ["someone"])
+        with patch.dict(os.environ):
+            os.environ.pop("PUBLIC_GATE_DENYLIST", None)
+            self.assertEqual(private_terms(), [])
 
 
 class GateTests(unittest.IsolatedAsyncioTestCase):
@@ -985,6 +990,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(self.kat_requests, [])
                 if case.startswith(("overlap", "invalid:", "lead-uid-missing")):
                     self.assertIn("GATE_HANDOFF_OFF " + case.split(":")[0], log.getvalue())
+                elif case.startswith("no handoff clients"):
+                    self.assertNotIn("GATE_HANDOFF_OFF", log.getvalue())
 
     async def test_gate_phone_handoff_caps_posts_per_call_and_needs_the_gate_bot_to_post(self):
         self.gate_handoff(max_per_call=2)
