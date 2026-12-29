@@ -2536,7 +2536,7 @@ class Gate:
     async def proof(self, headers: dict, write: bool = False, wait: float | None = None) -> str:
         """The owner's basis for a request.
 
-        A write in the owner's own accounts needs none (owner Q850 pick 2, 2026-12-09, "근거 없이 짱돌 판단으로
+        A write in the owner's own accounts needs none (owner Q850 pick 2, 2026-12-09, "근거 없이 도리 판단으로
         쓰기(바깥 발송만 카드)", retiring ledger key writes-owner-command-only): a write citing no basis, or one
         that does not hold, goes as WRITE_WITHOUT_COMMAND and its journal row says so. A cited basis that holds is
         still kept, so cards it asks for share its thread. Outbound writes park on their approval card either way.
@@ -4510,7 +4510,7 @@ class Gate:
         rule = self.connect_rule(host, port)
         if rule is None:
             raise Refused("connect-host-denied")
-        # 2026-11-16 (짱돌's report, kakao-owner-basis review 1): with "*" allowed, CONNECT <public IP> and then a
+        # 2026-11-16 (도리's report, kakao-owner-basis review 1): with "*" allowed, CONNECT <public IP> and then a
         # TLS SNI of discord.com reached Discord past the name rules. A tunnel only "*" admits has no host the owner
         # named, so it must show the gate a name (strict tunnel_opening): to an address it answers 200 first and
         # must name an allowed host that resolves to that very address before the gate dials it (fail closed). Every

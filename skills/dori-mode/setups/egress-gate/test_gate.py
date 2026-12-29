@@ -115,7 +115,7 @@ OWN_VALUES = {
     "private address": re.compile(r"(?<![0-9.])(?:10\.[0-9]+|192\.168|172\.(?:1[6-9]|2[0-9]|3[01])|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))"
                                   r"\.[0-9]+\.[0-9]+"),
     "mail address": re.compile(r"[A-Za-z0-9._+-]+@(?!(?:[a-z0-9-]+\.)*example\.(?:com|net|org)\b)[A-Za-z0-9-]+\.(?!service|socket|timer)[A-Za-z.]{2,}"),
-    "Dori or account name": re.compile(r"(?i)(?:yoo|ok|moo|zzang|gong|geum)dori|유도리|옥도리"),
+    "Dori or account name": re.compile(r"(?i)(?:yoo|ok|moo|zzang|gong|geum)dori|유도리|옥도리|(?:짱|유|옥|무|공|금)돌"),
 }
 # Account names that once stood in these files, as hashes: this repository is public.
 OWN_ACCOUNTS = {"55e9541d006ea239"}
@@ -146,6 +146,9 @@ class ShippedFileTests(unittest.TestCase):
                            ("Dori or account name", "Yoo" + "Dori")):
             with self.subTest(rule=rule):
                 self.assertTrue(OWN_VALUES[rule].search(text))
+        with patch.dict(globals(), OWN_ACCOUNTS={hashlib.sha256(b"someone").hexdigest()[:16]}):
+            self.assertTrue(names_an_account("sudo -u Someone id"))
+            self.assertFalse(names_an_account("sudo -u anyone id"))
 
 
 class GateTests(unittest.IsolatedAsyncioTestCase):
@@ -2508,26 +2511,26 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                                     "owner_id": owner, "name": name}
 
     async def test_a_card_joining_a_thread_a_dori_opened_gives_it_the_waiting_mark_and_the_card_kind(self):
-        # 2026-11-04 05:28Z: YooDori opened "🔔 정해영 OmO 문의 답장" on the owner's message, the card joined it
+        # 2026-11-04 05:28Z: YooDori opened "🔔 문의 답장" on the owner's message, the card joined it
         # and the name stayed without the kind, so the owner could not tell a card waits there.
         for origin, thread in (("20/100", "100"), ("556/100", "556")):
             with self.subTest(origin=origin):
                 self.thread_meta.clear()
                 self.thread_patches.clear()
-                self.dori_thread(thread, "🔔 정해영 OmO 문의 답장")
+                self.dori_thread(thread, "🔔 문의 답장")
                 self.approval()
                 await self.request(data={"summary": "Invite", "attendees": [{"email": "outside@example.net"}]},
                                    origin=origin)
                 entry = self.service.pending()[-1]
                 self.assertEqual(self.created_threads, [])
                 self.assertEqual(self.card_channels[entry["message"]], thread)
-                self.assertEqual(self.thread_patches, [(thread, {"name": "🔔 🔐 정해영 OmO 문의 답장", "archived": False})])
+                self.assertEqual(self.thread_patches, [(thread, {"name": "🔔 🔐 문의 답장", "archived": False})])
                 self.approve()
                 await self.service.poll_approvals()
-                self.assertEqual(self.thread_patches[-1], (thread, {"name": "✅ 🔐 정해영 OmO 문의 답장", "archived": True}))
+                self.assertEqual(self.thread_patches[-1], (thread, {"name": "✅ 🔐 문의 답장", "archived": True}))
 
     async def test_a_joined_thread_already_named_right_or_opened_by_the_owner_keeps_its_name(self):
-        for name, owner in (("🔔 🔐 정해영 OmO 문의 답장", "7"), ("🔔 ✉️ 정해영 OmO 문의 답장", "7"), ("📌 📬 Digest", "7"),
+        for name, owner in (("🔔 🔐 문의 답장", "7"), ("🔔 ✉️ 문의 답장", "7"), ("📌 📬 Digest", "7"),
                             ("형의 요청", "1")):
             with self.subTest(name=name, owner=owner):
                 self.thread_meta.clear()
@@ -2595,14 +2598,14 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_joined_archived_dori_thread_is_unarchived_by_the_rename(self):
         # Discord renames an archived thread only together with archived: false.
-        self.dori_thread("100", "✉️ 정해영 OmO 문의 답장")
+        self.dori_thread("100", "✉️ 문의 답장")
         self.thread_meta["100"]["thread_metadata"] = {"archived": True}
         self.approval()
         await self.request(data={"summary": "Invite", "attendees": [{"email": "outside@example.net"}]})
-        self.assertEqual(self.thread_meta["100"]["name"], "🔔 ✉️ 정해영 OmO 문의 답장")
+        self.assertEqual(self.thread_meta["100"]["name"], "🔔 ✉️ 문의 답장")
 
     async def test_an_unreadable_joined_thread_is_logged_and_the_card_still_goes_in(self):
-        self.dori_thread("556", "🔔 정해영 OmO 문의 답장")
+        self.dori_thread("556", "🔔 문의 답장")
         self.approval()
         self.thread_meta["100"] = {"id": "100"}  # Discord says the message has a thread ...
         real_call = self.service.bot_call

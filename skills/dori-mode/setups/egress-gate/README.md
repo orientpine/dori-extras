@@ -102,7 +102,7 @@ checks the DM recipients on history reads too; another person's DM is refused.
 
 Google paths look like `/www.googleapis.com/calendar/v3/calendars/primary/events`.
 The gate supplies Google authorization and strips caller credentials.
-Writes inside the owner's own accounts need no owner command (owner Q850 pick 2, 2026-12-09, "근거 없이 짱돌
+Writes inside the owner's own accounts need no owner command (owner Q850 pick 2, 2026-12-09, "근거 없이 도리
 판단으로 쓰기(바깥 발송만 카드)", retiring ledger key `writes-owner-command-only`). A write that cites no basis, or
 one whose basis does not hold, is journaled with `owner_message: "owner-command-not-required"`; every write still
 leaves its `changes.jsonl` row (uid, api, operation, path, resource id, status, time; never the body). Outbound
@@ -669,7 +669,7 @@ config no in-account write is parked and a batch is not needed; it stays for a c
 ```
 POST /_gate/batch                      (google port, X-Dori-Owner-Message: <channel>/<message>)
 {"title": "도리집 정리", "items": [
-  {"kind": "folder", "ref": "f1", "name": "짱돌", "parent": "<folder id>"},
+  {"kind": "folder", "ref": "f1", "name": "도리", "parent": "<folder id>"},
   {"kind": "folder", "name": "2026-10", "parent_ref": "f1"},
   {"kind": "upload", "name": "a.md", "parent_ref": "f1", "size": 5, "sha256": "<hex of the bytes>"},
   {"kind": "move", "file": "<file id>", "from": "<folder id>", "to_ref": "f1"}]}
