@@ -21,6 +21,8 @@ export type ArchiveDeps = {
   readonly now: () => number;
   // thread ids an open lane (any status but closed: working, paused, claimed, not-done) still has as its work thread
   readonly laneThreads: () => Promise<ReadonlySet<string>>;
+  // A standing thread's short code can itself be the configured done word.
+  readonly standingThread?: (thread: string) => boolean;
   // ids of the question cards still open in a thread
   readonly openCards: (thread: string) => readonly string[];
   // a status rename still waiting in the thread status queue (thread-status.json)
@@ -56,7 +58,7 @@ export const archiveDoneThreads = async (d: ArchiveDeps): Promise<string[]> => {
   const lines: string[] = [];
   for (const t of done) {
     const quietMin = Math.floor((d.now() - lastActivity(t)) / 60_000);
-    if (quietMin < d.afterMin || lanes.has(t.id) || d.openCards(t.id).length || d.pendingStatus(t.id)) continue;
+    if (quietMin < d.afterMin || lanes.has(t.id) || d.openCards(t.id).length || d.pendingStatus(t.id) || d.standingThread?.(t.id)) continue;
     try {
       await d.dc.setThread(t.id, { archived: true });
       lines.push(`THREAD_AUTO_ARCHIVED ${t.id} quiet=${quietMin}m ${JSON.stringify(t.name ?? "")}`);

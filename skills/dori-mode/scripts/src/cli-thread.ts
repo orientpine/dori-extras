@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { type DiscordFile, discordMessageProblem, filesKey, readDiscordFiles, UploadRefused } from "./messenger/upload-files.ts";
 import { bareThreadName, discordThreadId, postInThread, prepareInThread, threadName, type ThreadStatus, type ThreadVerb, VERB_STATUS } from "./messenger/discord-thread.ts";
 import { duplicateLine, SEND_DUPLICATE_EXIT, type Sent, sendKey, sendOnce, sentLine } from "./send-dedupe.ts";
-import { mapThread, standThread, threads, unstandThread } from "./messenger/thread-map.ts";
+import { mapThread, markThread, standThread, threads, unstandThread } from "./messenger/thread-map.ts";
 import type { Command } from "./cli-context.ts";
 import { die } from "./cli-context.ts";
 import { guardOwnerCommand } from "./cli-deps-frozen.ts";
@@ -14,7 +14,19 @@ const threadCommand: Command = async (context) => {
   await guardOwnerCommand(context);
   const [verb, ref, text] = flags.positionals;
   if (verb === "list") {
-    for (const [id, entry] of Object.entries(threads(cardDir()))) console.log(`${id} ${entry.session ?? "none"} ${entry.title}${entry.standing ? " [standing]" : ""}`);
+    for (const [id, entry] of Object.entries(threads(cardDir()))) {
+      const label = entry.standing ? "standing" : entry.mark ? "mark" : "";
+      const suffix = label ? ` [${label}${entry.mark ? ` ${entry.mark}` : ""}]` : "";
+      console.log(`${id} ${entry.session ?? "none"} ${entry.title}${suffix}`);
+    }
+    return;
+  }
+  if (verb === "mark") {
+    onlyOptions("thread mark", [], 3);
+    if (!ref || !text || !/^[A-Za-z0-9]{1,4}$/.test(text)) return die("usage: dori thread mark discord:<id> <MARK|none> (1-4 ASCII letters or digits)", 2);
+    const id = discordThreadId(ref);
+    if (markThread(cardDir(), id, text === "none" ? undefined : text)) await threadStatuses(discordClient()).request(id, "waiting");
+    console.log(`THREAD_MARKED discord:${id} ${text}`);
     return;
   }
   if (verb === "map") {

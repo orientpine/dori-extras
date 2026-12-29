@@ -2,9 +2,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 
 // standing: the thread a kind of work always lives in (dori thread set <ref> standing); closing its last lane leaves it
-// open, not done, its name wears the standing mark (📌) through every status event, and it ends with
+// open, not done, its name wears the standing mark (optionally a short code) through every status event, and it ends with
 // dori thread set <ref> unstanding (standing false) or a forced done mark (which drops the entry)
-export type ThreadEntry = { readonly session: string | null; readonly title: string; readonly standing?: boolean };
+export type ThreadEntry = { readonly session: string | null; readonly title: string; readonly standing?: boolean; readonly mark?: string };
 export type ThreadMap = Record<string, ThreadEntry>;
 
 export const threads = (dir: string): ThreadMap => {
@@ -24,6 +24,18 @@ export const mapThread = (dir: string, id: string, session: string | null, title
   const all = threads(dir);
   all[id] = { ...all[id], session, title: title ?? all[id]?.title ?? "" };
   save(dir, all);
+};
+
+// Return whether to refresh the name, even for a repeat (the previous rename may have failed).
+export const markThread = (dir: string, id: string, mark: string | undefined): boolean => {
+  const all = threads(dir);
+  const entry = all[id];
+  if (entry?.mark !== mark) {
+    const { mark: _old, ...rest } = entry ?? { session: null, title: "" };
+    all[id] = mark === undefined ? rest : { ...rest, mark };
+    save(dir, all);
+  }
+  return entry?.standing === true;
 };
 
 export const standThread = (dir: string, id: string): void => {

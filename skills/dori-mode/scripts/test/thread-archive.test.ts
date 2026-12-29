@@ -103,6 +103,15 @@ test("a done thread an open lane, an open question card or a pending status rena
   expect(lines).toEqual(['THREAD_AUTO_ARCHIVED 314 quiet=600m "[done] words style"']);
 });
 
+test("a standing mark matching the done word does not archive a quiet standing thread", async () => {
+  const { w, dc } = world([
+    { id: "331", name: "[done] recurring", lastMin: 60 },
+    { id: "332", name: "[done] finished", lastMin: 60 },
+  ]);
+  await archiveDoneThreads(deps(dc, { standingThread: (id) => id === "331" }));
+  expect(w.patches).toEqual([{ id: "332", body: { archived: true } }]);
+});
+
 test("autoArchiveMin 0 turns it off; a refused archive is a warning and the next thread still goes", async () => {
   const off = world([{ id: "321", name: "✅ old", lastMin: 600 }]);
   expect(await archiveDoneThreads(deps(off.dc, { afterMin: 0 }))).toEqual([]);
