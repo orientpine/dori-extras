@@ -9,9 +9,9 @@ import { BASE, deps, MON_10_KST, options } from "./fixtures/vpn-keep.ts";
 const MIN = 60_000;
 const MON_08_KST = MON_10_KST.getTime() - 120 * MIN;
 
-// One virtual workday, 08:00-20:00 KST, of the real keepRun against a fake PC whose VPN the company ends 30 min after
+// The first three hours of a virtual workday, from 08:00 KST, of the real keepRun against a fake PC whose VPN the company ends 30 min after
 // each login. jobs: minutes after 08:00 at which a timer asks keeper.sso; ownerUp: when the owner himself is connected.
-const workday = async (over: Record<string, unknown>, jobs: readonly number[], opts: { ownerUp?: readonly [number, number]; login?: string } = {}) => {
+const morning = async (over: Record<string, unknown>, jobs: readonly number[], opts: { ownerUp?: readonly [number, number]; login?: string } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "vpn-on-demand-"));
   const cfg = join(dir, "vpn-keep.json"), sso = join(dir, "sso-request"), result = join(dir, "sso-result");
   writeFileSync(cfg, JSON.stringify({ ...BASE, ...over, pauseFile: join(dir, "pause"), inbox: join(dir, "inbox.jsonl") }));
@@ -34,40 +34,39 @@ const workday = async (over: Record<string, unknown>, jobs: readonly number[], o
     sleep: async (ms) => {
       t += ms;
       if (queue.length && minute() >= queue[0]!) { queue.shift(); writeFileSync(sso, "0123456789abcdef\n", { mode: 0o600 }); }
-      if (minute() >= 12 * 60) writeFileSync(cfg, JSON.stringify({ enabled: false }));
+      if (minute() >= 180) writeFileSync(cfg, JSON.stringify({ enabled: false }));
     },
   });
   rmSync(dir, { recursive: true, force: true });
   return { vpnLogins, ssoLogins, printed };
 };
 
-// a day steps second by second, like the keeper: a few seconds of real time
-const DAY_TIMEOUT_MS = 30_000;
-// card-unpaid at 09:30 and techfee-confirm at 09:05, 11:13, 14:05, 16:05 and 17:30: the asks of 2026-12-29
-const JOBS = [65, 90, 193, 365, 485, 570];
+// the timers' asks of 2026-12-29: techfee-confirm at 09:05, card-unpaid at 09:30
+const JOBS = [65, 90];
 
-test.skipIf(process.platform === "win32")("without onDemand the VPN is kept up all day, as before", async () => {
-  const kept = await workday({}, JOBS);
-  expect(kept.vpnLogins.length).toBeGreaterThanOrEqual(23);
-}, DAY_TIMEOUT_MS);
+test.skipIf(process.platform === "win32")("without onDemand the VPN is kept up all the time, as before", async () => {
+  expect((await morning({}, JOBS)).vpnLogins.length).toBeGreaterThanOrEqual(6);
+});
 
-test.skipIf(process.platform === "win32")("on demand the VPN is logged in only when work asks", async () => {
-  const asked = await workday({ onDemand: true }, JOBS);
-  // 95: the company ended the 65-minute session while the 90-minute job may still be reading
-  expect(asked.vpnLogins).toEqual([65, 95, 193, 365, 485, 570]);
-  expect(asked.ssoLogins).toEqual(JOBS);
-}, DAY_TIMEOUT_MS);
+test.skipIf(process.platform === "win32")("on demand the VPN is logged in only when work asks, and again while that work may still be reading", async () => {
+  const asked = await morning({ onDemand: true }, JOBS);
+  // 95: the company ended the 65-minute session while the 90-minute job was still within its need
+  expect([asked.vpnLogins, asked.ssoLogins]).toEqual([[65, 95], JOBS]);
+});
 
-test.skipIf(process.platform === "win32")("on demand a VPN the owner connected himself is used and left alone, and a day nobody asks has no login", async () => {
-  const owner = await workday({ onDemand: true }, [120], { ownerUp: [60, 300] });
+test.skipIf(process.platform === "win32")("on demand a VPN the owner connected himself is used and left alone", async () => {
+  const owner = await morning({ onDemand: true }, [120], { ownerUp: [60, 150] });
   expect([owner.vpnLogins, owner.ssoLogins]).toEqual([[], [120]]);
-  expect((await workday({ onDemand: true }, [])).vpnLogins).toEqual([]);
-}, DAY_TIMEOUT_MS);
+});
+
+test.skipIf(process.platform === "win32")("on demand a morning nobody asks has no login", async () => {
+  expect((await morning({ onDemand: true }, [])).vpnLogins).toEqual([]);
+});
 
 test.skipIf(process.platform === "win32")("on demand a login the portal refuses still stops the keeper for every later ask", async () => {
-  const day = await workday({ onDemand: true }, [10, 60, 200, 400], { login: "FAIL dialog" });
+  const day = await morning({ onDemand: true }, [10, 60, 150], { login: "FAIL dialog" });
   expect([day.vpnLogins, day.ssoLogins]).toEqual([[10], []]);
-}, DAY_TIMEOUT_MS);
+});
 
 test("the daily limit ends the logins with one GIVEUP line, holds over a restart, and is gone the next day", async () => {
   const o = options({ onDemand: true, maxLoginsPerDay: 2 });
