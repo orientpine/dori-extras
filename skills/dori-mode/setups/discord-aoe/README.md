@@ -420,6 +420,8 @@ tokens are in `dori.env`, so the monitor can be armed before the owner has insta
   found by a WebSocket ping every 30 s: no frame and no pong since the last one prints `SLACK_WATCH_STALE ...` and
   opens a new one. A connection that cannot be opened is `SLACK_CONNECT_FAIL`, and an `auth.test` that fails at start
   (Slack or the network down) is `SLACK_AUTH_FAIL`; both are retried from 1 s up to every 60 s instead of exiting.
+  When Slack refuses the tokens (revoked, app removed) the watcher says so once (`SLACK_REFUSED ...` and one
+  `slack-refused` inbox row with what to do) and tries again after 5 min, then less often, at least once an hour.
 - **Messages.** A person's message (plain, `thread_broadcast` or `file_share`) becomes one inbox row. Bot messages,
   the app's own, edits and deletes are not taken in. A mention in a channel arrives twice (`app_mention` and
   `message.channels`) and Slack retries an envelope it thinks was lost: each message is taken in once.
