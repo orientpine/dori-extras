@@ -2884,6 +2884,12 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.service.bot_call = call
         await self.service.poll_approvals()
         self.assertEqual(len(self.service.pending()), 1)
+        kept = self.service.pending()[0]
+        (self.state / "pending" / (entry["id"] + ".json")).write_text(json.dumps(
+            {**kept, "ts": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=25)).isoformat()}))
+        await self.service.poll_approvals()  # a card that can never be changed is given up after its day
+        self.assertFalse(self.service.pending())
+        (self.state / "pending" / (entry["id"] + ".json")).write_text(json.dumps(kept))
         down[0] = False
         await self.service.poll_approvals()
         self.assertFalse(self.sent() or self.service.pending())
@@ -2944,7 +2950,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                         {"bcc": [f"{'a' * 60}{n}@{'b' * 60}.example.net" for n in range(18)]},
                         {"subject": "두 줄\nBcc: b@example.net"}, {"subject": "```"}, {"text": "보임\u202e숨김"},
                         {"text": "숨은\u200b글"}, {"text": " "},
-                        {"text": "가\u200d\u200c\u200d나"}, {"text": "가\ufe0f\ufe0e나"}, {"subject": "\u200d회의"},
+                        {"text": "가\U0001bca0나"}, {"text": "가\U0001d173나"}, {"text": "가\u200d\u200c\u200d나"}, {"text": "가\ufe0f\ufe0e나"}, {"subject": "\u200d회의"},
                         {"to": ["=?utf-8?q?ceo?=@example.net"]}, {"html": "<b>x</b>"}):
             with self.subTest(changed=changed):
                 self.assertEqual(await self.mail(**changed), (400, {"error": "invalid-mail"}))
@@ -2956,6 +2962,13 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(b'filename="mail.txt"', post[3])
                 self.assertIn(b"\r\n\r\n" + text.encode() + b"\r\n--", post[3])
                 self.assertIn("첨부한 mail.txt", self.cards[self.service.pending()[-1]["message"]])
+
+    async def test_a_second_mail_to_the_same_person_about_something_else_keeps_both_cards(self):
+        self.mail_on()
+        for subject in ("회의 시간", "청구서"):
+            await self.request(path="/_gate/mail", data={**self.MAIL, "subject": subject})
+        self.assertEqual([e["title"] for e in self.service.pending()], ["회의 시간", "청구서"])
+        self.assertIn("회의 시간", self.thread_names[0])
 
     async def test_a_second_mail_with_the_same_subject_to_someone_else_keeps_both_cards(self):
         self.mail_on()

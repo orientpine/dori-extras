@@ -1126,7 +1126,7 @@ MAIL_ADDRESS = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_{|}~-]+(?:\.[A-Za-z0-9!#$%&'*
 # blank letters, tags, lone surrogates. Emoji and some scripts need the joiners U+200C and U+200D and the variation
 # selectors U+FE00-FE0F, so one of them may follow a visible character; a run of them could carry text nobody sees.
 MAIL_HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u200e\u200f"
-                         "\u2028-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff0-\ufffb\ud800-\udfff\U000e0000-\U000e0fff]"
+                         "\u2028-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff0-\ufffb\ud800-\udfff\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
                          "|(?:^|[\\s\u200c\u200d\ufe00-\ufe0f])[\ufe00-\ufe0f]|(?:^|[\\s\u200c\u200d])[\u200c\u200d]")
 MAIL_RECIPIENTS, MAIL_SUBJECT_MAX, MAIL_TEXT_MAX = 20, 200, 100_000
 MAIL_HEAD_MAX, MAIL_CARD_MAX = 1500, 1900  # of Discord's 2000 characters
@@ -3591,7 +3591,7 @@ class Gate:
             destination(snapshot)
         fallback = snapshot or {}
         title = " ".join(str(data.get("title") or data.get("summary") or data.get("name") or
-                             fallback.get("title") or fallback.get("summary") or fallback.get("name") or "").splitlines())
+                             api == "gmail" and data["subject"] or fallback.get("title") or fallback.get("summary") or fallback.get("name") or "").splitlines())
         shared = re.fullmatch(r"/www\.googleapis\.com/drive/v3/files/([^/]+)/(permissions|comments)(?:/[^/]+)*", path)
         if api == "drive" and shared and not title:
             # Owner 2026-10-19 12:15 KST "앞으로 이런 실수 없도록 해": a sharing card names the shared file and the access.
@@ -3806,12 +3806,13 @@ class Gate:
             for entry in self.pending():
                 pending_path = self.state / "pending" / (entry["id"] + ".json")
                 base = f"/channels/{entry['channel']}/messages/{entry['message']}"
+                day_over = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(entry["ts"])).total_seconds() >= 86400
                 if entry.get("status") == "merged":
                     continue  # its batch card decides it (poll_batches)
                 if entry.get("status") == "executing":
                     # Never replay an uncertain write after a crash. A mail's card says so first: until it does, the
-                    # entry stays and only the card is tried again.
-                    if entry["api"] == "gmail":
+                    # entry stays and only the card is tried again, for the card's one day.
+                    if entry["api"] == "gmail" and not day_over:
                         status, _, body = await self.bot_call("GET", base)
                         if status != 404 and not (status == 200 and await self.close_card(entry, body, MAIL_UNSURE)):
                             continue
@@ -3827,7 +3828,7 @@ class Gate:
                     continue
                 elif hashlib.sha256(json_object(body).get("content", "").encode()).hexdigest() != entry["content_hash"]:
                     outcome, edit = "card-tampered", False
-                elif (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(entry["ts"])).total_seconds() >= 86400:
+                elif day_over:
                     outcome = MAIL_EXPIRED if entry["api"] == "gmail" else "만료됨"
                 elif await self.owner_reacted(base, "⛔"):
                     outcome = "⛔ 취소됨"
@@ -3860,8 +3861,10 @@ class Gate:
                         # not a code (owner 2026-10-20 00:10 KST: no machine output in the owner's channel).
                         outcome = "✅ 실행됨" if 200 <= status < 300 else UPSTREAM_FAILED
                     except Refused as error:
-                        outcome = MAIL_UNSURE if error.reason == "mail-send-uncertain" else "실행 실패"
                         self.deny(entry["uid"], "google", entry["method"], entry["path"], error.reason)
+                        if error.reason == "mail-send-uncertain":
+                            continue  # left "executing": the next poll says so on the card, and keeps trying to
+                        outcome = "실행 실패"
                 if outcome:
                     pending_path.unlink()
                     if not outcome.startswith("✅") and outcome != UPSTREAM_FAILED:
