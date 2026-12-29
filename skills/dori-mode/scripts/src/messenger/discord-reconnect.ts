@@ -23,7 +23,7 @@ export type Reconnect = { readonly waitMs: number; readonly refused: boolean; re
 const refusedNote = (code: number): string => {
   const [why, fix] = code === 4004
     ? ["it does not accept the bot token", "Put a working token in DORI_DISCORD_TOKEN and restart the listener"]
-    : code === 4013 || code === 4014
+    : code === 4014
       ? ["an intent this bot asks for is off", "Turn on Message Content Intent for the bot in Discord's Developer Portal; no restart is needed"]
       : ["it does not accept how this listener connects", "Update the listener"];
   return `Discord refuses this bot's connection (close ${code}): ${why}. No Discord message or button press arrives until it is fixed. ${fix}. It also tries again by itself, in 5 minutes and then less often, at least once an hour.`;

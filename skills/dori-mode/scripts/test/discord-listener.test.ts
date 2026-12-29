@@ -917,6 +917,18 @@ test("a dropped connection reconnects with growing backoff", () => {
   expect(t.timeouts).toEqual([1000, 2000, 4000, 8000, 10000, 10000]);
 });
 
+test("the 20th identify within an hour that ends in a drop waits 5 minutes: the listener counts its own identifies", async () => {
+  const { listener, gw, t } = setup();
+  listener.start();
+  for (let i = 0; i < 20; i++) {
+    gw.push({ op: 10, d: { heartbeat_interval: 60_000 } });
+    gw.push({ op: 0, s: 1, t: "READY", d: { user: { id: SELF } } });
+    gw.drop(4000);
+  }
+  await listener.settled();
+  expect(t.timeouts.slice(-2)).toEqual([1000, 5 * 60_000]);
+});
+
 test("a refused connection tries again slowly and leaves one inbox row; READY brings the fast reconnect back", async () => {
   const { listener, gw, t, inbox, logs } = setup();
   listener.start();

@@ -599,7 +599,7 @@ systemctl --user disable --now <old-listener> && systemctl --user enable --now d
 
 A message sent in the few seconds between the two is not lost: right after `DISCORD_LISTENER_READY`, the listener backfills from the newest inbox row of its own scope.
 
-**6. Check with a real message.** `~/.dori/inbound.log` shows `DISCORD_LISTENER_READY`; one owner message gets exactly one eyes reaction and one inbox row; the Dori's reply takes the eyes off by itself. Move the Dori's listener-health monitor to `~/.dori/inbound.log` with this setup's filter (`FATAL|_FAIL`), since the old listener's log and line names no longer apply.
+**6. Check with a real message.** `~/.dori/inbound.log` shows `DISCORD_LISTENER_READY`; one owner message gets exactly one eyes reaction and one inbox row; the Dori's reply takes the eyes off by itself. Move the Dori's listener-health monitor to `~/.dori/inbound.log` with this setup's filter (`LISTENER_REFUSED|_FAIL`), since the old listener's log and line names no longer apply.
 
 **7. Rollback** is the same line reversed. The inbox and card store keep one format, so no data needs converting back:
 

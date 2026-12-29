@@ -537,6 +537,10 @@ export class DiscordListener {
     else if (type === "MESSAGE_CREATE") this.track(this.onMessage(data as unknown as DiscordMessage), "message");
     else if (type === "INTERACTION_CREATE") this.track(this.onInteraction(data as unknown as Interaction), "interaction");
   }
+  private async tellRefused(content: string): Promise<void> {
+    const ts = new Date(this.d.now()).toISOString();
+    appendInboxRow(this.d.inboxFile, { ts, id: `discord-refused-${ts}`, kind: "discord-refused", content });
+  }
   start(): void {
     // eyes left on a message that was already both uncalled and answered when the listener stopped (its removal had not
     // finished) come off now: both rows are seen, so no incoming message would take them off
@@ -570,11 +574,8 @@ export class DiscordListener {
       if (beat !== undefined) this.d.timers.clearInterval(beat);
       const { waitMs, refused, note } = this.reconnect.closed(code);
       this.d.log(`DISCORD_LISTENER_${refused ? "REFUSED" : "CLOSED"} code=${code} retry_in=${waitMs}ms`);
-      if (note) {
-        const ts = new Date(this.d.now()).toISOString();
-        appendInboxRow(this.d.inboxFile, { ts, id: `discord-refused-${ts}`, kind: "discord-refused", content: note });
-      }
       this.d.timers.setTimeout(() => this.start(), waitMs);
+      if (note) this.track(this.tellRefused(note), "refusal notice");
     });
   }
 }

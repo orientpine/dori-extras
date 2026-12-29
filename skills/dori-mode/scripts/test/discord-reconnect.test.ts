@@ -14,6 +14,13 @@ test("every close code Discord marks do-not-reconnect is a refusal: 5 min, doubl
   }
 });
 
+test("each refusal says what fixes it: the token, the intent switch, or a newer listener", () => {
+  const note = (code: number) => new DiscordReconnect(() => 0).closed(code).note;
+  expect(note(4004)).toContain("DORI_DISCORD_TOKEN");
+  expect(note(4014)).toContain("Message Content Intent");
+  for (const code of [4010, 4011, 4012, 4013]) expect(note(code)).toContain("Update the listener");
+});
+
 test("connections that identify and drop all day stay under half of Discord's 1,000 identifies; the first 19 keep the usual pace", () => {
   let now = 0;
   const reconnect = new DiscordReconnect(() => now);

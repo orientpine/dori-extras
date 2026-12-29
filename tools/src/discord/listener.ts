@@ -55,17 +55,34 @@ export async function listen(options: ListenerOptions): Promise<void> {
       throw error;
     }), onError);
   };
+  // A refusal is told once, but a lead that cannot be reached right then must still hear it: tried again until it is
+  // handed over or a connection works.
+  let untold: string | undefined;
+  let telling: ReturnType<typeof setTimeout> | undefined;
+  const tellRefused = (wait: number): void => {
+    clearTimeout(telling);
+    const note = untold;
+    if (note === undefined || stopped) return;
+    track(handoff(`[REPORT] discord listener: ${note}`, "discord").then(() => {
+      if (untold === note) untold = undefined;
+    }, (error: unknown) => {
+      if (!stopped) telling = setTimeout(() => tellRefused(Math.min(wait * 2, Math.max(retryMs, RETRY_MAX_MS))), wait);
+      throw error;
+    }), "Discord refusal notice failed; tried again");
+  };
   try {
     await runGateway({
       ...options,
       refused(note) {
         warn(note);
-        track(handoff(`[REPORT] discord listener: ${note}`, "discord"), "Discord refusal notice failed");
+        untold = note;
+        tellRefused(retryMs);
       },
       dispatch(event) {
         switch (event.t) {
           case "READY":
             intake.ready(event.d.user.id);
+            untold = undefined;
             runScan("Discord backfill failed");
             if (!shadow) track(intake.reconcilePairEyes(), "Discord pair eyes cleanup failed");
             break;
@@ -97,6 +114,7 @@ export async function listen(options: ListenerOptions): Promise<void> {
   } finally {
     stopped = true;
     clearTimeout(retry);
+    clearTimeout(telling);
     await Promise.all(outstanding);
   }
 }

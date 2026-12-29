@@ -516,7 +516,7 @@ Runs until stopped (run it as a service, see `setups/discord-aoe/`). It connects
 
 `DORI_DISCORD_SHADOW_INBOX=<file>` runs a shadow listener: the same inbox rows go to that file instead of the live inbox (it refuses to start when the two are the same file), but it writes nothing to Discord: no eyes reaction, no reopen, no unreact, no `eyes.json`, and card taps are not answered: for an owner's tap or typed answer it appends the `kind:"answer"` row the live listener would (same fields; `ts` is its own clock) without changing `questions.json` and prints `SHADOW_ANSWER <Qn> <answer>`; anything else prints `SHADOW_INTERACTION_SKIPPED <interaction> <custom id>`. It prints `DISCORD_LISTENER_READY shadow`. Use it beside a running listener to compare rows by message id before switching listeners; stop it before starting the new one for real.
 
-A rejected token, a bad shard or API version, or a missing intent (every close code Discord marks do-not-reconnect) stops it (exit 3, or 4 for a disallowed intent); other disconnects retry with backoff up to ten seconds, so the listener is back within seconds once the host's network returns.
+A rejected token, a bad shard or API version, or a missing intent (every close code Discord marks do-not-reconnect) does not stop it: it logs `DISCORD_LISTENER_REFUSED code=<n>`, adds one `discord-refused` inbox row that says what to fix, and tries again after 5 min, doubled up to 1 h (a restart with a new token connects at once). Other disconnects retry with backoff up to ten seconds, so the listener is back within seconds once the host's network returns; past 20 identifies in an hour the next one waits 5 min, far below the 1,000 a day after which Discord resets a bot's token.
 
 ### `dori eyes off <message id | link>`
 
