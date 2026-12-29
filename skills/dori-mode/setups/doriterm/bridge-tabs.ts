@@ -9,7 +9,7 @@ export const SPACE = "dori";
 
 // the part of the SDK's dt.workspace used here (references/window.md of that skill)
 export type Workspace = {
-  spaces(): Promise<readonly { readonly tabs: readonly { readonly terminals: readonly { readonly address: string }[] }[] }[]>;
+  spaces(): Promise<readonly { readonly tabs: readonly { readonly terminals: readonly { readonly address: string; readonly known: boolean; readonly protected: boolean }[] }[] }[]>;
   ensureSpace(name: string): Promise<unknown>;
   show(terminal: string, space: string, given: { readonly name: string; readonly at?: number }): Promise<unknown>;
   hidePane(pane: string): Promise<unknown>;
@@ -22,21 +22,18 @@ export type Tabs = {
 };
 
 export function tabsOf(workspace: Workspace): Tabs {
-  const shown = async (address: string) => (await workspace.spaces()).some((s) => s.tabs.some((t) => t.terminals.some((x) => x.address === address)));
+  const tabOf = async (address: string) => (await workspace.spaces()).flatMap((s) => s.tabs).find((t) => t.terminals.some((x) => x.address === address));
   return {
     async show(address, name, at) {
-      if (await shown(address)) return;
+      if (await tabOf(address)) return;
       await workspace.ensureSpace(SPACE);
       await workspace.show(address, SPACE, at === undefined ? { name } : { name, at });
     },
     async hide(address) {
-      if (!(await shown(address))) return;
-      try {
-        await workspace.hidePane(address);
-      } catch (e) {
-        // the owner put a terminal of their own in that tab: it is theirs now
-        if ((e as { kind?: unknown }).kind !== "protected") throw e;
-      }
+      const tab = await tabOf(address);
+      // a tab the owner put a terminal of their own in is theirs now
+      if (!tab || tab.terminals.some((t) => t.known && t.protected)) return;
+      await workspace.hidePane(address);
     },
   };
 }

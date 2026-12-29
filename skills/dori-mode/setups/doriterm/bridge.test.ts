@@ -75,6 +75,11 @@ test.each([["the timer's run", [], 1], ["the host unit's start", ["start"], 0]] 
   expect({ code: r.code, out: r.out, err: r.err.trim() }).toEqual({ code, out: "zzangdori: kept", err: "bridges: tab of zzangdori failed: broken skill" });
 });
 
+test("a refresh that fails does not fail the host unit's start, and fails the timer's run", async () => {
+  const run = (args: string[]) => bridgeWithFakeHc([], args, { DORITERM_BRIDGES: "Bad" }).then((r) => r.code);
+  expect([await run(["start"]), await run([])]).toEqual([0, 1]);
+});
+
 test("with a skill that does not load, stop ends the row, keeps its record for the tab, and does not fail the host unit", async () => {
   const r = await bridgeWithFakeHc([{ name: "zzangdori", state: "live", argv: ATTACH }], ["stop"], {}, { ...BROKEN, "run/herdr-core/default.sock": "" });
   expect({ code: r.code, err: r.err.trim() }).toEqual({ code: 0, err: "bridges: tab of zzangdori failed: broken skill" });

@@ -165,7 +165,7 @@ test("a lane row never takes another listed row's name (review 2 of #456)", asyn
 function windowOf(hc: ReturnType<typeof core>, spaces: Record<string, string[][]> = {}) {
   let broken = false;
   const workspace: Workspace = {
-    spaces: async () => Object.values(spaces).map((tabs) => ({ tabs: tabs.map((t) => ({ terminals: t.map((address) => ({ address })) })) })),
+    spaces: async () => Object.values(spaces).map((tabs) => ({ tabs: tabs.map((t) => ({ terminals: t.map((address) => ({ address, known: true, protected: address.startsWith("own") })) })) })),
     ensureSpace: async (name) => { spaces[name] ??= []; },
     show: async (terminal, space, { at }) => { spaces[space]?.splice(at ?? Infinity, 0, [terminal]); },
     hidePane: async (pane) => {

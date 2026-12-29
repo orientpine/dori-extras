@@ -76,7 +76,8 @@ before it removes a row whose lane closed or ended. It writes through the SDK of
 each change; without the skill the rows run with no tabs. Each row gets a tab once (label `dori.tab`): one the owner moved
 stays where it is, and one the owner took out does not come back. When a tab cannot be taken out, the ended row's record stays and the next
 timer run tries again. A tab that fails makes only the timer's run fail (`doriterm-bridges.service`); the host unit's own
-`bridge.ts start` and `stop` log it and exit 0, because a failed `ExecStartPost` would take the host down.
+`bridge.ts start` and `stop` log it and exit 0, because a failed `ExecStartPost` would take the host down; `start` does so for
+any fault. A host that pulls a change to a unit file needs `systemctl --user daemon-reload` before the next restart.
 
 Lane row names are `<row>-<lane key>`, with characters outside `a-z 0-9 - _` replaced by `-` and truncated to 32.
 Name collisions use the same fallback rule. Each carries `dori.doriterm=bridge`, `dori.row=<configured row>`, and

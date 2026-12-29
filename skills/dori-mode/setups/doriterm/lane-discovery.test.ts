@@ -83,6 +83,16 @@ test("lanes mode adds the lanes the upstream core opened, each terminal once and
   expect(JSON.parse(r.out)).toEqual([{ key: "own-two", terminal: "t1b", core: "agents" }, { key: "up-one", terminal: "t7", core: "agents" }]);
 });
 
+test("DORI_HOME in the account's dori.env names the upstream home", async () => {
+  const f = await fixture();
+  for (const [home, key] of [[".dori-up", "wrong-one"], ["core", "right-one"]] as const) {
+    mkdirSync(join(f.dir, home, "lanes"), { recursive: true });
+    writeFileSync(join(f.dir, home, "lanes", `${key}.json`), JSON.stringify({ key, status: "working", sessionRef: { runtime: "hc", id: "t7" } }));
+  }
+  writeFileSync(join(f.dir, ".dori", "dori.env"), `HC_SESSION=agents\nDORI_HOME=${join(f.dir, "core")}\n`);
+  expect(JSON.parse((await f.helper("lanes")).out)).toEqual([{ key: "right-one", terminal: "t7", core: "agents" }]);
+});
+
 test("an unreadable upstream lane fails discovery instead of reading as a closed lane", async () => {
   const f = await fixture();
   mkdirSync(join(f.dir, ".dori-up", "lanes"), { recursive: true });

@@ -248,11 +248,11 @@ if (import.meta.main) {
       for (const line of await ensureBridges(bridgeRun, bridges(), tabs)) console.log(line);
     }
   } catch (e) {
-    if (!(e instanceof TabsFailed)) throw e;
-    for (const line of e.rows) console.log(line);
-    console.error(`bridges: ${e.message}`);
-    // start and stop are the host unit's own steps, and a failed ExecStartPost takes the host and its relay line down: only
-    // the timer's run fails for a tab
+    // start is the host unit's ExecStartPost, and a failure there takes the host and its relay line down: it only logs, and
+    // the timer's run a minute later fails for the same fault. A failed tab does not fail stop either.
+    if (mode !== "start" && !(e instanceof TabsFailed)) throw e;
+    if (e instanceof TabsFailed) for (const line of e.rows) console.log(line);
+    console.error(`bridges: ${e instanceof Error ? e.message : String(e)}`);
     if (mode === undefined) process.exitCode = 1;
   } finally {
     await tabs?.close();
