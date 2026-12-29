@@ -18,7 +18,7 @@ RuntimeDirectoryMode=0700
 StateDirectory=dori-gate
 StateDirectoryMode=0700
 UMask=0077
-ExecStart=/opt/dori-gate/node-tunnel.sh -N -F none -i /var/lib/dori-gate/node-tunnel-key -o IdentitiesOnly=yes -o BatchMode=yes \
+ExecStart=/opt/dori-gate/node-tunnel.sh -N -F none -i /var/lib/dori-gate/node-tunnel-key -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 \
   -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/var/lib/dori-gate/node-known-hosts \
   -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
   -o StreamLocalBindMask=0177 -o StreamLocalBindUnlink=yes \

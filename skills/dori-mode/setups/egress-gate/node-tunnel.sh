@@ -2,7 +2,7 @@
 # Keeps the node tunnel's ssh (its arguments are this script's) running for dori-gate-node-tunnel.service. A tunnel that
 # drops comes back after 5 s, as before. One that keeps ending within a minute (the node refuses the key, the node is
 # off) was tried every 5 s, 17,280 logins a day: after 5 such ends the wait doubles, up to 5 min, and says so once. It
-# never stops trying, so a repaired key or node is found within 5 min; restart the unit to try at once.
+# never stops trying (the unit's ConnectTimeout keeps a try at a silent node well under that minute), so a repaired key or node is found within 5 min; restart the unit to try at once.
 # systemd's RestartSteps is not used: its counter is not reset by a tunnel that ran well for days.
 SSH=${NODE_TUNNEL_SSH:-/usr/bin/ssh}
 short=0

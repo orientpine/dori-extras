@@ -6003,6 +6003,12 @@ class NodeTunnelTests(unittest.TestCase):
     def test_the_unit_runs_the_script_with_the_same_ssh_arguments(self):
         unit = (Path(__file__).resolve().parent / "systemd/dori-gate-node-tunnel.service").read_text()
         self.assertIn("ExecStart=/opt/dori-gate/node-tunnel.sh -N -F none -i /var/lib/dori-gate/node-tunnel-key", unit)
+        self.assertLess(int(re.search(r"-o ConnectTimeout=(\d+)", unit)[1]), 60)
+
+    def test_a_node_that_is_off_and_never_answers_counts_as_a_short_run(self):
+        waits, said = self.run_tunnel([20] * 9)
+        self.assertEqual(waits[:9], [5, 5, 5, 5, 5, 10, 20, 40, 80])
+        self.assertEqual(said.count("GATE_NODE_TUNNEL_SLOW"), 1)
 
 
 class AnswerUnitTests(unittest.TestCase):
