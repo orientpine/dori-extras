@@ -29,7 +29,7 @@ systemctl --user daemon-reload && systemctl --user enable --now doriface-host.se
 
 `doriface-host.service` runs the host with its keys in `~/.local/state/doriface-host` (0700, files 0600) and keeps one
 encrypted outbound connection to `relay-doriface.omo.dev:443`; it opens no listening port beyond loopback 7766. Its
-`ExecStartPost` runs `bridge.ts`, which starts the hc terminal `zzangdori` (`DORITERM_BRIDGE_NAME`) running
+`ExecStartPost` runs `bridge.ts start`, which starts the hc terminal `zzangdori` (`DORITERM_BRIDGE_NAME`) running
 `attach.sh`, or leaves it if it is already live, or replaces it if it ended. For a herdr lead `attach.sh` runs `herdr client` again
 every 5 seconds (`DORITERM_RETRY_SECONDS`) after it exits, so the bridge attaches once the herdr server is up (a boot
 where this unit starts first) and again after a herdr server restart. For an hc lead it runs `hc attach` in
@@ -75,7 +75,8 @@ before it removes a row whose lane closed or ended. It writes through the SDK of
 (`~/.agents/skills/doriterm-ultimate`), which refuses to change a tab that shows a terminal the owner opened and journals
 each change; without the skill the rows run with no tabs. Each row gets a tab once (label `dori.tab`): one the owner moved
 stays where it is, and one the owner took out does not come back. When a tab cannot be taken out, the ended row's record stays and the next
-timer run tries again.
+timer run tries again. A tab that fails makes only the timer's run fail (`doriterm-bridges.service`); the host unit's own
+`bridge.ts start` and `stop` log it and exit 0, because a failed `ExecStartPost` would take the host down.
 
 Lane row names are `<row>-<lane key>`, with characters outside `a-z 0-9 - _` replaced by `-` and truncated to 32.
 Name collisions use the same fallback rule. Each carries `dori.doriterm=bridge`, `dori.row=<configured row>`, and

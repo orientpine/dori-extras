@@ -93,6 +93,13 @@ export function bridgeCommand(bridge: Bridge): string[] {
   return ["/bin/sh", join(import.meta.dir, "attach.sh"), ...(bridge.lane ? [bridge.account ?? "", bridge.lane.terminal] : bridge.account ? [bridge.account] : [])];
 }
 
+// Every row is as it should be, only tabs are not.
+class TabsFailed extends Error {
+  constructor(failed: readonly string[], readonly rows: readonly string[]) {
+    super(failed.join("; "));
+  }
+}
+
 // Each row gets its tab once. The label on the row remembers that, so a tab the owner took out of the window stays out.
 const TABBED = "dori.tab";
 
@@ -167,7 +174,7 @@ export async function ensureBridges(runner: Runner, bridges: readonly Bridge[], 
       }
     }
   }
-  if (failed.length) throw new Error(failed.join("; "));
+  if (failed.length) throw new TabsFailed(failed, results);
   return results;
 }
 
@@ -187,7 +194,7 @@ const RM_WAIT_MS = 300;
 export async function stopBridges(runner: Runner, bridges: readonly Bridge[], tabs?: Tabs, sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms)): Promise<void> {
   const terminals = await localRows(runner);
   const failed = await removeRows(runner, terminals.filter((t) => bridges.some((b) => owned(t, b) || laneOwner(t, b))), tabs, sleep);
-  if (failed.length) throw new Error(failed.join("; "));
+  if (failed.length) throw new TabsFailed(failed, []);
 }
 
 // Returns the tabs that could not be taken out, for the caller to throw once its rows are done; a row that will not go throws.
@@ -231,19 +238,22 @@ export const bridgeRun: Runner = (argv, opts = {}) => run(argv, { ...opts, env: 
 
 if (import.meta.main) {
   const bridges = () => parseBridges(process.env["DORITERM_BRIDGES"] || process.env["DORITERM_BRIDGE_NAME"] || "zzangdori");
-  const tabs = coreRunning() ? await openTabs(process.env["HC_SESSION"] || "default").catch((e: unknown) => {
-    // the rows matter more than their tabs, so a broken skill fails this run without stopping them
-    console.error(`bridges: no tabs: ${e instanceof Error ? e.message : String(e)}`);
-    process.exitCode = 1;
-    return undefined;
-  }) : undefined;
+  const mode = process.argv[2];
+  const tabs = coreRunning() ? await openTabs(process.env["HC_SESSION"] || "default") : undefined;
   try {
-    if (process.argv[2] === "stop") {
+    if (mode === "stop") {
       if (coreRunning()) await stopBridges(bridgeRun, bridges(), tabs);
       console.log("bridges: stopped");
     } else if (coreRunning()) {
       for (const line of await ensureBridges(bridgeRun, bridges(), tabs)) console.log(line);
     }
+  } catch (e) {
+    if (!(e instanceof TabsFailed)) throw e;
+    for (const line of e.rows) console.log(line);
+    console.error(`bridges: ${e.message}`);
+    // start and stop are the host unit's own steps, and a failed ExecStartPost takes the host and its relay line down: only
+    // the timer's run fails for a tab
+    if (mode === undefined) process.exitCode = 1;
   } finally {
     await tabs?.close();
   }

@@ -41,14 +41,20 @@ export function tabsOf(workspace: Workspace): Tabs {
   };
 }
 
+type Sdk = { connect(options: { hc: { session: string } }): { readonly workspace: Workspace; close(): Promise<void> } };
 const SDK = ".agents/skills/doriterm-ultimate/scripts/sdk.ts";
 
-// undefined without the skill: the rows still run, as before there were tabs. `session` is the core the rows live in; naming
-// it keeps the SDK off an inherited HC_SOCKET.
+// undefined without the skill: the rows still run, as before there were tabs. A skill that does not load is not that: its tabs
+// fail, so an ended row keeps its record until the tab can go. `session` is the core the rows live in; naming it keeps the
+// SDK off an inherited HC_SOCKET.
 export async function openTabs(session: string, home = homedir()): Promise<(Tabs & { close(): Promise<void> }) | undefined> {
   const path = join(home, SDK);
   if (!existsSync(path)) return undefined;
-  const { connect } = (await import(path)) as { connect(options: { hc: { session: string } }): { readonly workspace: Workspace; close(): Promise<void> } };
-  const dt = connect({ hc: { session } });
-  return { ...tabsOf(dt.workspace), close: () => dt.close() };
+  try {
+    const dt = ((await import(path)) as Sdk).connect({ hc: { session } });
+    return { ...tabsOf(dt.workspace), close: () => dt.close() };
+  } catch (e) {
+    const broken = () => Promise.reject(e);
+    return { show: broken, hide: broken, close: async () => {} };
+  }
 }
