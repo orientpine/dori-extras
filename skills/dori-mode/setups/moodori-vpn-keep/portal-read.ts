@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { run } from "../../scripts/src/run.ts";
-import { keepConfig, realDeps, stopTunnel, type Tunnel, vaultReadAllowed } from "./keep.ts";
+import { keepConfig, readNeedsVpn, realDeps, stopTunnel, type Tunnel, vaultReadAllowed } from "./keep.ts";
 import { evaluate, guardedRead, type Load, load, ownTab, pageState, type Probe, probeRead } from "./mis-status.ts";
 import { askKeeperSso, lockPath, readWithSso, socketPath, SSO_WAIT_MS } from "./vault-edge.ts";
 
@@ -391,6 +391,8 @@ if (import.meta.main) {
     const tunnel: Tunnel = {};
     const d = realDeps(c.options, (args, opts) => run(args, { ...opts, timeoutMs: 3500 }), undefined, tunnel, undefined, socketPath);
     const allowed = () => vaultReadAllowed(c.options, new Date());
+    await readNeedsVpn(c.options, allowed);
+    budget.end = Date.now() + READ_MS; // the wait for the VPN is not the read's time
     const answer = await readWithSso(() => guardedRead(lockPath, allowed, d.state, async () => {
       try {
         await d.ensureAgents("existing-edge"); // tunnel only; never launch Edge, submit credentials or retry login

@@ -5,9 +5,9 @@
 // Secrets never pass through here as text to print: the account comes from credsCommand's stdout, the MOTP key from a file.
 import { createHmac } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { answerSso, granted, lockPath, pageSocket, readyPath, socketPath, ssoRequestPath, ssoRequestWaiting, ssoResultPath, tryEdgeLock } from "./vault-edge.ts";
+import { answerSso, granted, lockPath, markNeed, needed, needVpn, pageSocket, readyPath, socketPath, ssoRequestPath, ssoRequestWaiting, ssoResultPath, tryEdgeLock } from "./vault-edge.ts";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { envFilePath, loadEnvFile } from "../../scripts/src/config.ts";
 import { appendInboxRow } from "../../scripts/src/inbox-append.ts";
 import { realClock, run, type Clock, type Runner } from "../../scripts/src/run.ts";
@@ -30,6 +30,9 @@ export type KeepOptions = {
   readonly restMs: number;
   readonly pauseFile: string;
   readonly inbox: string; // the Dori's inbox: a stop appends one vpn-keep-stop row there for the lead
+  // on demand: log in only while work needs the VPN (vault-edge.ts needed), at most maxLoginsPerDay times a day
+  readonly onDemand?: true;
+  readonly maxLoginsPerDay?: number;
 };
 export type KeepConfig = { readonly on: false; readonly reason: string } | { readonly on: true; readonly options: KeepOptions };
 
@@ -80,6 +83,7 @@ export const keepConfig = (raw: unknown, home: string = homedir(), env: Record<s
       pauseFile: tilde(str(doc, "pauseFile", "/tmp/moodori-vpn-keep.pause"), home),
       // the same default as the other inbox writers (kakao-watch, upstream-watch)
       inbox: tilde(str(doc, "inbox", env["DORI_DISCORD_INBOX"] || join(env["DORI_STATE_DIR"] || join(home, ".dori", "state"), "discord", "inbox.jsonl")), home),
+      ...(doc["onDemand"] === true ? { onDemand: true as const, maxLoginsPerDay: num(doc, "maxLoginsPerDay", 16) } : {}),
     },
   };
 };
@@ -179,7 +183,9 @@ export const credsFrom = (out: string): [string, string] | null => {
 
 // stopped: a stop whose pauseFile could not be written; it holds for as long as this keep runs (review 1 of #519)
 // ssoFails: SSO logins that failed before the account was sent, in a row; ssoLast: when the last SSO login began
-export type KeepState = { fails: number; stopped?: boolean; pcUnreachable?: boolean; ssoFails?: number; ssoLast?: number; throttleChecked?: boolean };
+export type KeepState = { fails: number; stopped?: boolean; pcUnreachable?: boolean; ssoFails?: number; ssoLast?: number; throttleChecked?: boolean; logins?: LoginDay };
+// VPN logins that sent the account, for the daily cap: the day in timeZone, how many, and whether the cap was told
+export type LoginDay = { readonly day: string; readonly count: number; readonly told?: boolean };
 export type KeepDeps = {
   readonly paused: () => Promise<boolean>;
   readonly state: () => Promise<VpnState>;
@@ -195,6 +201,10 @@ export type KeepDeps = {
   readonly wait: (ms: number) => Promise<void>;
   readonly log: (line: string) => void;
   readonly granted?: (nowMs: number) => boolean; // root's window grant (default: vault-edge.ts granted)
+  readonly needed?: (nowMs: number) => boolean; // on demand: work needs the VPN now (default: vault-edge.ts needed)
+  readonly markNeed?: (nowMs: number) => void;
+  // the day's login count, kept over a restart of the keep (default: in memory only)
+  readonly logins?: { readonly read: () => LoginDay | undefined; readonly write: (day: LoginDay) => void };
   readonly ssoLogin?: () => Promise<string>; // one company SSO login in the keeper's Edge: "OK", "OK already", or why not
   readonly ssoSent?: () => boolean; // whether that login got as far as submitting the account
 };
@@ -226,6 +236,7 @@ const loginError = (error: unknown, fallback: string): string =>
 // path (tunnel, page) still stops at maxFails instead of trying the account every minute.
 export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: Date, onHealthy?: () => void): Promise<number> {
   if (!inWindowOrGranted(now, o, d.granted) || s.stopped || (await d.paused())) return o.intervalMs;
+  if (o.onDemand && !(d.needed ?? needed)(now.getTime())) return o.intervalMs; // nobody needs it: not even a look at the PC
   const unreachable = () => {
     if (!s.pcUnreachable) d.log("PC_UNREACHABLE");
     s.pcUnreachable = true;
@@ -241,6 +252,16 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
     if (s.fails) d.log(`UP after ${s.fails} failed round${s.fails > 1 ? "s" : ""}`);
     s.fails = 0; // a recovery (by hand too) ends the run of failed rounds
     onHealthy?.();
+    return o.intervalMs;
+  }
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: o.timeZone }).format(now);
+  const read = d.logins?.read() ?? s.logins;
+  const logins: LoginDay = read?.day === day ? read : { day, count: 0 };
+  const keepLogins = (next: LoginDay) => { s.logins = next; d.logins?.write(next); };
+  if (o.maxLoginsPerDay !== undefined && logins.count >= o.maxLoginsPerDay) {
+    // GIVEUP: the word the lead's alert watches for
+    if (!logins.told) d.log(`GIVEUP ${logins.count} VPN logins today, the daily limit: no more until midnight (${o.timeZone}), then by itself again; a higher maxLoginsPerDay lifts it at once`);
+    keepLogins({ ...logins, told: true });
     return o.intervalMs;
   }
   const direct = state !== "NOLOG";
@@ -290,6 +311,7 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
       r = await attempt(d.restartEdge);
     }
   } else if (canRetry() && !(await d.paused())) r = await attempt(direct ? () => d.ensureAgents() : undefined);
+  if (d.sent() || r === "OK") keepLogins({ day, count: logins.count + 1 });
   link ??= await verify();
   const verificationLost = "unreachable" in link;
   const failedAfterSend = d.sent() && (r !== "OK" || verificationLost);
@@ -601,6 +623,7 @@ const spawnTunnel: Spawn = (argv) => Bun.spawn([...argv], { stdout: "ignore", st
 
 export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = realClock, tunnel: Tunnel = {}, spawn: Spawn = spawnTunnel, sock?: string): KeepDeps {
   const base = `http://127.0.0.1:${o.cdpPort}`;
+  const loginsFile = join(dirname(o.pauseFile), "vpn-logins.json");
   const http = (url: string, init: RequestInit = {}) => sock
     ? fetch(url, { ...init, unix: sock, redirect: "error", signal: AbortSignal.timeout(4000) })
     : fetch(url, init);
@@ -706,6 +729,10 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
   };
   return {
     paused: () => Bun.file(o.pauseFile).exists(),
+    ...(o.onDemand ? { logins: {
+      read: () => { try { return JSON.parse(readFileSync(loginsFile, "utf8")) as LoginDay; } catch { return undefined; } },
+      write: (day: LoginDay) => writeFileSync(loginsFile, `${JSON.stringify(day)}\n`, { mode: 0o600 }),
+    } } : {}),
     state: async () => vpnState(await probe(STATE_PS)),
     link: async (since) => linkFrom(await probe(linkPs(new URL(o.vpnUrl).hostname)), since),
     ensureAgents,
@@ -805,6 +832,11 @@ export const edgeThrottled = (list: string, profile: string): boolean =>
 export const configPath = (env: Record<string, string | undefined>, home: string = homedir()): string =>
   env["DORI_VPN_KEEP_CONFIG"] || join(home, ".dori", "vpn-keep.json");
 
+// A vault read on demand: ask for the VPN and wait for it. Not when no login could follow (outside the window, paused).
+export const readNeedsVpn = async (o: KeepOptions, allowed: () => boolean): Promise<void> => {
+  if (o.onDemand && inWindowOrGranted(new Date(), o) && !existsSync(o.pauseFile)) await needVpn(allowed, (ms) => Bun.sleep(ms));
+};
+
 export type KeepRunOptions = {
   readonly once: boolean;
   readonly makeDeps: (o: KeepOptions, tunnel: Tunnel) => KeepDeps;
@@ -822,6 +854,8 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
   const tunnel: Tunnel = {};
   let started = false;
   let nextTick = 0; // when the next check is due (epoch ms); a round woken by an SSO request does not move it
+  let restUntil = 0; // a GIVEUP's rest: a new need on demand does not cut it short
+  let wasNeeded = false;
   for (;;) {
     let config: KeepConfig;
     try {
@@ -860,19 +894,33 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
         // a waiting read first (the VPN is up if it got that far), then the check only when it is due: a request
         // never adds a check, so it never adds a VPN login
         const asked = ask && answer ? ssoRequestWaiting(ask) : undefined;
+        const check = async () => {
+          const nowMs = r.now().getTime();
+          if (nowMs >= nextTick) {
+            if (v) rmSync(v.ready, { force: true });
+            let healthy = false;
+            wait = await keepTick(o, state, deps, r.now(), () => { healthy = true; });
+            if (v && healthy && inWindowOrGranted(r.now(), o, deps.granted) && !(await deps.paused()))
+              writeFileSync(v.ready, String(process.pid), { mode: 0o600 });
+            nextTick = r.now().getTime() + wait;
+            if (wait > o.intervalMs) restUntil = nextTick;
+          } else wait = Math.max(1000, nextTick - nowMs);
+        };
+        if (o.onDemand) {
+          // on demand the VPN is usually down when work asks, so the check comes first: at once for a new need and for
+          // an SSO request, else each interval while the need lasts
+          const nowMs = r.now().getTime();
+          if (asked) (deps.markNeed ?? markNeed)(nowMs);
+          const need = (deps.needed ?? needed)(nowMs);
+          if (need && (asked || !wasNeeded) && nowMs >= restUntil) nextTick = 0;
+          wasNeeded = need;
+          await check();
+        }
         if (asked) answered = [asked, await ssoTurn(o, state, deps, r.now()).catch((e: unknown) => {
           deps.log(`ERR ${e instanceof Error ? e.message : String(e)}`);
           return "unavailable";
         })];
-        const nowMs = r.now().getTime();
-        if (nowMs >= nextTick) {
-          if (v) rmSync(v.ready, { force: true });
-          let healthy = false;
-          wait = await keepTick(o, state, deps, r.now(), () => { healthy = true; });
-          if (v && healthy && inWindowOrGranted(r.now(), o, deps.granted) && !(await deps.paused()))
-            writeFileSync(v.ready, String(process.pid), { mode: 0o600 });
-          nextTick = r.now().getTime() + wait;
-        } else wait = Math.max(1000, nextTick - nowMs);
+        if (!o.onDemand) await check();
       } else wait = 1000;
     } catch (e) {
       deps.log(`ERR ${e instanceof Error ? e.message : String(e)}`);
@@ -892,7 +940,7 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
     // waits a step, never a spin.
     if (ask) for (let left = wait; left > 0; left -= 1000) {
       await r.sleep(Math.min(1000, left));
-      if (ssoRequestWaiting(ask)) break;
+      if (ssoRequestWaiting(ask) || (o.onDemand && !wasNeeded && (deps.needed ?? needed)(r.now().getTime()))) break;
     }
     else await r.sleep(wait);
   }

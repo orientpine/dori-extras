@@ -15,8 +15,15 @@ export const ssoRequestPath = `${vaultDir}/sso-request`;
 export const ssoResultPath = `${vaultDir}/sso-result`;
 const SSO_ID = /^[0-9a-f]{16}$/;
 // How long a read waits for the keeper's SSO login (it wakes within a second; the login itself takes up to about a
-// minute). With one read before and one after, a request's vault-request timeout must cover 20 s + this + 20 s.
-export const SSO_WAIT_MS = 100_000;
+// minute, and on demand the VPN login before it up to two more). With one read before and one after, a request's
+// vault-request timeout must cover 20 s + this + 20 s.
+export const SSO_WAIT_MS = 240_000;
+// On demand (keep.ts onDemand) the keeper logs the VPN in only while work needs it: this file holds one expiry (epoch
+// ms), moved NEED_MS ahead by each read that needs the VPN and by the keeper for each SSO request; a live window grant
+// (keeper.open) is a need as well. Nothing ever disconnects the VPN: past the need it is only no longer brought back.
+export const needPath = `${vaultDir}/vpn-need`;
+export const NEED_MS = 20 * 60_000;
+const VPN_WAIT_MS = 180_000;
 const readSmall = (path: string): { text: string; mtimeMs: number } | undefined => {
   let fd: number;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return undefined; }
@@ -110,6 +117,24 @@ export function granted(nowMs: number, path = grantPath, owner = { uid: 0, gid: 
   const live = (until: number) => until > nowMs && until - nowMs <= GRANT_MAX_MS;
   return live(grantUntil(path, st => st.uid === owner.uid && st.gid === owner.gid && (st.mode & 0o777) === 0o640))
     || live(grantUntil(vault.path, st => st.uid === vault.uid && (st.mode & 0o777) === 0o600 && st.nlink === 1));
+}
+
+export function markNeed(nowMs: number, path = needPath): void {
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}`;
+  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try { writeSync(fd, `${nowMs + NEED_MS}\n`); } finally { closeSync(fd); }
+  renameSync(tmp, path);
+}
+export function needed(nowMs: number, path = needPath, grant: (nowMs: number) => boolean = granted): boolean {
+  const until = grantUntil(path, st => st.uid === process.geteuid?.() && (st.mode & 0o777) === 0o600 && st.nlink === 1);
+  return until > nowMs && until - nowMs <= NEED_MS || grant(nowMs);
+}
+// A read's first step on demand: say that the VPN is needed, then wait until the keeper publishes a usable session. When
+// that does not come the read goes on and answers vpn_unavailable by its own check.
+export async function needVpn(allowed: () => boolean, sleep: (ms: number) => Promise<void>, now: () => number = Date.now, path = needPath): Promise<void> {
+  markNeed(now(), path);
+  const ready = () => { try { return allowed(); } catch { return false; } };
+  for (const end = now() + VPN_WAIT_MS; !ready() && now() < end;) await sleep(500);
 }
 
 export function tryEdgeLock(path: string, create = false): (() => void) | undefined {

@@ -73,6 +73,26 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
 `/tmp/moodori-vpn-keep.pause` is emptied at a reboot, so set `pauseFile` outside `/tmp` (MooDori:
 `~/.dori/vpn-keep.pause`) for a stop that outlasts one.
 
+### On demand (vault keeper)
+
+With `"onDemand": true` the keeper logs the VPN in only while work needs it, instead of keeping it up all day (the
+company ends a session about 30 minutes after its login, so keeping it up meant some 24 logins a day).
+
+- **What is a need:** an SSO request (`keeper.sso`, or a read that met the sign-in), a MIS status or portal read, and a
+  live window grant (`keeper.open`). A request or a read holds for 20 minutes (`NEED_MS`), each new one from its own
+  time; a grant holds until it expires or `keeper.close`.
+- **While needed** it works as described above: the first check comes within a second of the need, then one a minute, and
+  a session the company ends is brought back. A `keeper.sso` or a read waits for the VPN login first (up to 4 and 3
+  minutes), so its caller has to do nothing new.
+- **When nothing needs it** the keeper does not even look at the PC and logs nothing in. It never disconnects: the session
+  ends by the company's own limit, within about half an hour. So a VPN the owner connected himself is used while it is
+  up and never cut.
+- **Daily limit:** `maxLoginsPerDay` (16) VPN logins that sent the account, counted in `vpn-logins.json` beside
+  `pauseFile` over restarts. At the limit it logs one `GIVEUP ... the daily limit` line and starts again after
+  midnight (`timeZone`), or at once with a higher limit.
+- The window, the pause and STOP, `maxFails` and the SSO rules stay the same. Work that drives the keeper's Edge itself
+  asks first: `keeper.sso` (it answers once the VPN is up and the portal signed in), or `keeper.open` for longer work.
+
 ### Window grant (vault keeper, root only)
 
 Root can let the vault keeper and the vault reads work outside the window for a short while:
@@ -99,10 +119,10 @@ the window widens; a pause, STOP, maxFails and the MOTP-only login stay), once r
 The owner's order (2026-12-10): the vault signs in to the company SSO by itself, as MooDori's
 `kimm-cha-portal-login.js` did, and he never has to. A vault read (MIS status, portal reads) that meets the sign-in
 writes `state/vpn-keep/sso-request` (a random id only) and waits; the keeper answers within about a second, under its
-edge lock, with one category in `sso-result` (`ok`, `failed`, `stopped`, `vpn_unavailable`, `outside_window`,
+edge lock (on demand after the VPN login, if one is needed), with one category in `sso-result` (`ok`, `failed`, `stopped`, `vpn_unavailable`, `outside_window`,
 `too_soon`, `unavailable`). Only the keeper reads the account (`credsCommand`) and the MOTP key; the read never does.
 ZzangDori, driving the keeper's signed-in Edge over CDP itself, asks the same way through the argument-free vault
-request `keeper.sso` (`keeper-sso.ts`, 130 s): one ask, the answer category on stdout (`timeout` when the keeper did
+request `keeper.sso` (`keeper-sso.ts`, 270 s): one ask, the answer category on stdout (`timeout` when the keeper did
 not answer), exit 0 only on `ok`. `setups/vault-request/root-vault-keeper-sso.py --install` (files in `keeper-sso.sha256`)
 registers it and `--rollback` takes it out; MIS v2.1's keeper files must be installed, and MIS v2.1's own rollback
 refuses while `keeper.sso` is registered (the install refreshes each MIS v2.1 install stage's installer to that guarded
@@ -147,6 +167,7 @@ VPN address, the PC's address and the account's source live only here, never in 
 | `edgeProfile` | folder name of MooDori's Edge `--user-data-dir`; only that Edge is restarted | `moodori-edge` |
 | `edgePort`, `cdpPort` | Edge's debugging port on the PC, local tunnel port | `9222`, `9224` |
 | `days`, `hours`, `timeZone` | window: weekdays (0 = Sunday), `[from, to)` hours | `[1..5]`, `[8, 20]`, `Asia/Seoul` |
+| `onDemand`, `maxLoginsPerDay` | `true`: log in only while work needs the VPN, at most this many times a day (vault keeper only) | off, `16` |
 | `intervalMs`, `maxFails`, `restMs` | check interval, failed rounds before resting, rest | `60000`, `3`, `900000` |
 | `pauseFile` | pause while this file exists (`~/` allowed) | `/tmp/moodori-vpn-keep.pause` |
 | `inbox` | the Dori's inbox a stop appends its `vpn-keep-stop` row to (`~/` allowed) | `DORI_DISCORD_INBOX`, else `<DORI_STATE_DIR or ~/.dori/state>/discord/inbox.jsonl` |

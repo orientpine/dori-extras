@@ -158,7 +158,7 @@ class KeeperSso(unittest.TestCase):
     def test_the_installer_is_executable_and_knows_the_prior_mis_installer(self):
         self.assertTrue(os.access(HERE / "root-vault-keeper-sso.py", os.X_OK))
         self.assertEqual(INST["PRIOR_V2"], frozenset())
-        self.assertEqual(len(INST["OLDER_V2"]), 11)
+        self.assertEqual(len(INST["OLDER_V2"]), 12)
         self.assertFalse(INST["OLDER_V2"] & (INST["PRIOR_V2"] | {INST["V2_PIN"]}))
 
     def test_pins_match_the_release_files(self):
