@@ -74,12 +74,12 @@ test("Kakao watcher environment sets ids, mention, paths and intervals; nothing 
     rooms: join("/s", "kakao-rooms.json"),
     cursors: join("/s", "kakao-cursors.json"),
     marked: join("/s", "kakao-markread.json"),
-    gaveUp: join("/s", "kakao-markread-giveup.json"), expired: join("/s", "kakao-auth-expired.json"),
+    gaveUp: join("/s", "kakao-markread-giveup.json"), expired: join("/s", "kakao-auth-expired.json"), refused: join("/s", "kakao-login-refused.json"),
     syncDir: join(homedir(), ".config", "agent-messenger"),
     inbox: "/i",
     pollMs: 5,
     sweepMs: 6,
-    discoverMs: 7, newRoomBacklogS: 600, authFails: 3, platform: process.platform,
+    discoverMs: 7, newRoomBacklogS: 600, authFails: 3, loginRefusals: 8, platform: process.platform,
   });
   const off = kakaoOptions({ DORI_STATE_DIR: "/st", DORI_DISCORD_INBOX: "/d/inbox.jsonl" });
   expect([off.self, off.cli, off.rooms, off.inbox, off.pollMs, off.sweepMs, off.discoverMs]).toEqual(["", "agent-messenger", join("/st", "kakao-rooms.json"), "/d/inbox.jsonl", 8000, 300000, 20000]);

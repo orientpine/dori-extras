@@ -9,6 +9,9 @@ import { plain } from "./fixtures/kakao-watch.ts";
 // 2026-11-17 07:49Z: every call of the dori-kakao watcher answered this for 2 min 20 s (138 KAKAO_POLL_FAIL lines) until
 // the owner stopped the unit as root; the login came back at 08:25Z through the stored refresh token.
 const EXPIRED: Ran = { code: 1, out: "", err: "Error: KakaoTalk LOGINLIST invalid access token (status -950)" };
+// 2026-12-29 14:45Z: every call answered this for 31 minutes, about 40 logins a minute, until the unit was stopped as root.
+const REFUSED: Ran = { code: 1, out: "", err: '{"error":"KakaoTalk LOGINLIST rejected (status -329)"}' };
+const MIN = 60_000;
 const OK: Ran = { code: 0, out: "[]", err: "" };
 const NET: Ran = { code: 1, out: "", err: "Error: connect ETIMEDOUT 211.183.212.1:443" };
 
@@ -58,12 +61,10 @@ test("three -950 replies in a row try one refresh; when it fails one KAKAO_AUTH_
   const o = setup();
   const k = fake([EXPIRED], { ok: false, why: "refresh_rejected server=-950 http=401" });
   const w = ticker(o, k.runner);
-  await w.at(0);
-  await w.at(10_000);
-  await w.at(400_000);
-  expect(k.calls).toEqual(["chat list", "list 100", "list 200", "refresh"]);
-  expect(kinds(w.lines)).toEqual(["KAKAO_DISCOVER_FAIL", "KAKAO_POLL_FAIL", "KAKAO_POLL_FAIL", "KAKAO_AUTH_EXPIRED"]);
-  expect(w.lines[3]).toBe("KAKAO_AUTH_EXPIRED after 3 invalid access token replies in a row, refresh failed (refresh_rejected server=-950 http=401): polling stopped until the login file changes");
+  for (const t of [0, 1, 3, 10, 600]) await w.at(t * MIN);
+  expect(k.calls).toEqual(["chat list", "chat list", "chat list", "refresh"]);
+  expect(kinds(w.lines)).toEqual(["KAKAO_LOGIN_REFUSED", "KAKAO_LOGIN_REFUSED", "KAKAO_AUTH_EXPIRED"]);
+  expect(w.lines[2]).toBe("KAKAO_AUTH_EXPIRED after 3 invalid access token replies in a row, refresh failed (refresh_rejected server=-950 http=401): polling stopped until the login file changes");
   expect(inbox(o).map((r) => [r.kind, r.content.startsWith("KAKAO_AUTH_EXPIRED")])).toEqual([["kakao-auth-expired", true]]);
 });
 
@@ -71,18 +72,18 @@ test("a refresh that works keeps polling in the same tick; a refreshed login tha
   const o = setup();
   const good = fake([EXPIRED], { ok: true }, OK);
   const w = ticker(o, good.runner);
-  await w.at(0);
-  expect(good.calls).toEqual(["chat list", "list 100", "list 200", "refresh", "list 300", "list 400"]);
-  expect(kinds(w.lines)).toEqual(["KAKAO_DISCOVER_FAIL", "KAKAO_POLL_FAIL", "KAKAO_POLL_FAIL", "KAKAO_AUTH_REFRESHED"]);
+  for (const t of [0, 1, 3]) await w.at(t * MIN);
+  expect(good.calls).toEqual(["chat list", "chat list", "chat list", "refresh", "list 100", "list 200", "list 300", "list 400"]);
+  expect(kinds(w.lines)).toEqual(["KAKAO_LOGIN_REFUSED", "KAKAO_LOGIN_REFUSED", "KAKAO_AUTH_REFRESHED", "KAKAO_DISCOVER_FAIL"]);
+  expect(existsSync(o.refused)).toBe(false);
   expect(inbox(o)).toEqual([]);
 
   const o2 = setup();
   const bad = fake([EXPIRED], { ok: true });
   const w2 = ticker(o2, bad.runner);
-  await w2.at(0);
-  await w2.at(10_000);
-  expect(bad.calls).toEqual(["chat list", "list 100", "list 200", "refresh", "list 300", "list 400", "list 100"]);
-  expect(kinds(w2.lines).slice(3)).toEqual(["KAKAO_AUTH_REFRESHED", "KAKAO_POLL_FAIL", "KAKAO_POLL_FAIL", "KAKAO_POLL_FAIL", "KAKAO_AUTH_EXPIRED"]);
+  for (const t of [0, 1, 3, 4, 6, 600]) await w2.at(t * MIN);
+  expect(bad.calls).toEqual(["chat list", "chat list", "chat list", "refresh", "list 100", "chat list", "chat list"]);
+  expect(kinds(w2.lines).slice(2)).toEqual(["KAKAO_AUTH_REFRESHED", "KAKAO_DISCOVER_FAIL", "KAKAO_LOGIN_REFUSED", "KAKAO_LOGIN_REFUSED", "KAKAO_AUTH_EXPIRED"]);
   expect(w2.lines.at(-1)).toContain("refresh failed (the refreshed login got -950 again)");
   expect(inbox(o2).length).toBe(1);
 });
@@ -91,10 +92,9 @@ test("other failures go on as before: a network error is never counted and a suc
   const o = setup();
   const k = fake([NET, EXPIRED, EXPIRED, OK, EXPIRED, NET, EXPIRED, OK], { ok: false });
   const w = ticker(o, k.runner);
-  await w.at(0);
-  await w.at(30_000);
-  expect(k.calls).toEqual(["chat list", "list 100", "list 200", "list 300", "list 400", "chat list", "list 100", "list 200", "list 300", "list 400"]);
-  expect(kinds(w.lines)).toEqual(["KAKAO_DISCOVER_FAIL", "KAKAO_POLL_FAIL", "KAKAO_POLL_FAIL", "KAKAO_POLL_FAIL", "KAKAO_DISCOVER_FAIL", "KAKAO_POLL_FAIL"]);
+  for (const t of [0, 1, 3, 4, 6]) await w.at(t * MIN);
+  expect(k.calls).toEqual(["chat list", "list 100", "chat list", "chat list", "list 100", "chat list", "list 100", "chat list", "list 100", "list 200", "list 300", "list 400"]);
+  expect(w.lines.map((l) => /^KAKAO_LOGIN_REFUSED status -950, (\d) in a row/.exec(l)?.[1] ?? l.split(" ")[0])).toEqual(["KAKAO_DISCOVER_FAIL", "1", "2", "1", "KAKAO_DISCOVER_FAIL", "2"]);
   expect(inbox(o)).toEqual([]);
 });
 
@@ -111,7 +111,8 @@ test("DORI_KAKAO_AUTH_FAILS sets how many -950 replies in a row come before the 
 test("a restart with the same expired login stays idle with one KAKAO_AUTH_WAIT line and no alert; a new login file resumes polling once", async () => {
   const o = setup();
   const k = fake([EXPIRED], { ok: false, why: "refresh_rejected" });
-  await ticker(o, k.runner).at(0);
+  const first = ticker(o, k.runner);
+  for (const t of [0, 1, 3]) await first.at(t * MIN);
   const again = fake([OK], { ok: false });
   const w = ticker(o, again.runner);
   await w.at(0);
@@ -123,6 +124,71 @@ test("a restart with the same expired login stays idle with one KAKAO_AUTH_WAIT 
   await w.at(20_000);
   await w.at(30_000);
   expect([kinds(w.lines), again.calls.filter((c) => c === "list 100").length, existsSync(o.expired)]).toEqual([["KAKAO_AUTH_WAIT", "KAKAO_AUTH_RESUMED"], 2, false]);
+});
+
+test("a login refused with an unknown status is asked for once a round, 1 min to 1 h apart, then never again, with one alert and no refresh", async () => {
+  const o = setup();
+  const k = fake([REFUSED], { ok: true });
+  const w = ticker(o, k.runner);
+  const at: number[] = [];
+  for (let t = 0; t <= 24 * 60 * MIN; t += 8_000) {
+    const before = k.calls.length;
+    await w.at(t);
+    if (k.calls.length > before) at.push(t);
+  }
+  expect(k.calls).toEqual(Array(8).fill("chat list"));
+  // the first 8 s poll at or after each wait: 1, 2, 4, 8, 16, 32 and 60 min
+  expect(at.slice(1).map((t, i) => Math.floor((t - (at[i] ?? 0)) / MIN))).toEqual([1, 2, 4, 8, 16, 32, 60]);
+  expect(kinds(w.lines)).toEqual([...Array(7).fill("KAKAO_LOGIN_REFUSED"), "KAKAO_AUTH_EXPIRED"]);
+  expect(w.lines.at(-1)).toContain("after 8 refused logins in a row, the last with status -329");
+  expect(inbox(o).map((r) => r.kind)).toEqual(["kakao-auth-expired"]);
+});
+
+test("a refusal between rooms ends the round before the next room, and a login that is taken starts the waits over", async () => {
+  const o = setup();
+  const k = fake([OK, OK, REFUSED, OK], { ok: true });
+  const w = ticker(o, k.runner);
+  await w.at(0);
+  await w.at(30_000);
+  expect(k.calls).toEqual(["chat list", "list 100", "list 200"]);
+  await w.at(MIN);
+  expect(k.calls.slice(3)).toEqual(["chat list", "list 100", "list 200", "list 300", "list 400"]);
+  expect([w.state.refused, existsSync(o.refused)]).toEqual([null, false]);
+});
+
+test("a refused read mark ends the round too", async () => {
+  const o = setup();
+  writeFileSync(o.marked, JSON.stringify({ "100": "4", "200": "4", "300": "5", "400": "5" }));
+  const calls: string[] = [];
+  const runner: Runner = async (raw) => {
+    const argv = plain(raw);
+    calls.push(argv[4] ?? "");
+    if (argv[4] === "--mark-read") return REFUSED;
+    return argv[4] === "message" ? { code: 0, out: JSON.stringify([{ log_id: "5", author_id: 9, message: "x", sent_at: 0 }]), err: "" } : OK;
+  };
+  const w = ticker(o, runner);
+  await w.at(0);
+  expect(calls).toEqual(["chat", "message", "--mark-read"]);
+  expect(kinds(w.lines)).toEqual(["KAKAO_LOGIN_REFUSED", "KAKAO_MARKREAD_FAIL"]);
+});
+
+test("a restart keeps waiting where the last run was; a new sign-in is tried at once; removing the stop file tries the same login once more", async () => {
+  const o = setup({ DORI_KAKAO_LOGIN_REFUSALS: "2" });
+  const k = fake([REFUSED], { ok: true });
+  await ticker(o, k.runner).at(0);
+  await ticker(o, k.runner).at(50_000);
+  expect(k.calls.length).toBe(1);
+  const cred = join(o.syncDir, "kakaotalk-credentials.json");
+  utimesSync(cred, new Date(), new Date(Date.now() + 5000));
+  const w = ticker(o, k.runner);
+  await w.at(51_000);
+  expect([k.calls.length, kinds(w.lines)]).toEqual([2, ["KAKAO_LOGIN_REFUSED"]]);
+  await w.at(3 * MIN);
+  await w.at(500 * MIN);
+  expect([k.calls.length, kinds(w.lines).at(-1), inbox(o).length]).toEqual([3, "KAKAO_AUTH_EXPIRED", 1]);
+  rmSync(o.expired);
+  await w.at(501 * MIN);
+  expect([k.calls.length, kinds(w.lines).slice(-2)]).toEqual([4, ["KAKAO_AUTH_RESUMED", "KAKAO_LOGIN_REFUSED"]]);
 });
 
 // The watcher's --refresh is the refresh the 2026-11-17 relogin used (kakao-relogin.ts refresh): the stored account's
