@@ -31,6 +31,7 @@ BUN = "/opt/dori-vault-keeper/bin/bun"
 VAULT_UID = 994
 # The vault-keeper lines make state/vpn-keep `install -d -o dori-vault -g oriclaw -m 0750`, for the keeper's
 # stop rows the lead reads (vpn-keep/inbox.jsonl).
+KEEP_CFG = "etc/dori-vault/vpn-keep.json"
 LEAD_GROUP = "oriclaw"
 VAULT_ACCOUNT = "dori-vault"
 # This release starts only from the #605 keeper (merge d0be5c89) that the combined
@@ -43,10 +44,10 @@ BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
     "vault-edge.ts": "e7dc5cee5ade618feef8f0dcbf1713924634b99378c69bcbbb9bb94f0fbce4cc",
-    "mis-status.ts": "ac2003c1b5a3c7dbe34d25846c164ab0aad75fa5e9047aee318501cf312668df",
+    "mis-status.ts": "3481bf3299cc869a0d526bf19328c172340a683d3b5ca170b94f257ca9a4917d",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
-    "keep.ts": "e691ce2538b0b9fce52ec4762eda1bb4ee9baf3cef60422d18ee1abaf20c1742",
-    "mis-request.json": "2d776cdd435347911171c5af597d9bfc183f1960b48a320c27c293a3664aa93b",
+    "keep.ts": "e046ee78593114c41449f67ab8b5066a3b05e25a2876cd46970500ccf8ab2455",
+    "mis-request.json": "3c8c0c92f80ca0871be318f16b469d7fe131f2e01f89def5fc94ce6a502e9c0a",
 }
 STATES = ("draft", "pending", "in_progress", "completed", "returned", "withdrawn")
 NAME = re.compile(r"[A-Za-z_]\w{0,63}")
@@ -649,6 +650,9 @@ def tcp_listener(port):
 
 
 def wait_ready(seconds):
+    # an on-demand keeper publishes no ready file until a read asks for the VPN: the probe asks and waits by itself
+    if json.loads((Path("/") / KEEP_CFG).read_bytes()).get("onDemand") is True:
+        return True
     ready = Path("/") / STATE / "portal-ready"
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -665,7 +669,7 @@ def vault_json(args, stage, name, stdin=b""):
     p = subprocess.run([BUN, str(Path("/") / KEEP / "mis-status.ts"), *args], user=VAULT_UID, group=vault.pw_gid,
                        extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir, "USER": vault.pw_name,
                                              "LANG": "C.UTF-8"}, cwd=vault.pw_dir, input=stdin,
-                       capture_output=True, timeout=120)
+                       capture_output=True, timeout=720)
     need(len(p.stdout) <= 1 << 20, "probe output must be at most 1 MiB")
     out = json.loads(p.stdout)
     replace(stage / name, p.stdout, 0o600)

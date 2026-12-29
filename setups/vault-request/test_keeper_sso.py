@@ -1,6 +1,7 @@
 """keeper.sso: its vault-request entry and the scratch-root install."""
 import json
 import os
+import re
 import runpy
 import stat
 import tempfile
@@ -16,11 +17,15 @@ WRAPPER = runpy.run_path(str(HERE / "vault-request"))
 SPEC = json.loads((HERE / "keeper-sso-request.json").read_text())
 
 
+EDGE = HERE.parents[1] / "skills/dori-mode/setups/moodori-vpn-keep/vault-edge.ts"
+SSO_WAIT_S = int(re.search(r"SSO_WAIT_MS = ([0-9_]+)", EDGE.read_text())[1].replace("_", "")) // 1000
+
+
 class KeeperSso(unittest.TestCase):
     def test_the_request_takes_no_argument_and_waits_past_the_keepers_sso_wait(self):
         r = WRAPPER["prepare"](SPEC["keeper.sso"], [])
         self.assertEqual(r.argv, ["/opt/dori-vault-keeper/bin/bun", "/opt/dori-vault-keeper/src/skills/dori-mode/setups/moodori-vpn-keep/keeper-sso.ts"])
-        self.assertGreaterEqual(r.timeout, 100 + 20)  # vault-edge.ts SSO_WAIT_MS plus margin
+        self.assertGreaterEqual(r.timeout, SSO_WAIT_S + 20)
         with self.assertRaises(WRAPPER["Refusal"]):
             WRAPPER["prepare"](SPEC["keeper.sso"], ["x"])
 

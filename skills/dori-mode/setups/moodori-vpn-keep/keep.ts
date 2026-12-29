@@ -4,7 +4,7 @@
 // through the existing Edge over CDP before restarting the agent and Edge through their scheduled tasks. Off unless enabled.
 // Secrets never pass through here as text to print: the account comes from credsCommand's stdout, the MOTP key from a file.
 import { createHmac } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { answerSso, granted, lockPath, markNeed, needed, needVpn, pageSocket, readyPath, socketPath, ssoRequestPath, ssoRequestWaiting, ssoResultPath, tryEdgeLock } from "./vault-edge.ts";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -255,9 +255,13 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
     return o.intervalMs;
   }
   const day = new Intl.DateTimeFormat("en-CA", { timeZone: o.timeZone }).format(now);
-  const read = d.logins?.read() ?? s.logins;
-  const logins: LoginDay = read?.day === day ? read : { day, count: 0 };
-  const keepLogins = (next: LoginDay) => { s.logins = next; d.logins?.write(next); };
+  // the higher of the file's and the memory's count: a file that cannot be written must not let the count stand still
+  const logins = [d.logins?.read(), s.logins].reduce<LoginDay>((most, l) => (l?.day === day && l.count >= most.count ? { ...l, ...(most.told ? { told: true } : {}) } : most), { day, count: 0 });
+  const keepLogins = (next: LoginDay) => {
+    s.logins = next;
+    try { d.logins?.write(next); }
+    catch (e) { d.log(`LOGIN_COUNT_NOT_SAVED ${e instanceof Error ? e.message : String(e)}`); } // never in the way of a STOP
+  };
   if (o.maxLoginsPerDay !== undefined && logins.count >= o.maxLoginsPerDay) {
     // GIVEUP: the word the lead's alert watches for
     if (!logins.told) d.log(`GIVEUP ${logins.count} VPN logins today, the daily limit: no more until midnight (${o.timeZone}), then by itself again; a higher maxLoginsPerDay lifts it at once`);
@@ -833,9 +837,24 @@ export const configPath = (env: Record<string, string | undefined>, home: string
   env["DORI_VPN_KEEP_CONFIG"] || join(home, ".dori", "vpn-keep.json");
 
 // A vault read on demand: ask for the VPN and wait for it. Not when no login could follow (outside the window, paused).
-export const readNeedsVpn = async (o: KeepOptions, allowed: () => boolean): Promise<void> => {
+const readNeedsVpn = async (o: KeepOptions, allowed: () => boolean): Promise<void> => {
   if (o.onDemand && inWindowOrGranted(new Date(), o) && !existsSync(o.pauseFile)) await needVpn(allowed, (ms) => Bun.sleep(ms));
 };
+
+// One vault read on demand: the VPN first, then the read. The ready file can be a minute old, so a read that finds the
+// VPN gone after all waits for the keeper's next good check and is done once more.
+export async function onDemandRead<T>(o: KeepOptions, allowed: () => boolean, fresh: () => void, read: () => Promise<T>,
+  wait = (ok: () => boolean) => readNeedsVpn(o, ok), ready = readyPath): Promise<T> {
+  if (!o.onDemand) return await read();
+  await wait(allowed);
+  fresh();
+  try { return await read(); }
+  catch (e) { if (!(e instanceof Error && e.message === "vpn_unavailable")) throw e; }
+  const since = Date.now();
+  await wait(() => allowed() && statSync(ready).mtimeMs > since);
+  fresh();
+  return await read();
+}
 
 export type KeepRunOptions = {
   readonly once: boolean;

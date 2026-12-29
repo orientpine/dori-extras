@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keepRun, keepTick, type LoginDay } from "../../setups/moodori-vpn-keep/keep.ts";
+import { keepRun, keepTick, type LoginDay, onDemandRead } from "../../setups/moodori-vpn-keep/keep.ts";
 import { markNeed, NEED_MS, needed, needVpn } from "../../setups/moodori-vpn-keep/vault-edge.ts";
 import { BASE, deps, MON_10_KST, options } from "./fixtures/vpn-keep.ts";
 
@@ -79,6 +79,49 @@ test("the daily limit ends the logins with one GIVEUP line, holds over a restart
   };
   expect([await round(MON_10_KST), await round(MON_10_KST), await round(MON_10_KST), await round(MON_10_KST)]).toEqual([["login:OK"], ["login:OK"], ["log:GIVEUP"], []]);
   expect(await round(new Date(MON_10_KST.getTime() + 24 * 60 * MIN))).toEqual(["login:OK"]);
+});
+
+test("a login count that cannot be saved never keeps a refused login from stopping the keeper, and still counts", async () => {
+  const o = options({ onDemand: true, maxLoginsPerDay: 2 });
+  const day = "2026-11-02";
+  const logins = { read: () => ({ day, count: 0 }), write: () => { throw new Error("disk full"); } };
+  let paused = false; // the real stop writes the pause file
+  const refused = deps("DOWN", ["FAIL dialog", "OK"], { needed: () => true, sent: () => true, logins, paused: async () => paused, stop: async () => { paused = true; } });
+  const s = { fails: 0 };
+  await keepTick(o, s, refused.d, MON_10_KST);
+  await keepTick(o, s, refused.d, MON_10_KST);
+  expect([paused, refused.calls.filter((c) => c.startsWith("login:"))]).toEqual([true, ["login:FAIL dialog"]]);
+  const capped = deps("DOWN", ["OK", "OK", "OK"], { needed: () => true, sent: () => true, logins });
+  const memory = { fails: 0 };
+  for (let i = 0; i < 4; i++) await keepTick(o, memory, capped.d, MON_10_KST);
+  expect(capped.calls.filter((c) => c.startsWith("login:"))).toHaveLength(2);
+  expect(capped.calls.filter((c) => c.startsWith("log:GIVEUP"))).toHaveLength(1);
+});
+
+test("a read that finds the VPN just cut waits for a newer good check and reads once more; other errors and an always-on keeper do not wait", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "vpn-read-"));
+  const ready = join(dir, "ready");
+  writeFileSync(ready, "1");
+  utimesSync(ready, 1, 1);
+  const gone = () => Promise.reject(new Error("vpn_unavailable"));
+  const run = async (reads: (() => Promise<string>)[], onDemand = true) => {
+    const waits: boolean[] = [];
+    let n = 0;
+    const wait = async (ok: () => boolean) => {
+      waits.push(ok());
+      const later = Date.now() / 1000 + 60;
+      if (!waits.at(-1)) utimesSync(ready, later, later); // the keeper's next good check
+    };
+    const r = await onDemandRead(options(onDemand ? { onDemand } : {}), () => true, () => {}, () => reads[n++]!(), wait, ready).catch((e: Error) => e.message);
+    utimesSync(ready, 1, 1);
+    return [r, n, waits];
+  };
+  expect(await run([async () => "list"])).toEqual(["list", 1, [true]]);
+  expect(await run([gone, async () => "list"])).toEqual(["list", 2, [true, false]]);
+  expect(await run([gone, gone])).toEqual(["vpn_unavailable", 2, [true, false]]);
+  expect(await run([() => Promise.reject(new Error("keeper_busy"))])).toEqual(["keeper_busy", 1, [true]]);
+  expect(await run([gone], false)).toEqual(["vpn_unavailable", 1, []]);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test.skipIf(process.platform === "win32")("a read marks the need for 20 minutes and waits until the keeper's session is ready; a file of another kind is no need", async () => {

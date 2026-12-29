@@ -689,3 +689,14 @@ class MisStatus(unittest.TestCase):
             (stage / "list.json").chmod(0o600)
             with self.assertRaises(ValueError):
                 load(stage, "list.json", os.geteuid())
+
+
+class OnDemandReady(unittest.TestCase):
+    def test_an_on_demand_keeper_is_not_waited_for_as_the_probe_asks_for_the_vpn_itself(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = Path(temp) / "vpn-keep.json"
+            wait = INSTALL["wait_ready"]
+            for on in (True, False):
+                cfg.write_text(json.dumps({"onDemand": on}))
+                with self.subTest(on=on), patch.dict(wait.__globals__, KEEP_CFG=str(cfg)):
+                    self.assertIs(wait(0), on)

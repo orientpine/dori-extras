@@ -19,11 +19,11 @@ from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
 # MIS v2.1's installer (#609). Its PINS are the installed state this release requires.
-V2_PIN = "a89c1bd863a91a342cb9c3df77067aaf062fc16e10118f880fd835a515a07c51"
+V2_PIN = "68c298dbf67fa717cea5f049782ee21f51e2d12f2354e6d10e273c623f1d0eb2"
 PINS = {
-    "portal-read.ts": "25cb4c8419859f6098c2d2e5c218e7d9f46f4634293117f37e2f2328d842d29a",
+    "portal-read.ts": "013b3879bfff29c80415a676509f0e7294891c700339ac628b4fb46935afbd02",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
-    "portal-request.json": "879c35781436a5b472b3948bef0e2c41fb1e15fee93d53d730971c942e179318",
+    "portal-request.json": "73c23e427fdfd4ab4e2529f58141307cb33ebacdda12497db93a2c3f8358a6a2",
 }
 FILES = ("portal-read.ts", "portal-owner-read")
 POLICY = Path("etc/dori-vault/portal-sources.json")
@@ -330,7 +330,7 @@ def probe(url, stage, name, base, labels=None, owner=""):
     p = subprocess.run([base["BUN"], str(Path("/") / base["KEEP"] / "portal-read.ts"), "--probe", url], user=VAULT_UID,
                        group=vault.pw_gid, extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir,
                                                               "USER": vault.pw_name, "LANG": "C.UTF-8"},
-                       cwd=vault.pw_dir, input=json.dumps(given, ensure_ascii=False).encode(), capture_output=True, timeout=120)
+                       cwd=vault.pw_dir, input=json.dumps(given, ensure_ascii=False).encode(), capture_output=True, timeout=720)
     base["need"](len(p.stdout) <= 1 << 20, "probe output must be at most 1 MiB")
     out = json.loads(p.stdout)
     base["replace"](stage / f"probe-{name}.json", p.stdout, 0o600)
@@ -364,8 +364,8 @@ def probe_all(urls, stage, base, defaults, owner_value=""):
         try:
             labels = probe_labels(name, defaults) if defaults is not None else None
             probes[name] = (probe(url, stage, name, base, labels, owner_value), url)
-        except RuntimeError as e:
-            print(f"{e}; other sources continue", flush=True)
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            print(f"{e if isinstance(e, RuntimeError) else name + ' probe timed out'}; other sources continue", flush=True)
     return probes
 
 
