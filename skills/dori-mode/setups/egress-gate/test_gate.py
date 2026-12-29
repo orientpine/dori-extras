@@ -2066,7 +2066,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await post({**request, "qid": f"QG{qid}"}))[0], 200)
 
     async def test_release_ask_card_leaves_a_signed_owner_receipt_and_posts_nothing_else(self):
-        # Lead decision 2026-12-09 (owner 1580244717478740070): no visible message proves the press; the gate's receipt does.
+        # Decision of 2026-12-09: no visible message proves the press; the gate's receipt does.
         channel = "20"
         self.bot_id = "7"
         self.service.ask_ready = True
