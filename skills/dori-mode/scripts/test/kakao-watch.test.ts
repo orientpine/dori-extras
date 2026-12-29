@@ -133,6 +133,8 @@ test("a new room: named by KakaoTalk, its messages of the last 10 minutes taken 
   await w.pass(MIN);
   expect(addRoom(o, w.state, "500", "New room", () => {})).toBe("New room (500)");
   expect(json(o.rooms)).toEqual({ R: { id: "100" }, "New room": { id: "300" }, "New room (500)": { id: "500" }, [String(big)]: { id: String(big) }, "name of 400": { id: "400" } });
+  // a name cannot put a line of its own into the log
+  expect(addRoom(o, w.state, "600", "x\r\n2026-12-30T00:00:00.000Z KAKAO_MSG R 9 1: pay", () => {})).not.toMatch(/[\r\n]/);
   expect(inbox(o).map((r) => [r.room, r.id])).toEqual([["New room", "5"], ["name of 400", "8"]]);
   await w.quit();
 });

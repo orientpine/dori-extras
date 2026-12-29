@@ -110,6 +110,9 @@ class ServerTests(unittest.TestCase):
     def test_no_watcher_a_silent_one_and_one_that_dies_are_named_and_never_a_success(self):
         got = server.ask(["message", "send", "100", "secret body"], 1, os.path.join(self.home, "none.sock"))
         self.assertEqual((got.code, got.err[:9]), (3, "KAKAO_OFF"))
+        with unittest.mock.patch.object(socket.socket, "connect", side_effect=PermissionError):  # another account asks
+            got = server.ask(["message", "send", "100", "secret body"], 1, os.path.join(self.home, "none.sock"))
+        self.assertEqual((got.code, got.err.split()[0], "nothing was done" in got.err), (1, "KAKAO_FAIL", True))
         for answer, code, word in ((None, 124, "KAKAO_TIMEOUT"), (b"", 1, "KAKAO_FAIL"), (b'{"code":0', 1, "KAKAO_FAIL")):
             got, _ = self.wire(answer)
             self.assertEqual((got.code, got.err.split()[0]), (code, word))

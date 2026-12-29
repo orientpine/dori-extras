@@ -2,7 +2,7 @@
 // in, read marks, the stop, kakao.lock and agent-messenger's SDK. Nothing here logs in to KakaoTalk.
 import { chmodSync, closeSync, existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { flockFile, holdAdmission } from "../../scripts/src/checkpoint-lock.ts";
 import { appendInboxRow } from "../../scripts/src/inbox-append.ts";
 import { rememberKakaoProof, type KakaoProofRow } from "./kakao-proof.ts";
@@ -83,7 +83,7 @@ export const kakaoOptions = (env: Record<string, string | undefined>, platform: 
     expired: join(dir, "kakao-auth-expired.json"),
     logins: join(dir, "kakao-logins.json"),
     files: join(dir, "kakao-files.json"),
-    socket: platform === "win32" ? `\\\\.\\pipe\\dori-kakao-${Bun.hash(dir.toLowerCase()).toString(16)}` : join(dir, "kakao-watch.sock"),
+    socket: platform === "win32" ? `\\\\.\\pipe\\dori-kakao-${Bun.hash(resolve(dir).toLowerCase()).toString(16)}` : join(dir, "kakao-watch.sock"),
     syncDir,
     inbox: env["DORI_KAKAO_INBOX"] || env["DORI_DISCORD_INBOX"] || join(stateDir, "discord", "inbox.jsonl"),
     newRoomBacklogS: whole(env, "DORI_KAKAO_NEW_ROOM_BACKLOG_S", 600),
@@ -278,8 +278,10 @@ export const loadSdk = async (o: KakaoOptions) => {
 };
 
 export const addRoom = (o: KakaoOptions, s: KakaoState, id: string, title: string | null | undefined, log: (line: string) => void): string => {
-  // a title another room has already is told apart by the id
-  const name = !title ? id : title in s.rooms ? `${title} (${id})` : title;
+  // anyone in a room may name it: on one line, or the name could put a line of its own into the log an alert filter reads.
+  // A title another room has already is told apart by the id.
+  const line = title?.replace(/\s+/g, " ").trim();
+  const name = !line ? id : line in s.rooms ? `${line} (${id})` : line;
   s.rooms[name] = { id };
   save(o.rooms, s.rooms);
   log(`KAKAO_NEW_ROOM ${name} ${id}`);
@@ -336,7 +338,7 @@ export const takeIn = (o: KakaoOptions, s: KakaoState, name: string, id: string,
     s.cursors[id] = m.log_id; // only now: a row that could not be written is still to come
     // A post without text cannot be the owner's instruction, so it never becomes a proof.
     if (text.trim()) rememberKakaoProof(s.proofRecords, row, now() / 1000);
-    log(`KAKAO_MSG ${name} ${m.log_id} ${author}: ${text.trim() ? text.slice(0, 120).replace(/\n/g, " ") : "[no text]"}`);
+    log(`KAKAO_MSG ${name} ${m.log_id} ${author}: ${text.trim() ? text.slice(0, 120).replace(/[\r\n]/g, " ") : "[no text]"}`);
   }
   save(o.cursors, s.cursors);
 };

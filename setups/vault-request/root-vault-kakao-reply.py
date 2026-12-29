@@ -136,7 +136,7 @@ FINALS = ("", "k", "k", "k", "n", "n", "n", "t", "l", "k", "m", "l", "l", "l", "
           "t", "t", "k", "t", "p", "t")
 LIVE_PINS = {
     CARD_CHECKER: "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a",
-    KAKAO: "ac4c1c8fc126dadd4d21ae3508735f1c3217917d02770c80af3b5eb8057fd5ae",
+    KAKAO: "0f4abcf44cf84bac06a90932f989a672d9023af9b369d3e8f97b97e89fd11885",
 }
 # What okdori's sudo line reaches (kakao's own allow-list) -> the vault request that gives the lead the same.
 PARITY = {
@@ -911,7 +911,8 @@ def redeploy_watcher(root: Path, ids: Ids, stage: Path, run: Callable[..., subpr
     os.rename(new, src)
     if watcher_up(root, ids, run, mark) and reports_name_calls(ids, run):
         with open(root / WATCH_LOG, "rb") as log:
-            log.seek(mark[0] if log_mark(root)[1] == mark[1] and log_mark(root)[0] >= mark[0] else 0)
+            st = os.fstat(log.fileno())
+            log.seek(mark[0] if st.st_ino == mark[1] and st.st_size >= mark[0] else 0)
             seen = log.read()
         # not every KAKAO_AUTH_ line: REFRESHED and RESUMED say that it goes on
         if b"KAKAO_AUTH_EXPIRED" in seen or b"KAKAO_AUTH_WAIT" in seen:

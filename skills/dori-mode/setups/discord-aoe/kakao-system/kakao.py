@@ -59,6 +59,8 @@ def ask(words: Sequence[str], budget: float, path: str = SOCKET) -> Answer:
             wire.connect(path)
         except (FileNotFoundError, ConnectionRefusedError):
             return Answer(OFF, "", "KAKAO_OFF the KakaoTalk watcher is not running; nothing was done, and no command logs in by itself\n")
+        except OSError as error:
+            return Answer(1, "", f"KAKAO_FAIL the watcher's socket cannot be opened ({type(error).__name__}): nothing was done\n")
         try:
             wire.sendall(json.dumps({"args": list(words), "budget": budget}).encode() + b"\n")
             while chunk := wire.recv(1 << 16):
