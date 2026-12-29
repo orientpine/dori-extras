@@ -122,8 +122,11 @@ OWN_VALUES = {
 class ShippedFileTests(unittest.TestCase):
     def test_files_an_install_copies_hold_no_value_of_one_owner(self):
         here = Path(__file__).parent
-        files = sorted({path for pattern in SHIPPED for path in here.glob(pattern) if path.is_file()})
-        self.assertGreaterEqual(len(files), len(SHIPPED))
+        matched = {pattern: [path for path in here.glob(pattern) if path.is_file()] for pattern in SHIPPED}
+        self.assertEqual([pattern for pattern, paths in matched.items() if not paths], [])
+        files = sorted({path for paths in matched.values() for path in paths})
+        example = json.loads((here / "config.example.json").read_text())
+        self.assertEqual((example["clients"], example["admins"]), ([], []))  # a UID there would serve a stranger
         found = [f"{path.relative_to(here)}:{number}: {rule}" for path in files
                  for number, line in enumerate(path.read_text().splitlines(), 1)
                  for rule, pattern in OWN_VALUES.items() if pattern.search(line)]

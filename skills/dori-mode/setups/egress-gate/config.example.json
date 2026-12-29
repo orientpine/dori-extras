@@ -13,8 +13,8 @@
     "timeout_seconds": 20,
     "owner_names": []
   },
-  "clients": [1004],
-  "admins": [1001],
+  "clients": [],
+  "admins": [],
   "proc_tcp_paths": ["/proc/net/tcp", "/proc/net/tcp6"],
   "owner_id": "REPLACE_WITH_OWNER_USER_ID",
   "owner_guild": "REPLACE_WITH_OWNER_GUILD_ID",
