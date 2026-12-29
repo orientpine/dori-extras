@@ -352,7 +352,11 @@ export const startWatch = async (o: SlackWatchOptions, log: (line: string) => vo
   const refused = refusals((note) => {
     const ts = new Date().toISOString();
     log(`SLACK_REFUSED ${note}`);
-    appendInboxRow(o.inbox, { ts, id: `slack-refused-${ts}`, kind: "slack-refused", content: note });
+    try {
+      appendInboxRow(o.inbox, { ts, id: `slack-refused-${ts}`, kind: "slack-refused", content: note });
+    } catch (e) {
+      log(`SLACK_REFUSED_NOTICE_FAIL ${o.inbox} ${e instanceof Error ? e.message : String(e)}`); // the watcher goes on
+    }
   });
   const bot = slackCall(o.api, o.botToken);
   // a network error or a Slack outage at start is waited out like a failed connect, never an exit the monitor misses
