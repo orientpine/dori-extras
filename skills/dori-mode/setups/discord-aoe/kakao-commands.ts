@@ -67,6 +67,11 @@ export const parseCommand = (words: readonly string[]): Command | string => {
   return { name, operands, options };
 };
 
+// The words that parse to the same command again.
+export const wordsOf = ({ name, operands, options }: Command): string[] => [
+  ...name.split(" "), ...Object.entries(options).map(([long, value]) => (long === "pretty" || COMMANDS[name]?.flags?.includes(long) ? `--${long}` : `--${long}=${value}`)), "--", ...operands,
+];
+
 const upload = (client: CommandClient, chat: string, paths: readonly string[], options: Readonly<Record<string, string>>): Promise<Sent> => {
   const files = paths.map((path) => ({ data: new Uint8Array(readFileSync(path)), filename: basename(path) }));
   const kind = options["as"] ?? (files.length > 1 ? "multi" : "auto");
@@ -161,9 +166,10 @@ export const MAX_FILE_BYTES = 60_000_000;
 export const uploads = async (c: Command, send: (one: Command, files: number) => Promise<Answer>): Promise<Answer> => {
   const [chat = "", ...paths] = c.operands;
   for (const path of paths) {
-    const size = statSync(path, { throwIfNoEntry: false })?.size;
+    const stat = statSync(path, { throwIfNoEntry: false });
+    const size = stat?.isFile() ? stat.size : undefined;
     if (size === undefined || size > MAX_FILE_BYTES)
-      return no(2, `KAKAO_REFUSED '${basename(path)}' ${size === undefined ? "is not there" : `is ${(size / 1e6).toFixed(1)} MB, over the ${MAX_FILE_BYTES / 1e6} MB one file may be`}; nothing was sent`);
+      return no(2, `KAKAO_REFUSED '${basename(path)}' ${size === undefined ? "is not a file" : `is ${(size / 1e6).toFixed(1)} MB, over the ${MAX_FILE_BYTES / 1e6} MB one file may be`}; nothing was sent`);
   }
   const batches = c.options["as"] === "multi" ? [paths] : paths.map((path) => [path]);
   let out = "";
@@ -179,8 +185,10 @@ export const uploads = async (c: Command, send: (one: Command, files: number) =>
 
 export type PaceOptions = { readonly anyGapMs: number; readonly roomGapMs: number; readonly filesADay: number; readonly files: string };
 const DAY = 86_400_000;
-// What a send still needs before its caller stops waiting: with less left it is not begun.
+// What a send still needs before its caller stops waiting: with less left it is not begun. A file may take agent-messenger's
+// whole 60 s.
 const ANSWER_MS = 3000;
+const FILE_MS = 60_000;
 
 // Sends go out one at a time, anyGapMs after the last one and roomGapMs after the last one in the same room, and at most
 // filesADay files in 24 hours (kept in a file over a restart). A send that would begin too late for its caller, or after its
@@ -193,7 +201,7 @@ export class Pace {
 
   async turn(room: string, files: number, deadline: number, gone: () => boolean, job: () => Promise<Answer>): Promise<Answer> {
     const busy = no(BUSY, "KAKAO_BUSY other sends come first and this one could not begin in time; nothing was sent, try it again");
-    const latest = deadline - ANSWER_MS;
+    const latest = deadline - ANSWER_MS - (files > 0 ? FILE_MS : 0);
     let begun = false;
     let dropped = false;
     const run = this.tail.then(async () => {

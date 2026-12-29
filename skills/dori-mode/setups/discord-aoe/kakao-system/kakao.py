@@ -31,7 +31,8 @@ MAX_UPLOAD_BYTES = 300 * 1024 * 1024
 # As in kakao-commands.ts, which refuses it too; here before the file is written out.
 MAX_FILE_BYTES = 60_000_000
 MAX_UPLOAD_FILES = 30
-# Each call has one budget from its start, unpacking included, and the watcher begins nothing it could not finish in it.
+# Each call has one budget from its start, unpacking included, and the watcher begins no file with
+# less than a minute of it left and no text with less than 3 s.
 # Each stays under kakao-vault.py's own timeout for the call (send 25 s, upload 590 s, reads 110 s): the vault kills this
 # process then, and a send it gave up on must not go out afterwards.
 BUDGETS = {("message", "send"): 20, ("message", "upload"): 580}

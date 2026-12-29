@@ -115,7 +115,8 @@ start() {
   from=$(($(stat -c %s "$OUT/watch.log") + 1))
   systemctl enable dori-kakao-watch.service
   systemctl restart dori-kakao-watch.service
-  for _ in $(seq 1 90); do
+  # the watcher itself waits up to 60 s for the login's lock and 60 s for the login
+  for _ in $(seq 1 150); do
     new=$(tail -c "+$from" "$OUT/watch.log")
     if grep -q ' KAKAO_SESSION_UP ' <<< "$new" && systemctl is-active --quiet dori-kakao-watch.service; then
       echo "KAKAO_SYSTEM_STARTED"; return 0

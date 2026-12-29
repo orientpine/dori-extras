@@ -13,7 +13,7 @@ import { connect, createServer, type Server } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { envFilePath, loadEnvFile, resolveInstance } from "../../scripts/src/config.ts";
 import { appendInboxRow } from "../../scripts/src/inbox-append.ts";
-import { type Answer, type CommandClient, delivered, no, OFF, Pace, parseCommand, runCommand, uploads } from "./kakao-commands.ts";
+import { type Answer, type CommandClient, delivered, no, OFF, Pace, parseCommand, runCommand, uploads, wordsOf } from "./kakao-commands.ts";
 import {
   addRoom, holdKakaoLock, idString, type KakaoOptions, type KakaoSession, type KakaoState, kakaoOptions, type KMsg, loadKakaoState, loadSdk, type Long, type MarkBack, NO_READ_MARK_TYPES,
   noteMark, noteType, OPEN_CHAT_TYPES, openLinkId, readJson, refreshLogin, type RefreshBack, save, stopped, stopWatching, syncAndMark, syncedRoomIds, takeIn, takeKakaoLock, userId,
@@ -85,11 +85,18 @@ const loginEnd = (e: unknown): End => {
   const text = e instanceof Error ? e.message : String(e);
   if (code === "invalid_access_token") return { how: "expired", text };
   if (code === "login_rejected") return { how: "refused", text: `status ${serverStatus ?? "unknown"}` };
-  return { how: UNREACHED.test(`${cause?.code ?? ""} ${text}`) ? "unreached" : "failed", text };
+  return { how: UNREACHED.test(`${code ?? ""} ${cause?.code ?? ""} ${text}`) ? "unreached" : "failed", text };
 };
 
 // The messages are here but could not be written down (a full disk): no reason to doubt the connection, nor to give them up.
 class NotWritten extends Error {}
+
+// The library's word for a room without any message.
+const isEmptyRoom = (why: string): boolean => why.includes("missing lastLogId");
+const ifEmpty = (e: unknown): KMsg[] => {
+  if (isEmptyRoom(e instanceof Error ? e.message : String(e))) return [];
+  throw e;
+};
 
 export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) => {
   const { now, log } = deps;
@@ -206,6 +213,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     if (up?.client !== client || name === undefined) return; // still behind: the next login fetches it
     const before = s.cursors[id];
     const later = (why: string): void => {
+      behind.add(id); // a room this login brought new is behind from here on
       if (tried === 0) log(`KAKAO_POLL_FAIL ${id} ${why}: tried again`);
       void deps.sleep(Math.min(FETCH_WAIT_MS * 2 ** tried, FETCH_WAIT_MAX_MS)).then(() => enqueue(() => fetchRoom(client, id, tried + 1)));
     };
@@ -225,7 +233,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       if (up?.client !== client) return;
       const why = (e instanceof Error ? e.message : String(e)).slice(0, 200);
       if (e instanceof NotWritten) return later(why);
-      const empty = why.includes("missing lastLogId"); // the library's word for a room without any message
+      const empty = isEmptyRoom(why);
       if (!empty) void checkLine(client);
       if (!empty && tried + 1 < FETCH_TRIES) return later(why);
       if (!empty) log(`KAKAO_MISSED_FAIL ${name} ${id} what came after ${before ?? "its start"} could not be fetched in ${FETCH_TRIES} tries, look in the room; new messages come in from here: ${why}`);
@@ -290,7 +298,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
         name = addRoom(o, s, id, chat?.display_name, log);
         if (typeof chat?.type === "string") noteType(o, s, name, chat.type, log);
       }
-      if (!s.cursors[id]) earlier = await client.getMessages(id, { count: 15 }).catch(() => []);
+      if (!s.cursors[id]) earlier = await client.getMessages(id, { count: 15 }).catch(ifEmpty);
       // only what came before this one: anything newer is pushed by itself, and taking it now would move the cursor past it
       take(name, id, [...earlier.filter((m) => BigInt(m.log_id) < BigInt(logId)), msg]);
     } catch (e) {
@@ -320,12 +328,15 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     };
     const client = deps.client();
     let moved = false;
+    let gone = false;
     const ended = new Promise<End>((done) => {
       const end = (e: End) => {
+        if (gone) return; // the first reason stands: closing the client can say "disconnected" once more, after a KICKOUT too
+        gone = true;
         if (up?.client === client) up = undefined;
         off = "its connection ended";
-        client.close();
         done(e);
+        client.close(); // for good: every later or repeated call on it fails before it could log in again
       };
       endNow = end;
       client.onSessionEvent((e) => {
@@ -346,6 +357,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     behind.clear();
     held.clear();
     for (const { id } of Object.values(s.rooms)) behind.add(String(id));
+    if (gone) return finish(await ended); // stopped meanwhile: no login for nothing
     let session: KakaoSession;
     try {
       const first = await Promise.race([
@@ -357,6 +369,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       ]);
       if ("how" in first) return finish(first);
       session = first;
+      if (gone) return finish(await ended); // it ended in the same moment
     } catch (e) {
       client.close();
       return finish(loginEnd(e));
@@ -397,6 +410,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
         halted = false;
         why = "the stop was lifted";
         for (const l of logins) l.lifted = true;
+        save(o.logins, logins);
       }
       if (loginsInDay(logins, now()) >= o.loginsADay) {
         halt(`after ${o.loginsADay} logins in 24 h, the most allowed`);
@@ -412,8 +426,8 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       release ??= await deps.lock();
       if (!release) {
         off = "another KakaoTalk process holds the login's lock";
+        if (lockSince === undefined) log(`KAKAO_LOCK_BUSY ${o.lock} is held by another KakaoTalk process: no login beside it`);
         lockSince ??= now();
-        if (lockSince === now()) log(`KAKAO_LOCK_BUSY ${o.lock} is held by another KakaoTalk process: no login beside it`);
         if (!lockSaid && now() - lockSince >= LOCK_STUCK_MS) {
           lockSaid = true;
           const ts = new Date(now()).toISOString();
@@ -437,7 +451,8 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       else if (end.how === "kicked" || end.how === "no login") halt(`because ${end.text}`);
       else if (end.how === "expired") {
         // -950 is the one refusal whose meaning is known: the access token ran out and the refresh token renews it, once
-        const back: RefreshBack = logins.at(-2)?.how === "expired" ? { ok: false, why: "the refreshed login got -950 again" } : await deps.refresh();
+        const before = logins.at(-2);
+        const back: RefreshBack = before?.how === "expired" && !before.lifted ? { ok: false, why: "the refreshed login got -950 again" } : await deps.refresh();
         if (back.ok) log("KAKAO_AUTH_REFRESHED after an invalid access token reply: the next login uses the new token");
         else halt(`after an invalid access token reply, refresh failed (${back.why})`);
       }
@@ -557,8 +572,9 @@ if (import.meta.main) {
       console.error(`KAKAO_REFUSED ${parsed}. kakao-watch.ts alone is the watcher; its commands: chat list|leave, message list|send|upload|mark-read, member list, whoami`);
       process.exit(2);
     }
-    const paths = new Set(parsed.name === "message upload" ? parsed.operands.slice(1) : []);
-    const answer = await ask(o.socket, words.map((word) => (paths.has(word) ? resolve(word) : word)), BUDGETS_S[parsed.name] ?? 100);
+    // the watcher runs in another folder
+    const asked = parsed.name === "message upload" ? { ...parsed, operands: parsed.operands.map((word, i) => (i === 0 ? word : resolve(word))) } : parsed;
+    const answer = await ask(o.socket, wordsOf(asked), BUDGETS_S[parsed.name] ?? 100);
     // written out before the exit: a long answer to a pipe would be cut off
     await Bun.write(Bun.stdout, answer.out);
     await Bun.write(Bun.stderr, answer.err);

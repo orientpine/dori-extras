@@ -1,6 +1,6 @@
 // What the KakaoTalk watcher (kakao-watch.ts) and the sign-in (kakao-login.ts) share: settings, saved state, taking messages
 // in, read marks, the stop, kakao.lock and agent-messenger's SDK. Nothing here logs in to KakaoTalk.
-import { closeSync, existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { flockFile, holdAdmission } from "../../scripts/src/checkpoint-lock.ts";
@@ -122,7 +122,14 @@ export const takeKakaoLock = async (lock: string, until: number = Infinity): Pro
 // Only Linux is sure to have flock(1): native Windows and macOS ship none, so there kakao-login.ts holds the lock itself.
 export const ownsLock = (platform: string): boolean => platform === "win32" || platform === "darwin";
 
-export const readJson = <T>(path: string, fallback: T): T => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : fallback);
+export const readJson = <T>(path: string, fallback: T): T => {
+  if (!existsSync(path)) return fallback;
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as T;
+  } catch (e) {
+    throw new Error(`${path} cannot be read: ${e instanceof Error ? e.message : String(e)}`);
+  }
+};
 
 // Every room the account's logins have seen, from agent-messenger's own sync state. Each login writes the rooms it was
 // told about there, so a room that first showed up in a message list login is here even though chat list never shows it.
@@ -136,7 +143,15 @@ export const syncedRoomIds = (dir: string): string[] => {
 // agent-messenger prints a user id past 2^53 (an open chat profile) as a BSON Long { low, high, unsigned }.
 export const userId = (v: KMsg["author_id"]): string =>
   typeof v === "object" && v !== null ? ((BigInt(v.high >>> 0) << 32n) | BigInt(v.low >>> 0)).toString() : String(v);
-export const save = (path: string, value: unknown) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+// Whole or not at all: a crash or a full disk part way leaves the file as it was, or the watcher could not start again.
+export const save = (path: string, value: unknown): void => {
+  const tmp = `${path}.tmp`;
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  const mode = statSync(path, { throwIfNoEntry: false })?.mode;
+  if (mode !== undefined) chmodSync(tmp, mode & 0o777);
+  renameSync(tmp, path);
+};
 
 export const loadKakaoState = (o: KakaoOptions): KakaoState => ({
   proofRecords: new Map(),

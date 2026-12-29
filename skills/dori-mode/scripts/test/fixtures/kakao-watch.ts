@@ -57,7 +57,13 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
   const read: Record<string, string> = {};
   const types: Record<string, string> = {};
   const dropMarks: Record<string, number> = {};
-  const failPages: Record<string, number> = {};
+  const failPages: Record<string, number> = {}; // that many requests for a room's messages fail
+  const failed = (id: string) => {
+    if ((failPages[id] ?? 0) === 0) return;
+    failPages[id] = (failPages[id] ?? 0) - 1;
+    throw new Error("LOCO packet timeout: MCHATLOGS (15000ms)");
+  };
+  const next = { endsAtOnce: false }; // the next connection ends as its login is answered
   const at: number[] = [];
   let now = () => 0;
   let live: { event: (type: string) => void; push: (method: string, body?: object) => void } | undefined;
@@ -104,6 +110,10 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
         },
         push: (method, body = {}) => onPush({ method, body: body as Record<string, unknown> }),
       };
+      if (next.endsAtOnce) {
+        next.endsAtOnce = false;
+        live.event("disconnected");
+      }
       return session;
     };
     const ask = async <T>(what: string, answer: () => T): Promise<T> => {
@@ -119,6 +129,8 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
       acquireSession: connect,
       close: () => {
         closed = true;
+        if (up) onEvent({ type: "disconnected" }); // its own socket closing is told like any other end
+        up = false;
       },
       onPush: (h) => {
         onPush = h;
@@ -130,12 +142,9 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
       lookupAuthorName: () => null,
       getChats: () => ask("chats", () => [...chats]),
       getChat: (id) => ask(`chat ${id}`, () => ({ chat_id: id, display_name: `name of ${id}` })),
-      getMessages: (id, { count }) => ask(`messages ${id}`, () => (rooms[id] ?? []).slice(-count).map((m) => ({ ...m, type: 1 }))),
+      getMessages: (id, { count }) => ask(`messages ${id}`, () => (failed(id), rooms[id] ?? []).slice(-count).map((m) => ({ ...m, type: 1 }))),
       getMessagePage: (id, { from }) => ask(`page ${id} ${from}`, () => {
-        if ((failPages[id] ?? 0) > 0) {
-          failPages[id] = (failPages[id] ?? 0) - 1;
-          throw new Error("LOCO packet timeout: MCHATLOGS (15000ms)");
-        }
+        failed(id);
         // as KakaoTalk: at most `count`, oldest first
         const after = (rooms[id] ?? []).filter((m) => BigInt(m.log_id) > BigInt(from));
         return { messages: after.slice(0, 100), complete: after.length <= 100 };
@@ -154,7 +163,7 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
     };
   };
   return {
-    client, calls, at, types, dropMarks, failPages, line, rooms,
+    client, calls, at, types, dropMarks, failPages, line, next, rooms,
     marks: () => calls.filter((c) => c.startsWith("NOTIREAD")).map((c) => c.slice(9)),
     clock: (f: () => number) => {
       now = f;

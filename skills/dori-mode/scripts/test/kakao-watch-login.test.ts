@@ -179,3 +179,31 @@ test("a dead connection the library does not notice is found within two minutes,
   expect([k.at.length, (await w.ask(["message", "send", "100", "x"])).code]).toEqual([3, 0]);
   await w.quit();
 });
+
+test("a connection that ends in the moment its login is answered is not taken for a held one", async () => {
+  const o = setup({ rooms });
+  const k = fakeKakao({});
+  k.next.endsAtOnce = true;
+  const w = watch(o, k);
+  await w.pass(1000);
+  expect([(await w.ask(["whoami"])).code, w.kinds().includes("KAKAO_SESSION_UP")]).toEqual([3, false]);
+  await w.pass(3 * MIN);
+  expect([k.at.length, (await w.ask(["whoami"])).code]).toEqual([2, 0]);
+  await w.quit();
+});
+
+test("a new sign-in after a stop starts afresh: its token is refreshed once too, and the lifted stop outlives a restart", async () => {
+  const o = setup({ rooms });
+  let refreshes = 0;
+  const refresh = async (): Promise<RefreshBack> => (refreshes++, { ok: true });
+  const k = fakeKakao({}, [refused(-950), refused(-950), refused(-950)]);
+  const w = watch(o, k, refresh);
+  await w.pass(10 * MIN);
+  expect([refreshes, existsSync(o.expired)]).toEqual([1, true]);
+  rmSync(o.expired);
+  await w.pass(2 * MIN);
+  expect([refreshes, json(o.logins).slice(0, 2).every((l: { lifted?: boolean }) => l.lifted)]).toEqual([2, true]);
+  await w.pass(70 * MIN);
+  expect([k.at.length, (await w.ask(["whoami"])).code]).toEqual([4, 0]);
+  await w.quit();
+});

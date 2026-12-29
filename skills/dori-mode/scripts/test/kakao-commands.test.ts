@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { MAX_FILE_BYTES, parseCommand } from "../../setups/discord-aoe/kakao-commands.ts";
+import { MAX_FILE_BYTES, parseCommand, wordsOf } from "../../setups/discord-aoe/kakao-commands.ts";
 import { cleanScratch, fakeKakao, json, MIN, msg, setup, watch } from "./fixtures/kakao-watch.ts";
 
 afterEach(cleanScratch);
@@ -25,6 +25,11 @@ test("a command's words are read as agent-messenger reads them; --account, unkno
   expect(parseCommand(["message", "list", "100", "-n", "5", "--from=7", "--pretty"])).toEqual({ name: "message list", operands: ["100"], options: { count: "5", from: "7", pretty: "yes" } });
   expect(parseCommand(["chat", "list", "--all"])).toEqual({ name: "chat list", operands: [], options: { all: "yes" } });
   for (const words of [["auth", "login"], ["--once"], ["--mark-read", "1", "2"], ["--refresh"], [], ["message", "send", "100"], ["message", "send", "--account", "x", "100", "y"], ["message", "list", "100", "-n"]]) expect(typeof parseCommand(words)).toBe("string");
+  for (const words of [["message", "upload", "--as", "photo", "100", "photo"], ["message", "upload", "--pretty", "100", "--", "--pretty", "message"], ["chat", "list", "--all", "--search=a=b"], ["whoami"]]) {
+    const parsed = parseCommand(words);
+    if (typeof parsed === "string") throw new Error(parsed);
+    expect(parseCommand(wordsOf(parsed))).toEqual(parsed);
+  }
 });
 
 test("the answers have agent-messenger's shape, and all come from the one login", async () => {
@@ -119,5 +124,12 @@ test("a send or upload whose caller has left before its turn does not go out, co
   expect(answers).toEqual([0, 4, 4]);
   expect(k.calls.filter((c) => /^(send|file|album)/.test(c)).length).toBe(1);
   expect((await w.ask(["message", "send", "100", "three"])).code).toBe(0);
+  await w.quit();
+});
+
+test("a folder is no file: refused before anything goes out", async () => {
+  const { o, k, w } = await up();
+  const answer = await w.ask(["message", "upload", "100", dirname(o.rooms)]);
+  expect([answer.code, answer.err.includes("is not a file"), k.calls]).toEqual([2, true, []]);
   await w.quit();
 });

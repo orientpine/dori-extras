@@ -43,5 +43,6 @@ jobs:
             ./test/kakao-commands.test.ts `
             ./test/kakao-watch.test.ts `
             ./test/kakao-watch-login.test.ts `
+            ./test/kakao-watch-missed.test.ts `
             ./test/kakao-watch-mark-read.test.ts
           exit $LASTEXITCODE
