@@ -23,7 +23,7 @@ export const SSO_WAIT_MS = 240_000;
 // (keeper.open) is a need as well. Nothing ever disconnects the VPN: past the need it is only no longer brought back.
 export const needPath = `${vaultDir}/vpn-need`;
 export const NEED_MS = 20 * 60_000;
-const VPN_WAIT_MS = 180_000;
+const VPN_WAIT_MS = 240_000; // up to a minute until the keeper's next check, then the login
 const readSmall = (path: string): { text: string; mtimeMs: number } | undefined => {
   let fd: number;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return undefined; }

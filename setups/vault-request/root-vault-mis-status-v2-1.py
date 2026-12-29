@@ -43,11 +43,11 @@ PRE_COMBINED_KEEP = "80a58c885cf3eb22975b4c44f98e389873cd4bf3f8a77c4801dc348dde4
 BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a"
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
-    "vault-edge.ts": "dd1e3c2f61b2f235e4215a73952a4ed331729a3f868e195b045dc432e23ea2ac",
-    "mis-status.ts": "a37322f3c0c0ca8032922c90feeaf0e017412544ba3db52dedb069a0c2695ebe",
+    "vault-edge.ts": "c239c0200f64fd84c1d1940f1279c791a803c1b942b75149a8d7c03cbe47ee32",
+    "mis-status.ts": "a12b8e8adcca8f6c9bf5ec87f8a43c580b8fb62a158ffe466ea3c879dd0651be",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
-    "keep.ts": "b1cc85b75142ffc040cf47210af66269f34d6e5f410b98340318f27fe7c39583",
-    "mis-request.json": "d49e0e99ab96fe78f02c4fdfc0661720b06173035a50680141744c954e13cd6c",
+    "keep.ts": "452011b649cc63dd30cc2cc3437e6599ecd4999cecda232ff0a8cabdcd3f30ec",
+    "mis-request.json": "55cece21576bee5d032758a2352d22a8a0019e5945e06fc196adde00af416f92",
 }
 STATES = ("draft", "pending", "in_progress", "completed", "returned", "withdrawn")
 NAME = re.compile(r"[A-Za-z_]\w{0,63}")
@@ -670,7 +670,7 @@ def vault_json(args, stage, name, stdin=b""):
     p = subprocess.run([BUN, str(Path("/") / KEEP / "mis-status.ts"), *args], user=VAULT_UID, group=vault.pw_gid,
                        extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir, "USER": vault.pw_name,
                                              "LANG": "C.UTF-8"}, cwd=vault.pw_dir, input=stdin,
-                       capture_output=True, timeout=900)
+                       capture_output=True, timeout=1800)
     need(len(p.stdout) <= 1 << 20, "probe output must be at most 1 MiB")
     out = json.loads(p.stdout)
     replace(stage / name, p.stdout, 0o600)

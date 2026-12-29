@@ -936,7 +936,9 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
           // on demand the VPN is usually down when work asks, so the check comes first: at once for a new need and for
           // an SSO request, else each interval while the need lasts
           const nowMs = r.now().getTime();
-          if (asked) (deps.markNeed ?? markNeed)(nowMs);
+          // only when a login may follow: a need left from an ask outside the window or under a pause would log in later,
+          // with nobody waiting
+          if (asked && !state.stopped && inWindowOrGranted(r.now(), o, deps.granted) && !(await deps.paused())) (deps.markNeed ?? markNeed)(nowMs);
           const need = (deps.needed ?? needed)(nowMs);
           if (need && (asked || !wasNeeded) && nowMs >= restUntil) nextTick = 0;
           wasNeeded = need;

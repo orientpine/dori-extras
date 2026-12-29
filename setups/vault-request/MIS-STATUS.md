@@ -95,7 +95,7 @@ login (moodori-vpn-keep README, "Company SSO login") through `state/vpn-keep/sso
 waits up to 100 s, and only on `ok` launches. At most one click per read; a sign-in
 again, no MIS window within the budget, or any other answer stays
 `owner_auth_required`. The read never sees the account. The request's vault-request
-`timeout` is 900 s: on demand the waits for the VPN (180 s, twice when it was just cut), one read, the launch, the keeper's wait (240 s), the launch and one read more. A list whose row count does not equal its server total
+`timeout` is 1800 s: on demand the waits for the VPN (240 s, twice when it was just cut), one read, the launch, the keeper's wait (240 s), the launch and one read more. A list whose row count does not equal its server total
 within the wait is `unavailable`.
 
 Returns only `{status,date}` (status and row business date) or `{count,date}`

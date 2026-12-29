@@ -19,11 +19,11 @@ from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
 # MIS v2.1's installer (#609). Its PINS are the installed state this release requires.
-V2_PIN = "7f016cd2facdee9c6a90d66d47c2f057bec1e577d1481fd3f9efefc7ce4f8892"
+V2_PIN = "f6c747f1fe67455066ae0093d3c163cb0e7858f74b40c30a5a9d0fc420ecc118"
 PINS = {
     "portal-read.ts": "013b3879bfff29c80415a676509f0e7294891c700339ac628b4fb46935afbd02",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
-    "portal-request.json": "e316711e8225f9544744de5694d830e8001bd833eaad890ac1da9a72e694cb7c",
+    "portal-request.json": "35248e06164de492da3c908b705279bd468113bb3c4ad86621e1aad0e3c0b4ae",
 }
 FILES = ("portal-read.ts", "portal-owner-read")
 POLICY = Path("etc/dori-vault/portal-sources.json")
@@ -330,7 +330,7 @@ def probe(url, stage, name, base, labels=None, owner=""):
     p = subprocess.run([base["BUN"], str(Path("/") / base["KEEP"] / "portal-read.ts"), "--probe", url], user=VAULT_UID,
                        group=vault.pw_gid, extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir,
                                                               "USER": vault.pw_name, "LANG": "C.UTF-8"},
-                       cwd=vault.pw_dir, input=json.dumps(given, ensure_ascii=False).encode(), capture_output=True, timeout=900)
+                       cwd=vault.pw_dir, input=json.dumps(given, ensure_ascii=False).encode(), capture_output=True, timeout=1800)
     base["need"](len(p.stdout) <= 1 << 20, "probe output must be at most 1 MiB")
     out = json.loads(p.stdout)
     base["replace"](stage / f"probe-{name}.json", p.stdout, 0o600)

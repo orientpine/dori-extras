@@ -59,6 +59,12 @@ test.skipIf(process.platform === "win32")("on demand a VPN the owner connected h
   expect([owner.vpnLogins, owner.ssoLogins]).toEqual([[], [120]]);
 });
 
+test.skipIf(process.platform === "win32")("on demand an ask before the window opens leaves no login for later", async () => {
+  // window from 09:00: the ask at 08:50 is refused, and nothing asks after it
+  expect((await morning({ onDemand: true, hours: [9, 20] }, [50])).vpnLogins).toEqual([]);
+  expect((await morning({ onDemand: true, hours: [9, 20] }, [70])).vpnLogins).toEqual([70]);
+});
+
 test.skipIf(process.platform === "win32")("on demand a morning nobody asks has no login", async () => {
   expect((await morning({ onDemand: true }, [])).vpnLogins).toEqual([]);
 });

@@ -81,8 +81,8 @@ company ends a session about 30 minutes after its login, so keeping it up meant 
 - **What is a need:** an SSO request (`keeper.sso`, or a read that met the sign-in), a MIS status or portal read, and a
   live window grant (`keeper.open`). A request or a read holds for 20 minutes (`NEED_MS`), each new one from its own
   time; a grant holds until it expires or `keeper.close`.
-- **While needed** it works as described above: the first check comes within a second of the need, then one a minute, and
-  a session the company ends is brought back. A `keeper.sso` or a read waits for the VPN login first (up to 4 and 3
+- **While needed** it works as described above: the first check comes within a second of a new need or an SSO request, then one a minute, and
+  a session the company ends is brought back. A `keeper.sso` or a read waits for the VPN login first (up to 4
   minutes), so its caller has to do nothing new.
 - **When nothing needs it** the keeper does not even look at the PC and logs nothing in. It never disconnects: the session
   ends by the company's own limit, within about half an hour. So a VPN the owner connected himself is used while it is
