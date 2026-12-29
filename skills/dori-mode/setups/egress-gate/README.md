@@ -262,7 +262,8 @@ that callback (2xx). A repeated tap on a card that already reads exactly that an
 The gate waits up to `owner_proof.tap_wait_seconds` (2.5) for its copy of the tap. With its gateway session down, taps
 fail (the owner sees Discord's interaction failure) and his typed messages keep working. `owner_proof.card_answers:
 false` turns card answers off (no session, no card proof). `GATE_GATEWAY_READY` / `GATE_GATEWAY_DOWN <error>` log the
-session.
+session. When Discord refuses it (a bad token) the gate says so once (`GATE_GATEWAY_REFUSED ...`, and `gateway_refused`
+in `/_admin/status`) and tries again after 5 min, doubled up to 1 h, or within 30 s of a new `owner_proof.token_file`.
 
 With `owner_proof.intake_picks: true`, **intake owns all card callbacks**: it ACKs directly at Discord's
 interaction endpoint and edits the original via the webhook endpoint. Neither request uses the gate. A type-7
