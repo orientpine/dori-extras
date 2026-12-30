@@ -1,7 +1,7 @@
 // What was missed while there was no connection, or could not be taken in at once: fetched later, in order, never passed over.
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, rmdirSync } from "node:fs";
-import { cleanScratch, fakeKakao, inbox, json, MIN, msg, setup, watch } from "./fixtures/kakao-watch.ts";
+import { cleanScratch, fakeKakao, inbox, json, MIN, msg, offline, setup, watch } from "./fixtures/kakao-watch.ts";
 
 afterEach(cleanScratch);
 
@@ -136,5 +136,18 @@ test("a message that cannot be written as its connection ends is not passed over
   rmdirSync(o.inbox);
   await w.pass(5 * MIN);
   expect(inbox(o).map((r) => r.id)).toEqual(["6", "7"]);
+  await w.quit();
+});
+
+test("a room made while there was no connection is taken in from there, also when that was long ago", async () => {
+  const o = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" } });
+  const k = fakeKakao({}, ["taken", ...Array(7).fill(offline)], [{ chat_id: "400", display_name: "New" }]);
+  const w = watch(o, k);
+  await w.pass(MIN);
+  k.event("disconnected");
+  await w.pass(MIN);
+  k.arrive("400", msg("7", 2, "opened it", w.time.now() / 1000), false);
+  await w.pass(4 * 60 * MIN);
+  expect([inbox(o).filter((r) => r.scope === "kakao").map((r) => r.id), w.lines.filter((l) => l.startsWith("KAKAO_SESSION_FAIL")).length]).toEqual([["7"], 1]);
   await w.quit();
 });

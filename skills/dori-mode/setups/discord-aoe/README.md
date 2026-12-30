@@ -325,8 +325,7 @@ Read this before turning it on:
   50,000 to 70,000 times a day (computed from its log: 43 rooms and the room list every 50 to 70 s). Use an account made for
   the Dori, not the owner's own, and do not raise the limits below.
 - **One watcher per account.** The watcher holds `kakao.lock` beside the login (`AGENT_MESSENGER_CONFIG_DIR`, default
-  `~/.config/agent-messenger`) for as long as it runs, so a second watcher on that login waits (`KAKAO_LOCK_BUSY`, after 20 min
-  one `KAKAO_LOCK_FAIL` line and inbox row) and
+  `~/.config/agent-messenger`) for as long as it runs, so a second watcher on that login waits (`KAKAO_LOCK_BUSY`) and
   `kakao-login.ts` gives up after 120 s, both without logging in (orientpine/cytoplasm#321). It cannot see a login of the
   same account on another computer, by another OS user or in another config directory: those evict each other. Any other Dori
   reaches KakaoTalk through the one watcher (for example the `kakao-system/` relay below), never with its own login.
@@ -372,7 +371,8 @@ Read this before turning it on:
   came after its cursor (`KAKAO_CAUGHT_UP`); a room whose fetch fails is asked again for about 2.5 min while its new messages wait,
   and then `KAKAO_MISSED_FAIL` names the gap (one that cannot be written down, as on a full disk, is
   tried until it can); `KAKAO_ROOM_REFUSED` is a room KakaoTalk refuses, most likely one the account has left; the connection is checked every minute, and what came
-  while it was dead is fetched after the next login.
+  while it was dead is fetched after the next login. After 20 min without a connection, whatever the reason, one
+  `KAKAO_SESSION_FAIL` line and one inbox row say so.
 - **Owner basis.** Alongside the watch loop, `KAKAO_PROOF_READY <name>` announces the abstract socket; a bind failure prints one `KAKAO_PROOF_OFF <reason>` and watching continues. The socket answers one JSON line `{chat,log,text}` per connection (16 KiB, 2 seconds total), with `{found,chat,log,author_id,author_kind,sent_at,quoted}` or `{found:false}`. It never returns message text. `quoted` is true only when the relay, without its `-# 카톡 근거 kakao:<chat>/<log>` lines and Discord `> `/`>>> ` quote marks, is exactly the cited messages in the order cited (Discord markdown escapes removed, whitespace collapsed): a short owner message with anything added to it does not attest, and every message the relay cites must be one this watcher received. Only messages this watcher process received from the KakaoTalk server are held in memory, for 24 hours and at most 5000 entries. The inbox file is never a proof source: a row appended by another process cannot attest. After a watcher restart only messages it receives after the restart can be cited. The verifier checks the peer UID against its configured watcher account.
 - **Read marks.** `kakao-markread.json` keeps, apart from the cursor, how far a room was marked. A second after a message the room
   is synced from its last mark up to the cursor (SYNCMSG) and marked (NOTIREAD) on the held connection; the server acks a
@@ -388,7 +388,7 @@ Read this before turning it on:
   otherwise `KAKAO_SEND_FAILED` or `KAKAO_UPLOAD_FAILED <file>: <reason>; <n> of <m> sent before it` and a non-zero exit. A file may
   be 60 MB at most.
 
-agent-messenger needs node: put node's bin directory first in the monitor's PATH. A monitor keeps running the code it started
+agent-messenger must be 2.40.0 or newer: an older one keeps the watcher off (`KAKAO_WATCH_OFF`). It needs node: put node's bin directory first in the monitor's PATH. A monitor keeps running the code it started
 with: after an update start it again once (`pgrep -f kakao-watch.ts` shows exactly one).
 
 #### KakaoTalk under its own account

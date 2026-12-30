@@ -33,7 +33,7 @@ const FETCH_TRIES = 6;
 const FETCH_WAIT_MS = 5000;
 const FETCH_WAIT_MAX_MS = 5 * MINUTE;
 const LINE_CHECK_MS = MINUTE;
-const LOCK_STUCK_MS = 20 * MINUTE;
+const NO_SESSION_MS = 20 * MINUTE;
 
 // One login that was tried: when, what for, when and how its connection ended (no end: still up, or the process died).
 // lifted: from before a stop that someone lifted, so it no longer counts.
@@ -114,6 +114,25 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     wake = done;
   });
   const pause = (ms: number) => Promise.race([deps.sleep(ms), quitting]);
+
+  // Without a connection no message comes in and no command runs: said once, after NO_SESSION_MS, whatever keeps it away. A
+  // watcher that has stopped itself has said so already.
+  let away: object | undefined;
+  const nowAway = (): void => {
+    if (away) return;
+    const mine = (away = {});
+    void deps.sleep(NO_SESSION_MS).then(() => {
+      if (away !== mine || quit) return;
+      const line = `KAKAO_SESSION_FAIL no connection to KakaoTalk for ${NO_SESSION_MS / MINUTE} min, no message comes in and no command runs: ${off}`;
+      log(line);
+      const ts = new Date(now()).toISOString();
+      try {
+        appendInboxRow(o.inbox, { ts, id: `kakao-no-session-${ts}`, kind: "kakao-no-session", content: `${line}. It goes on trying by itself and says KAKAO_SESSION_UP when it is back.` });
+      } catch (e) {
+        log(`KAKAO_WATCH_FAIL ${e instanceof Error ? e.message : String(e)}`);
+      }
+    });
+  };
 
   // One thing at a time in the order it came, so rows and cursors keep that order.
   let queue: Promise<unknown> = Promise.resolve();
@@ -276,7 +295,10 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     }
     missed = 0;
     const ids = Object.values(s.rooms).map((r) => String(r.id));
+    // a room made while there was no connection starts there, not at the usual backlog
+    s.awayFrom = logins.at(-2)?.end;
     for (const id of ids) await fetchRoom(client, id);
+    s.awayFrom = undefined;
     if (up?.client === client) log(`KAKAO_CAUGHT_UP ${ids.length} rooms looked at once, ${missed} had messages`);
   };
 
@@ -352,7 +374,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
         if (gone) return; // the first reason stands: closing the client can say "disconnected" once more, after a KICKOUT too
         gone = true;
         if (up?.client === client) up = undefined;
-        off = "its connection ended";
+        off = `its connection ended (${e.text})`;
         done(e);
         client.close(); // for good: every later or repeated call on it fails before it could log in again
       };
@@ -394,6 +416,7 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
       return finish(loginEnd(e));
     }
     up = { client, session, active: new Set() };
+    away = undefined;
     log("KAKAO_SESSION_UP the login was taken and the connection is held");
     enqueue(() => catchUp(client));
     void (async () => {
@@ -409,14 +432,14 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
     let why = logins.length === 0 ? "first start" : "the process started";
     let misses = 0;
     let missedAt = 0;
-    let lockSince: number | undefined;
-    let lockSaid = false;
+    let lockBusy = false;
     const latest = logins.at(-1);
     let halted = s.expiredLogin !== null || (latest?.stopped === true && !latest.lifted); // the stop may be lifted while no watcher runs
     const halt = (text: string) => {
       off = `it stopped itself: ${text}`;
       stopWatching(o, s, now, log, text);
       halted = true;
+      away = undefined;
       const login = logins.at(-1);
       if (login) login.stopped = true;
       save(o.logins, logins);
@@ -435,34 +458,27 @@ export const startSession = (o: KakaoOptions, s: KakaoState, deps: SessionDeps) 
         for (const l of logins) l.lifted = true;
         save(o.logins, logins);
       }
+      nowAway();
       if (loginsInDay(logins, now()) >= o.loginsADay) {
         halt(`after ${o.loginsADay} logins in 24 h, the most allowed`);
         continue;
       }
       const wait = Math.max(nextLogin(logins), misses > 0 ? missedAt + Math.min(MINUTE * 2 ** (misses - 1), HOUR) : Number.NEGATIVE_INFINITY) - now();
       if (wait > 0) {
-        off = `it is not connected and tries again in ${Math.ceil(wait / MINUTE)} min`;
+        off = `it is not connected and tries again in ${Math.ceil(wait / MINUTE)} min (${why})`;
         log(`KAKAO_SESSION_WAIT next login in ${Math.ceil(wait / MINUTE)} min: ${why}`);
         await pause(wait);
         if (quit) break;
       }
       release ??= await deps.lock();
       if (!release) {
-        off = "another KakaoTalk process holds the login's lock";
-        if (lockSince === undefined) log(`KAKAO_LOCK_BUSY ${o.lock} is held by another KakaoTalk process: no login beside it`);
-        lockSince ??= now();
-        if (!lockSaid && now() - lockSince >= LOCK_STUCK_MS) {
-          lockSaid = true;
-          const ts = new Date(now()).toISOString();
-          const line = `KAKAO_LOCK_FAIL ${o.lock} has been held by another process for ${Math.round((now() - lockSince) / MINUTE)} min: no KakaoTalk message comes in and no command runs`;
-          log(line);
-          appendInboxRow(o.inbox, { ts, id: `kakao-lock-stuck-${ts}`, kind: "kakao-lock-stuck", content: `${line}. Another watcher or a sign-in on this login is still running: find it with the lock file's inode in /proc/locks and end it.` });
-        }
+        off = `another KakaoTalk process (a watcher or a sign-in) holds the login's lock ${o.lock}`;
+        if (!lockBusy) log(`KAKAO_LOCK_BUSY ${o.lock} is held by another KakaoTalk process: no login beside it`);
+        lockBusy = true;
         await pause(MINUTE);
         continue;
       }
-      lockSince = undefined;
-      lockSaid = false;
+      lockBusy = false;
       if (quit) break;
       const end = await hold(why);
       if (end.how === "quit") break;
@@ -618,7 +634,11 @@ if (import.meta.main) {
     process.exit(1);
   }
   const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
-  const { mod, long } = await loadSdk(o);
+  const sdk = await loadSdk(o).catch((e: unknown) => {
+    console.error(`KAKAO_WATCH_OFF ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  });
+  const { mod, long } = sdk;
   const state = loadKakaoState(o);
   const watch = startSession(o, state, {
     client: () => new mod.KakaoTalkClient(),

@@ -47,6 +47,9 @@ export class KakaoTalkClient {
   close() { log("close"); }
   lookupAuthorName() { return null; }
   async getChats() { return []; }
+  async getMessagePage() { return { messages: [], complete: true }; }
+  async getChat() { return undefined; }
+  async executeWithReconnect(run) { return run({ session: {}, loginResult: {} }); }
   async getMessages() { return [{ log_id: "5", author_id: 2, message: "x".repeat(300000), sent_at: 0 }]; }
   async sendAttachment(chat, data, name) { log("file " + chat + " " + name + " " + data.length); return { success: true, status_code: 0, log_id: "8" }; }
   async sendMessage(chat, text) { log("send " + chat + " " + text); return { success: true, status_code: 0, log_id: "7" }; }
@@ -117,6 +120,15 @@ test.skipIf(process.platform === "win32")("a socket that cannot be opened keeps 
   const cli = fakeCli(dir);
   const r = await runScript("kakao-watch.ts", [], { DORI_KAKAO_SELF_ID: "9", DORI_KAKAO_STATE_DIR: dir, DORI_KAKAO_CLI: cli, AGENT_MESSENGER_CONFIG_DIR: join(dir, "am"), DORI_KAKAO_PROOF_SOCKET: "off" }, dir);
   expect([r.code, r.err.trim(), existsSync(join(dir, "calls.log"))]).toEqual([1, expect.stringMatching(/^KAKAO_WATCH_OFF its local socket .* cannot be opened/), false]);
+});
+
+test("an agent-messenger too old to hold a connection keeps the watcher off, with the reason and no login", async () => {
+  const dir = scratch();
+  const cli = fakeCli(dir);
+  const sdk = join(realpathSync(dir), "platforms", "kakaotalk", "index.js");
+  writeFileSync(sdk, readFileSync(sdk, "utf8").replace("async acquireSession()", "async other()"));
+  const r = await runScript("kakao-watch.ts", [], { DORI_KAKAO_SELF_ID: "9", DORI_KAKAO_STATE_DIR: dir, DORI_KAKAO_CLI: cli, AGENT_MESSENGER_CONFIG_DIR: join(dir, "am"), DORI_KAKAO_PROOF_SOCKET: "off" }, dir);
+  expect([r.code, r.err.trim(), existsSync(join(dir, "calls.log"))]).toEqual([1, expect.stringMatching(/^KAKAO_WATCH_OFF .*too old.*no acquireSession/), false]);
 });
 
 test("the watcher knows when a caller has left before its answer, and answers one that waits", async () => {

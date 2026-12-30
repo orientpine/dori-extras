@@ -138,6 +138,9 @@ test("an unreachable network is no login: it is tried again 1 min to 1 h apart, 
   const w = watch(o, k);
   await w.pass(5 * 60 * MIN);
   expect([minutes(k.at), json(o.logins).length, w.kinds().includes("KAKAO_AUTH_EXPIRED")]).toEqual([[0, 1, 3, 7, 15, 31, 63, 123, 183, 243], 1, false]);
+  // an outage is said once, after 20 min, in words an alert filter knows (README: [A-Z_]*FAIL)
+  const said = () => [w.lines.filter((l) => /^KAKAO_[A-Z_]*FAIL /.test(l)).length, inbox(o).map((r) => r.kind)];
+  expect(said()).toEqual([1, ["kakao-no-session"]]);
   k.event("disconnected");
   await w.quit();
   const before = k.at.length;
@@ -154,7 +157,8 @@ test("a login's lock that another process keeps holds the watcher back without a
   const k = fakeKakao({});
   const w = watch(o, k, undefined, undefined, true);
   await w.pass(5 * 60 * MIN);
-  expect([k.at.length, w.kinds().filter((l) => l?.startsWith("KAKAO_LOCK")), inbox(o).map((r) => r.kind)]).toEqual([0, ["KAKAO_LOCK_BUSY", "KAKAO_LOCK_FAIL"], ["kakao-lock-stuck"]]);
+  expect([k.at.length, w.kinds().filter((l) => l?.startsWith("KAKAO_LOCK")), inbox(o).map((r) => r.kind)]).toEqual([0, ["KAKAO_LOCK_BUSY"], ["kakao-no-session"]]);
+  expect(w.lines.filter((l) => l.startsWith("KAKAO_SESSION_FAIL"))).toEqual([expect.stringContaining("holds the login's lock")]);
   w.locks.busy = false;
   await w.pass(2 * MIN);
   expect(k.at.length).toBe(1);

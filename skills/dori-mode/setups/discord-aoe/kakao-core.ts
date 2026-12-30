@@ -36,6 +36,7 @@ export type KakaoOptions = {
 // at (null: not stopped), saved in kakao-auth-expired.json so a restart with the same login stays off.
 export type KakaoState = {
   proofRecords: Map<string, KakaoProofRow>;
+  awayFrom?: number | undefined; // while a login's missed messages are fetched: when the connection before it ended
   rooms: Record<string, { id: string; type?: string }>;
   cursors: Record<string, string>;
   marked: Record<string, string>;
@@ -269,10 +270,15 @@ export async function refreshLogin(mod: KakaoAuthSdk): Promise<RefreshBack> {
   }
 }
 
+// What the watcher needs of agent-messenger's client; 2.40.0, the version it was tested with, has them.
+const NEEDS = ["login", "acquireSession", "executeWithReconnect", "onPush", "onSessionEvent", "close", "lookupAuthorName", "getChats", "getChat", "getMessages", "getMessagePage"];
+
 // The SDK and the Long its packets carry.
 export const loadSdk = async (o: KakaoOptions) => {
   const sdk = kakaoSdk(o);
   const mod = await import(sdk);
+  const lacks = NEEDS.filter((name) => typeof mod.KakaoTalkClient?.prototype?.[name] !== "function");
+  if (lacks.length > 0) throw new Error(`agent-messenger beside ${o.cli} is too old for one held connection (no ${lacks.join(", ")}): install 2.40.0 or newer`);
   const { Long } = mod.Long ? mod : await import(Bun.resolveSync("bson", dirname(sdk)));
   return { mod, long: (id: string): Long => Long.fromString(id) };
 };
@@ -304,7 +310,7 @@ export const takeIn = (o: KakaoOptions, s: KakaoState, name: string, id: string,
   if (!s.cursors[id]) {
     // A room seen for the first time starts just before its messages of the last newRoomBacklogS seconds, so the message
     // that opened the room is taken in (owner 1580234667683094592, 2026-12-09); older backlog is neither taken in nor marked read.
-    const cut = now() / 1000 - o.newRoomBacklogS;
+    const cut = Math.min(now() / 1000 - o.newRoomBacklogS, (s.awayFrom ?? Number.POSITIVE_INFINITY) / 1000);
     const start = sorted.filter((m) => m.sent_at < cut).at(-1)?.log_id ?? (BigInt(sorted[0]!.log_id) - 1n).toString();
     s.cursors[id] = start;
     s.marked[id] = start;
