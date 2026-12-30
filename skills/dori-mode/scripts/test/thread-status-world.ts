@@ -74,7 +74,7 @@ export const live = (name: string, workingLanes?: (t: string) => Promise<readonl
   const q = wd.queue(workingLanes);
   const cards = new QuestionCards(wd.dc, wd.store, { channel: CHANNEL, owner: OWNER, words: WORDS }, () => wd.w.t, q);
   const inboxFile = `${wd.dir}/discord/inbox.jsonl`;
-  const listener = new DiscordListener({ dc: wd.dc, cards, open: () => { throw new Error("no gateway in this test"); }, token: "BOT", guild: GUILD, channel: CHANNEL, owner: OWNER, words: WORDS, inboxFile, timers: { setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0 }, now: () => wd.w.t, log: (l) => wd.w.logs.push(l), fatal: () => {} });
+  const listener = new DiscordListener({ dc: wd.dc, cards, open: () => { throw new Error("no gateway in this test"); }, token: "BOT", guild: GUILD, channel: CHANNEL, owner: OWNER, words: WORDS, inboxFile, timers: { setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0 }, now: () => wd.w.t, log: (l) => wd.w.logs.push(l) });
   const inbox = () => readFileSync(inboxFile, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
   const tap = (qid: string, option = 0): Interaction => ({ id: `i-${qid}`, token: "tok", type: 3, channel_id: THREAD, member: { user: { id: OWNER } }, data: { custom_id: `q:${qid}:${option}` } });
   const say = (id: string, content: string): DiscordMessage => ({ id, channel_id: THREAD, guild_id: GUILD, content, timestamp: "2026-10-11T10:12:00Z", author: { id: OWNER } });

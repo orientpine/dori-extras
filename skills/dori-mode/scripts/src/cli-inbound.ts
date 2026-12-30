@@ -57,7 +57,6 @@ const inboundCommand: Command = async (context) => {
       timers: { ...realTimers, setTimeout: (cb, ms) => setTimeout(cb, ms) },
       now: realClock.now,
       log: (line) => console.log(line),
-      fatal: (code) => process.exit(code === 4014 ? 4 : 3),
       ...(config.hooks.transcribe?.length ? { transcribe: transcribeUrl } : {}),
     });
     listener.start();

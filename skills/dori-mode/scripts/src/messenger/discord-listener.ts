@@ -6,6 +6,7 @@ import type { Discord } from "./discord.ts";
 import { type Attachment, originalName } from "./discord-attachment.ts";
 import { type Interaction, modalValue, openCardIds, type Question, type QuestionCards } from "./discord-cards.ts";
 import { laneHistoryStart } from "./discord-lane-threads.ts";
+import { DiscordReconnect } from "./discord-reconnect.ts";
 import { isDoneName, isOwnerTurnName, type ThreadInfo } from "./discord-thread.ts";
 import { MessengerError } from "./http.ts";
 import type { Timers } from "./typing.ts";
@@ -13,11 +14,6 @@ import type { Timers } from "./typing.ts";
 export const EYES = "👀";
 // GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT (a privileged intent: turn it on in the Developer Portal)
 export const LISTENER_INTENTS = 1 | (1 << 9) | (1 << 12) | (1 << 15);
-// 4004 bad token, 4013/4014 invalid or disallowed intents: reconnecting cannot fix these
-// Discord's close codes marked "Reconnect: false" (auth, shard, API version, intents).
-const FATAL_CLOSE = new Set([4004, 4010, 4011, 4012, 4013, 4014]);
-// Short cap: a dead network fails each try at once, so a long wait only delays READY after the link is back.
-const MAX_BACKOFF_MS = 10_000;
 
 export type GatewayConnection = {
   send(data: string): void;
@@ -141,7 +137,6 @@ export type ListenerDeps = {
   readonly timers: ListenerTimers;
   readonly now: () => number;
   readonly log: (line: string) => void;
-  readonly fatal: (closeCode: number) => void;
   readonly transcribe?: (url: string, filename: string) => Promise<string>;
 };
 
@@ -205,10 +200,11 @@ export class DiscordListener {
   // Summary watermark only; independent per-channel cursors own history progress.
   private cursor = "0";
   private seq: number | null = null;
-  private backoff = 1_000;
+  private readonly reconnect: DiscordReconnect;
 
   constructor(private readonly d: ListenerDeps) {
     mkdirSync(dirname(d.inboxFile), { recursive: true, mode: 0o700 });
+    this.reconnect = new DiscordReconnect(d.now);
     this.roles = new Set(d.words.mentionRoleIds);
     this.eyesFile = join(dirname(d.inboxFile), "eyes.json");
     this.backfillFile = d.shadow ? `${d.inboxFile}.backfill.json` : join(dirname(d.inboxFile), "backfill.json");
@@ -529,7 +525,7 @@ export class DiscordListener {
   }
   private dispatch(type: string | null, data: Record<string, unknown>): void {
     if (type === "READY") {
-      this.backoff = 1_000;
+      this.reconnect.ready();
       this.self = String((data["user"] as { id?: string } | undefined)?.id ?? "");
       this.d.log(this.d.shadow ? "DISCORD_LISTENER_READY shadow" : "DISCORD_LISTENER_READY");
       this.track(this.backfill().then(() => {}), "backfill");
@@ -540,6 +536,10 @@ export class DiscordListener {
     } else if (type === "THREAD_CREATE" || type === "THREAD_UPDATE") this.parents.set(String(data["id"]), String(data["parent_id"] ?? ""));
     else if (type === "MESSAGE_CREATE") this.track(this.onMessage(data as unknown as DiscordMessage), "message");
     else if (type === "INTERACTION_CREATE") this.track(this.onInteraction(data as unknown as Interaction), "interaction");
+  }
+  private async tellRefused(content: string): Promise<void> {
+    const ts = new Date(this.d.now()).toISOString();
+    appendInboxRow(this.d.inboxFile, { ts, id: `discord-refused-${ts}`, kind: "discord-refused", content });
   }
   start(): void {
     // eyes left on a message that was already both uncalled and answered when the listener stopped (its removal had not
@@ -561,6 +561,7 @@ export class DiscordListener {
           ws.send(JSON.stringify({ op: 1, d: this.seq }));
         }, Number(p.d?.["heartbeat_interval"]));
         ws.send(JSON.stringify({ op: 2, d: { token: this.d.token, intents: LISTENER_INTENTS, properties: { os: process.platform, browser: "dori", device: "dori" } } }));
+        this.reconnect.identified();
       } else if (p.op === 11) acked = true;
       else if (p.op === 1) ws.send(JSON.stringify({ op: 1, d: this.seq }));
       else if (p.op === 7 || p.op === 9) {
@@ -571,14 +572,10 @@ export class DiscordListener {
     });
     ws.onClose((code) => {
       if (beat !== undefined) this.d.timers.clearInterval(beat);
-      if (FATAL_CLOSE.has(code)) {
-        this.d.log(`DISCORD_LISTENER_FATAL close=${code}`);
-        this.d.fatal(code);
-        return;
-      }
-      this.d.log(`DISCORD_LISTENER_CLOSED code=${code} retry_in=${this.backoff}ms`);
-      this.d.timers.setTimeout(() => this.start(), this.backoff);
-      this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF_MS);
+      const { waitMs, refused, note } = this.reconnect.closed(code);
+      this.d.log(`DISCORD_LISTENER_${refused ? "REFUSED" : "CLOSED"} code=${code} retry_in=${waitMs}ms`);
+      this.d.timers.setTimeout(() => this.start(), waitMs);
+      if (note) this.track(this.tellRefused(note), "refusal notice");
     });
   }
 }

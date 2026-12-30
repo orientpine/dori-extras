@@ -49,7 +49,7 @@ const setup = (dir: string, threadGuild = GUILD, parent = FOREIGN_PARENT, archiv
   let receive: (raw: string) => void = () => { throw new Error("test gateway not started"); };
   const restart = () => new DiscordListener({
     dc, cards, token: "test", guild: GUILD, channel: CHANNEL, owner: OWNER, ownerWebhook: "10008",
-    words, inboxFile, now, log: () => {}, fatal: () => {},
+    words, inboxFile, now, log: () => {},
     open: () => ({ send: () => {}, close: () => {}, onMessage: (cb) => { receive = cb; }, onClose: () => {} }),
     timers: { setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0 },
     openLaneThreads: cacheOpenDiscordLaneThreads(registry, now, () => {}),

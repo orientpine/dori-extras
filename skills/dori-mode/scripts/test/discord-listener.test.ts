@@ -68,13 +68,12 @@ const setup = (route: (req: HttpRequest) => unknown = () => ({}), opts: { inbox?
   const gw = fakeGateway();
   const t = fakeTimers();
   const logs: string[] = [];
-  const fatal: number[] = [];
-  const deps: ListenerDeps = { dc, cards, open: () => gw.conn, token: "BOT", guild: GUILD, channel: CHANNEL, owner: OWNER, ...(opts.ownerWebhook !== undefined ? { ownerWebhook: opts.ownerWebhook } : {}), ...(opts.pairChannel ? { pairChannel: opts.pairChannel, pairBots: opts.pairBots ?? [] } : {}), ...(opts.watchChannels ? { watchChannels: opts.watchChannels, watchBots: opts.watchBots ?? [] } : {}), ...(opts.watchMatch ? { watchMatch: opts.watchMatch } : {}), ...(opts.shadow ? { shadow: true } : {}), words, inboxFile, timers: t.timers, now: () => Date.parse("2026-01-02T03:04:00Z"), log: (l) => logs.push(l), fatal: (c) => fatal.push(c), ...(opts.transcribe ? { transcribe: opts.transcribe } : {}) };
+  const deps: ListenerDeps = { dc, cards, open: () => gw.conn, token: "BOT", guild: GUILD, channel: CHANNEL, owner: OWNER, ...(opts.ownerWebhook !== undefined ? { ownerWebhook: opts.ownerWebhook } : {}), ...(opts.pairChannel ? { pairChannel: opts.pairChannel, pairBots: opts.pairBots ?? [] } : {}), ...(opts.watchChannels ? { watchChannels: opts.watchChannels, watchBots: opts.watchBots ?? [] } : {}), ...(opts.watchMatch ? { watchMatch: opts.watchMatch } : {}), ...(opts.shadow ? { shadow: true } : {}), words, inboxFile, timers: t.timers, now: () => Date.parse("2026-01-02T03:04:00Z"), log: (l) => logs.push(l), ...(opts.transcribe ? { transcribe: opts.transcribe } : {}) };
   const listener = new DiscordListener(deps);
   const inbox = () => (existsSync(inboxFile) ? readFileSync(inboxFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   const calls = () => seen.map((r) => `${r.method} ${r.url.replace("https://discord.com/api/v10", "")}`);
   const eyesFile = () => JSON.parse(readFileSync(`${state.dir}/discord/eyes.json`, "utf8"));
-  return { listener, restart: () => new DiscordListener(deps), cards, gw, t, logs, fatal, inbox, calls, seen, sleeps, eyesFile, dc, eyesPath: `${state.dir}/discord/eyes.json` };
+  return { listener, restart: () => new DiscordListener(deps), cards, gw, t, logs, inbox, calls, seen, sleeps, eyesFile, dc, eyesPath: `${state.dir}/discord/eyes.json` };
 };
 
 const unreacts = (calls: () => string[]) => calls().filter((c) => c.startsWith("DELETE")).map((c) => c.replace("DELETE /channels/", "").replace("/reactions/%F0%9F%91%80/@me", ""));
@@ -911,25 +910,37 @@ test("a shadow listener writes the answer row the live one would for a tap or a 
   expect(JSON.stringify(cards.store.all())).toBe(before);
 });
 
-test("a dropped connection reconnects with growing backoff; a rejected token or intent stops the listener", () => {
-  const { listener, gw, t, fatal, logs } = setup();
+test("a dropped connection reconnects with growing backoff", () => {
+  const { listener, gw, t } = setup();
   listener.start();
   for (let i = 0; i < 6; i++) gw.drop(1006);
   expect(t.timeouts).toEqual([1000, 2000, 4000, 8000, 10000, 10000]);
-  gw.drop(4014);
-  expect(fatal).toEqual([4014]);
-  expect(t.timeouts).toHaveLength(6);
-  expect(logs).toContain("DISCORD_LISTENER_FATAL close=4014");
 });
 
-test("every close code Discord marks do-not-reconnect stops the listener instead of retrying", () => {
-  for (const code of [4004, 4010, 4011, 4012, 4013, 4014]) {
-    const { listener, gw, t, fatal } = setup();
-    listener.start();
-    gw.drop(code);
-    expect(fatal).toEqual([code]);
-    expect(t.timeouts).toEqual([]);
+test("the 20th identify within an hour that ends in a drop waits 5 minutes: the listener counts its own identifies", async () => {
+  const { listener, gw, t } = setup();
+  listener.start();
+  for (let i = 0; i < 20; i++) {
+    gw.push({ op: 10, d: { heartbeat_interval: 60_000 } });
+    gw.push({ op: 0, s: 1, t: "READY", d: { user: { id: SELF } } });
+    gw.drop(4000);
   }
+  await listener.settled();
+  expect(t.timeouts.slice(-2)).toEqual([1000, 5 * 60_000]);
+});
+
+test("a refused connection tries again slowly and leaves one inbox row; READY brings the fast reconnect back", async () => {
+  const { listener, gw, t, inbox, logs } = setup();
+  listener.start();
+  for (let i = 0; i < 6; i++) gw.drop(4004);
+  expect(t.timeouts).toEqual([5, 10, 20, 40, 60, 60].map((min) => min * 60_000));
+  expect(inbox()).toEqual([expect.objectContaining({ kind: "discord-refused", content: expect.stringContaining("DORI_DISCORD_TOKEN") })]);
+  expect(logs.filter((l) => l.startsWith("DISCORD_LISTENER_REFUSED code=4004"))).toHaveLength(6);
+  t.reconnect();
+  gw.push({ op: 0, s: 1, t: "READY", d: { user: { id: SELF } } });
+  await listener.settled();
+  gw.drop(1006);
+  expect(t.timeouts.at(-1)).toBe(1000);
 });
 
 test("a tap on a release-ask card lands in the inbox with release_ask, the meaning of the tapped button's index and the proof follow-up's id; a typed answer has release_ask and no meaning; a plain card's row has none of them", async () => {

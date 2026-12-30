@@ -6,7 +6,7 @@ What you get:
 
 | Piece | What it does |
 |---|---|
-| `dori inbound discord` (unit `dori-inbound`) | Gateway listener. Takes only the owner's messages in the Dori's channel, its threads and DMs. Puts the eyes reaction on at once and takes it off when the bot writes back in that channel or thread, transcribes voice notes, backfills what it missed during a reconnect, records question-card answers, and appends one JSON row per event to the inbox file. |
+| `dori inbound discord` (unit `dori-inbound`) | Gateway listener. Takes only the owner's messages in the Dori's channel, its threads and DMs. Puts the eyes reaction on at once and takes it off when the bot writes back in that channel or thread, transcribes voice notes, backfills what it missed during a reconnect, records question-card answers, and appends one JSON row per event to the inbox file. When Discord refuses the connection (bad token, an intent that is off) it stays up, adds one `discord-refused` row that says what to fix, and tries again by itself after 5 min, then less often, at least once an hour. |
 | `dori ask` / `questions` / `reopen` / `resolve` | Question cards: one tap answers a decision the owner has to make. |
 | `dori thread open\|set\|map\|list` | Open work threads, set their status through the shared queue, and keep non-lane session mappings in `<cardDir>/threads.json`. Standalone threads require `--first`. |
 | `dori lead` | Print the lead's aoe id and tmux name (` stopped` when its tmux is not running yet); used by no-argument `self-restart.sh` and `dori-lead.service`. |
@@ -27,7 +27,7 @@ What you get:
 
 ## Install
 
-1. **Bot.** Create a Discord application and bot, invite it to a private server with permission to read and send messages, create and manage threads, add reactions and read history. In the Developer Portal, turn on the **Message Content** intent; without it the listener stops with close code 4014. Give it its avatar (see `../../references/setup.md`).
+1. **Bot.** Create a Discord application and bot, invite it to a private server with permission to read and send messages, create and manage threads, add reactions and read history. In the Developer Portal, turn on the **Message Content** intent; without it Discord refuses the connection (close code 4014): the listener says so once in the inbox and tries again after 5 min, then at least once an hour. Give it its avatar (see `../../references/setup.md`).
 2. **Tools.** Install bun, tmux, aoe and your agent CLI. Clone this repository to `~/.dori/extras`, then:
    ```sh
    cd ~/.dori/extras/skills/dori-mode/scripts && bun install && bun link   # puts dori on PATH
@@ -631,7 +631,7 @@ systemctl --user disable --now <old-listener> && systemctl --user enable --now d
 
 A message sent in the few seconds between the two is not lost: right after `DISCORD_LISTENER_READY`, the listener backfills from the newest inbox row of its own scope.
 
-**6. Check with a real message.** `~/.dori/inbound.log` shows `DISCORD_LISTENER_READY`; one owner message gets exactly one eyes reaction and one inbox row; the Dori's reply takes the eyes off by itself. Move the Dori's listener-health monitor to `~/.dori/inbound.log` with this setup's filter (`FATAL|_FAIL`), since the old listener's log and line names no longer apply.
+**6. Check with a real message.** `~/.dori/inbound.log` shows `DISCORD_LISTENER_READY`; one owner message gets exactly one eyes reaction and one inbox row; the Dori's reply takes the eyes off by itself. Move the Dori's listener-health monitor to `~/.dori/inbound.log` with this setup's filter (`LISTENER_REFUSED|_FAIL`), since the old listener's log and line names no longer apply.
 
 **7. Rollback** is the same line reversed. The inbox and card store keep one format, so no data needs converting back:
 
@@ -651,7 +651,7 @@ In the Dori's own session, arm these as persistent monitors (`references/setup.m
 | owner messages and answers | `tail -n 0 -F ~/.dori/state/discord/inbox.jsonl` | `^\{` |
 | sessions waiting on a human | `tail -n 0 -F ~/.dori/state/session-events.jsonl` | `^\{` |
 | lane sweeps | `tail -n 0 -F ~/.dori/dori-lanes.log` | `LANE_\|HOST_GUARD ALERT\|HOST_GUARD HEAVY_OUTSIDE\|NUDGED\|NO-REPORT\|FAIL\|NOT_SUBMITTED` |
-| listener health | `tail -n 0 -F ~/.dori/inbound.log ~/.dori/session-watch.log` | `FATAL\|_FAIL\|SESSION-WATCH-FAIL` |
+| listener health | `tail -n 0 -F ~/.dori/inbound.log ~/.dori/session-watch.log` | `LISTENER_REFUSED\|_FAIL\|SESSION-WATCH-FAIL` |
 | KakaoTalk (only with `DORI_KAKAO_SELF_ID`) | `PATH=/absolute/node/bin:$PATH bun <fork>/skills/dori-mode/setups/discord-aoe/kakao-watch.ts` | `KAKAO_(MSG\|NEW_ROOM\|WATCH_OFF\|AUTH_EXPIRED\|[A-Z_]*FAIL)` |
 | Slack as a bot (only with `DORI_SLACK_APP_TOKEN`, or `--wait` until it is set) | `bun <fork>/skills/dori-mode/setups/discord-aoe/slack-watch.ts --wait` | `SLACK_(MSG\|WATCH_OFF\|WATCH_READY\|[A-Z_]*FAIL)` |
 

@@ -31,7 +31,7 @@ test("the listener starts on an inbox a write was cut off in, keeps the whole ro
   const conn: GatewayConnection = { send: () => {}, close: () => {}, onMessage: () => {}, onClose: () => {} };
   const timers = { setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0 };
   const logs: string[] = [];
-  const deps: ListenerDeps = { dc, cards, open: () => conn, token: "BOT", guild: GUILD, channel: CHANNEL, owner: OWNER, words, inboxFile, timers, now: () => 0, log: (l) => logs.push(l), fatal: () => {} };
+  const deps: ListenerDeps = { dc, cards, open: () => conn, token: "BOT", guild: GUILD, channel: CHANNEL, owner: OWNER, words, inboxFile, timers, now: () => 0, log: (l) => logs.push(l) };
   // When
   const listener = new DiscordListener(deps);
   // Then: started, told once, and the row kept from the torn line is known, so the same message adds no second row

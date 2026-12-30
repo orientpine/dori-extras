@@ -1,10 +1,10 @@
+import { DiscordReconnect } from "../../../skills/dori-mode/scripts/src/messenger/discord-reconnect.ts";
 import type { Interaction } from "../cards/index.ts";
 import type { Channel, DiscordMessage } from "./message.ts";
 import { isId } from "./state.ts";
 
 const URL = "wss://gateway.discord.gg/?v=10&encoding=json";
 const INTENTS = 1 | (1 << 9) | (1 << 12) | (1 << 15);
-const FATAL = new Set([4004, 4010, 4011, 4012, 4013, 4014]);
 
 type Dispatch = { op: 0; s: number } & (
   | { t: "READY"; d: { user: { id: string } } }
@@ -25,34 +25,36 @@ type GatewayOptions = {
   readonly signal: AbortSignal;
   readonly open?: (url: string) => Socket;
   readonly dispatch: (event: Dispatch) => void;
+  /** Discord refused the connection (bad token, an intent that is off): told once, until a connection works again. */
+  readonly refused?: (note: string) => void;
+  /** When to connect again; a test passes its own to skip the waits. */
+  readonly reconnect?: Pick<DiscordReconnect, "identified" | "ready" | "closed">;
 };
 
 export async function runGateway(options: GatewayOptions): Promise<void> {
-  let delay = 1000;
+  const reconnect = options.reconnect ?? new DiscordReconnect(Date.now);
   while (!options.signal.aborted) {
-    const result = await connect(options);
-    if (FATAL.has(result.code)) throw new Error(`Discord gateway closed (${result.code})`);
+    const code = await connect(options, reconnect);
     if (options.signal.aborted) return;
-    if (result.ready) delay = 1000;
+    const { waitMs, note } = reconnect.closed(code);
+    if (note) options.refused?.(note);
     await new Promise<void>(resolve => {
       const done = () => {
         clearTimeout(timer);
         options.signal.removeEventListener("abort", done);
         resolve();
       };
-      const timer = setTimeout(done, delay);
+      const timer = setTimeout(done, waitMs);
       options.signal.addEventListener("abort", done, { once: true });
     });
-    delay = Math.min(delay * 2, 10_000);
   }
 }
 
-function connect(options: GatewayOptions): Promise<{ code: number; ready: boolean }> {
+function connect(options: GatewayOptions, reconnect: Pick<DiscordReconnect, "identified" | "ready">): Promise<number> {
   return new Promise((resolve, reject) => {
     const socket: Socket = (options.open ?? (url => new WebSocket(url)))(URL);
     let seq: number | null = null;
     let acked = true;
-    let ready = false;
     let closed = false;
     let beat: ReturnType<typeof setTimeout> | undefined;
     const handshake = setTimeout(() => socket.close(4000), 45_000);
@@ -68,7 +70,7 @@ function connect(options: GatewayOptions): Promise<{ code: number; ready: boolea
     options.signal.addEventListener("abort", stop, { once: true });
     socket.addEventListener("close", event => {
       cleanup();
-      resolve({ code: event instanceof CloseEvent ? event.code : 1006, ready });
+      resolve(event instanceof CloseEvent ? event.code : 1006);
     });
     socket.addEventListener("message", event => {
       if (closed || !(event instanceof MessageEvent) || typeof event.data !== "string") return;
@@ -92,6 +94,7 @@ function connect(options: GatewayOptions): Promise<{ code: number; ready: boolea
               intents: INTENTS,
               properties: { os: process.platform, browser: "dori-tools", device: "dori-tools" },
             });
+            reconnect.identified();
             break;
           }
           case 11: acked = true; break;
@@ -103,7 +106,7 @@ function connect(options: GatewayOptions): Promise<{ code: number; ready: boolea
             if (packet.t === "READY") {
               if (!isId(packet.d.user.id)) throw new Error("Invalid gateway identity");
               clearTimeout(handshake);
-              ready = true;
+              reconnect.ready();
             }
             options.dispatch(packet);
             break;
