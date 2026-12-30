@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from unittest.mock import AsyncMock, patch
 
@@ -2462,6 +2463,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         config["owner_proof"]["gateway_url"] = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/?v=10&encoding=json"
         config["listen"] = dict(connect=0, google=0, discord=0)
         service = gate.Gate(config)
+        service.gateway_refused = "close 4004, the bot token is not accepted"
         seen = asyncio.Event()
         original = service.saw_interaction
         service.saw_interaction = lambda event, app: (original(event, app), seen.set())
@@ -2470,6 +2472,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         hello = await asyncio.wait_for(identified, 5)
         self.assertEqual((hello["op"], hello["d"]["token"], hello["d"]["intents"]), (2, "MTIz.fake.fake", 0))
         await asyncio.wait_for(seen.wait(), 5)
+        self.assertEqual((len(service.gateway_identifies), service.gateway_refused), (1, ""))
         interaction = sent.result()
         self.assertEqual({k: v for k, v in service.taps[interaction].items() if k != "at"},
                          {"user": "1", "kind": 3, "component": 2, "custom_id": "q:Q13:0", "message": CARD,
@@ -2479,6 +2482,73 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("/interactions/" in path for _, path, *_ in self.seen))
         # A different gate instance reading only the private durable state accepts the basis.
         self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 200)
+
+    async def gateway_day(self, session, on_sleep=lambda now: None):
+        """gateway_loop over one virtual day: the session's attempts by time, and what the loop printed."""
+        clock, tries, service = [0.0], [], self.service
+
+        async def sleep(seconds):
+            clock[0] += seconds
+            on_sleep(clock[0])
+            if clock[0] >= 86400:
+                raise asyncio.CancelledError
+
+        async def attempt():
+            tries.append(clock[0])
+            service.gateway_identifies.append(clock[0])
+            await session(len(tries))
+        err = io.StringIO()
+        with (patch.object(gate, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": sleep})),
+              patch.object(gate, "time", SimpleNamespace(monotonic=lambda: clock[0])),
+              patch.object(service, "gateway_session", attempt), contextlib.redirect_stderr(err),
+              self.assertRaises(asyncio.CancelledError)):
+            await service.gateway_loop()
+        return tries, err.getvalue()
+
+    async def test_a_refused_gateway_token_is_tried_slowly_and_told_once(self):
+        async def refused(_):
+            raise gate.GatewayRefused("close 4004, the bot token is not accepted")
+        tries, said = await self.gateway_day(refused)
+        self.assertEqual([b - a for a, b in zip(tries, tries[1:])][:6], [300, 600, 1200, 2400, 3600, 3600])
+        self.assertLess(len(tries), 30)
+        self.assertEqual(said.count("GATE_GATEWAY_REFUSED"), 1)
+        self.assertEqual(self.service.gateway_refused, "close 4004, the bot token is not accepted")
+
+    async def test_only_a_refused_token_asks_for_a_new_token(self):
+        for error, advice in (("close 4004, the bot token is not accepted", "Put a working token"),
+                              ("close 4012, the connection itself is not accepted", "update the gate")):
+            async def refused(_, error=error):
+                raise gate.GatewayRefused(error)
+            with self.subTest(error=error):
+                self.service.gateway_refused = ""
+                self.assertIn(advice, (await self.gateway_day(refused))[1])
+
+    async def test_a_new_token_file_ends_the_refused_wait_at_once(self):
+        token = Path(self.config["owner_proof"]["token_file"])
+
+        async def session(count):
+            if count == 1:
+                raise gate.GatewayRefused("close 4004, the bot token is not accepted")
+            raise asyncio.CancelledError
+        tries, _ = await self.gateway_day(session, lambda now: now == 60 and token.write_text("MTIz.new.token.longer"))
+        self.assertEqual(tries, [0, 60])
+
+    async def test_gateway_sessions_that_keep_ending_stay_far_below_discords_daily_identifies(self):
+        async def ends(_):
+            return  # Discord's reconnect or invalid-session request, right after the identify
+        tries, said = await self.gateway_day(ends)
+        self.assertEqual([b - a for a, b in zip(tries, tries[1:])][:9], [5] * 9)
+        self.assertLess(len(tries), 350)
+        self.assertEqual(said.splitlines()[0].split()[0], "GATE_GATEWAY_THROTTLED")
+        self.assertLess(said.count("GATE_GATEWAY_THROTTLED"), 25)  # once per throttled stretch, not per try
+
+    async def test_a_4004_close_from_discord_is_a_refusal_and_any_other_close_is_not(self):
+        for code, error in ((4004, gate.GatewayRefused), (4014, gate.GatewayRefused), (4000, ConnectionResetError)):
+            writer = AsyncMock(spec=asyncio.StreamWriter)
+            with (self.subTest(code=code), patch.object(gate, "ws_open", return_value=(None, writer)),
+                  patch.object(gate, "ws_read", return_value=(8, code.to_bytes(2, "big") + b"closed")),
+                  self.assertRaises(error)):
+                await self.service.gateway_session()
 
     async def test_calendar_notifications_are_disabled(self):
         status, _ = await self.request(path="/www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all&sendNotifications=true")
@@ -5840,8 +5910,8 @@ class NodeGateTests(unittest.IsolatedAsyncioTestCase):
         self.pc_config["admins"] = [os.getuid()]
         status, body = await self.request("GET", "/_admin/status", proof=False, port="pc")
         self.assertEqual(status, 200)
-        self.assertEqual({k: json.loads(body)[k] for k in ("mode", "token_present")},
-                         {"mode": "forward", "token_present": False})
+        self.assertEqual({k: json.loads(body)[k] for k in ("mode", "token_present", "gateway_refused")},
+                         {"mode": "forward", "token_present": False, "gateway_refused": ""})
         status, body = await self.request(path="/_admin/auth-url", proof=False, port="pc")
         self.assertEqual((status, json.loads(body)["error"]), (409, "keys-on-node"))
 
@@ -5945,6 +6015,7 @@ class NodeGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.state / "google-token.json").read_bytes(), default_before)
         status, content = await self.request("GET", "/_admin/status", proof=False)
         self.assertEqual(json.loads(content)["grants"], {"jobs": {"token_present": True, "scopes": ["openid", send]}})
+        self.assertEqual(json.loads(content)["gateway_refused"], "")
         self.assertNotIn("refresh", content.decode())
 
     async def test_a_null_listener_stays_off(self):

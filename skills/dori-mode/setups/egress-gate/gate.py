@@ -96,6 +96,13 @@ PHONE_HANDOFF = "dori-gate/phone-handoff"
 GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_CAP = 8 * 1024 * 1024
+# Discord's close codes marked "Reconnect: false" (4004 bad token, 4010-4012 shard and API version, 4013/4014 intents):
+# the next try waits 5 min, doubled up to 1 h, or until the token file changes.
+GATEWAY_REFUSED = frozenset({4004, 4010, 4011, 4012, 4013, 4014})
+GATEWAY_REFUSED_WAIT, GATEWAY_REFUSED_WAIT_MAX = 300, 3600
+# Discord allows 1,000 identifies a day over all sessions of a bot, then resets its token: past 10 in an hour the
+# next one waits 5 min.
+GATEWAY_IDENTIFIES_PER_HOUR, GATEWAY_IDENTIFY_WAIT = 10, 300
 ASK_QID = re.compile(r"QG[1-9][0-9]{0,8}")
 ASK_PICK = re.compile(rf"q:({ASK_QID.pattern}):([0-4])")
 # A release-ask card (lead decision 2026-12-09, owner "답을 이렇게 반복하는건 하지마"): the gate marks
@@ -918,6 +925,10 @@ async def tunnel_opening(reader, strict: bool) -> tuple[bytes, str | None]:
         data += chunk
 
 
+class GatewayRefused(Exception):
+    """Discord closed the gateway session with a code that more tries at the same pace cannot fix."""
+
+
 class Refused(Exception):
     """An intentional boundary rejection; never includes upstream text. Status None: a CONNECT tunnel that already
     answered 200, so the refusal is recorded and the tunnel closed with no HTTP reply."""
@@ -1424,6 +1435,8 @@ class Gate:
         self.handoff_lock = asyncio.Lock()
         self.receipt_waits = {}  # (channel, message) -> future set when a receipt for that card is written
         self.gateway_task = None
+        self.gateway_identifies = []  # monotonic times of the last hour's identifies
+        self.gateway_refused = ""  # why Discord refuses the session, for /_admin/status; "" once it is ready
         for name in ("pending", "batches"):
             (self.state / name).mkdir(exist_ok=True, mode=0o700)
             (self.state / name).chmod(0o700)
@@ -2236,21 +2249,59 @@ class Gate:
                 writer.close()
                 await writer.wait_closed()
 
+    def gateway_token_stamp(self) -> tuple[int, int] | None:
+        with contextlib.suppress(OSError):
+            stat = Path(self.config["owner_proof"]["token_file"]).stat()
+            return stat.st_mtime_ns, stat.st_size
+        return None
+
+    def gateway_busy(self) -> bool:
+        """Whether the last hour already held as many identifies as an hour may."""
+        hour_ago = time.monotonic() - 3600
+        self.gateway_identifies = [at for at in self.gateway_identifies if at > hour_ago]
+        return len(self.gateway_identifies) >= GATEWAY_IDENTIFIES_PER_HOUR
+
     async def gateway_loop(self) -> None:
         delay = 5
+        refused_wait = 0
+        throttled = False
         while True:
+            stamp = self.gateway_token_stamp()
+            self.gateway_busy()  # drops the times older than an hour; a refusal skips the check below
             try:
                 await self.gateway_session()
                 delay = 5
+            except GatewayRefused as error:
+                wait = refused_wait = (min(refused_wait * 2, GATEWAY_REFUSED_WAIT_MAX) if self.gateway_refused
+                                       else GATEWAY_REFUSED_WAIT)
+                if not self.gateway_refused:
+                    fix = ("Put a working token in owner_proof.token_file; the gate sees the new file within 30 s, no "
+                           "restart needed." if "4004" in str(error) else "The token is fine: update the gate.")
+                    print(f"GATE_GATEWAY_REFUSED Discord refuses the gate bot's connection ({error}): button presses on "
+                          f"cards do not work until it is fixed. {fix} It also tries again by itself, in 5 minutes and "
+                          "then less often, at least once an hour.", file=sys.stderr, flush=True)
+                self.gateway_refused = str(error)
+                while wait > 0 and self.gateway_token_stamp() == stamp:
+                    await asyncio.sleep(min(wait, 30))
+                    wait -= 30
+                if self.gateway_token_stamp() != stamp:
+                    self.gateway_refused = ""  # a new token starts over: tried now, and told again if it is refused too
+                continue
             except (OSError, ValueError, KeyError, TypeError, UnicodeError, asyncio.IncompleteReadError,
                     asyncio.LimitOverrunError, TimeoutError, ssl.SSLError) as error:
                 print(f"GATE_GATEWAY_DOWN {type(error).__name__}", file=sys.stderr, flush=True)
-            await asyncio.sleep(delay)
+            busy = self.gateway_busy()
+            if busy and not throttled:
+                print(f"GATE_GATEWAY_THROTTLED Discord ended the gate bot's connection {GATEWAY_IDENTIFIES_PER_HOUR} times "
+                      "within an hour, so it is opened again only every 5 minutes: button presses in between do not work. "
+                      "It is back to normal by itself once the connection holds.", file=sys.stderr, flush=True)
+            throttled = busy
+            await asyncio.sleep(GATEWAY_IDENTIFY_WAIT if busy else delay)
             delay = min(delay * 2, 120)
 
     async def gateway_session(self) -> None:
         """One gateway session: identify with no intents (interactions come regardless), heartbeat, record taps.
-        Returns on a reconnect or invalid-session request; raises on a broken connection."""
+        Returns on a reconnect or invalid-session request; raises on a broken connection or a refusal."""
         token = Path(self.config["owner_proof"]["token_file"]).read_text().strip()
         reader, writer = await ws_open(self.config["owner_proof"].get("gateway_url", GATEWAY_URL))
         session_app = None  # None before READY; empty for legacy observations without an app binding
@@ -2268,6 +2319,10 @@ class Gate:
             while True:
                 opcode, payload = await asyncio.wait_for(ws_read(reader), wait)
                 if opcode == 8:
+                    code = int.from_bytes(payload[:2], "big")
+                    if code in GATEWAY_REFUSED:
+                        raise GatewayRefused(f"close {code}, " + ("the bot token is not accepted" if code == 4004
+                                                                  else "the connection itself is not accepted"))
                     raise ConnectionResetError("gateway closed")
                 if opcode == 9:
                     writer.write(ws_frame(10, payload))
@@ -2282,6 +2337,7 @@ class Gate:
                     heart = asyncio.create_task(beat(interval))
                     send(2, {"token": token, "intents": 0,
                              "properties": {"os": "linux", "browser": "dori-gate", "device": "dori-gate"}})
+                    self.gateway_identifies.append(time.monotonic())
                 elif op == 1:
                     send(1, sequence["s"])
                 elif op in {7, 9}:
@@ -2298,6 +2354,7 @@ class Gate:
                         session_app = app
                         self.ask_ready = app == self.config["owner_proof"].get("ask_app_id")
                         print("GATE_GATEWAY_APP " + app, file=sys.stderr, flush=True)
+                    self.gateway_refused = ""
                     print("GATE_GATEWAY_READY", file=sys.stderr, flush=True)
                 elif op == 0 and kind == "INTERACTION_CREATE" and isinstance(event.get("d"), dict):
                     if session_app is not None:
@@ -4160,7 +4217,8 @@ class Gate:
         if self.forwarding():
             if (method, path) == ("GET", "/_admin/status"):
                 return dict(mode="forward", forward=self.config["google_forward"]["unix"], token_present=False,
-                            changes=len(self.records()), denials=len(self.records("denials.jsonl")))
+                            changes=len(self.records()), denials=len(self.records("denials.jsonl")),
+                            gateway_refused=self.gateway_refused)
             raise Refused("keys-on-node", 409)
         if (method, path) == ("GET", "/_admin/status"):
             present = (self.state / "google-token.json").exists()
@@ -4172,7 +4230,7 @@ class Gate:
                     str(json.loads(token_path.read_text()).get("scope", "")).split() if token_path.exists() else []))
             return dict(mode="custody", token_present=present, scopes=info.get("scope", "").split(),
                         grants=grants, changes=len(self.records()), denials=len(self.records("denials.jsonl")),
-                        vault_last_error=getattr(self, "vault_error", ""))
+                        vault_last_error=getattr(self, "vault_error", ""), gateway_refused=self.gateway_refused)
         if (method, path) == ("GET", "/_admin/tokeninfo"):
             return await self.tokeninfo()
         if (method, path) == ("POST", "/_admin/auth-url"):
