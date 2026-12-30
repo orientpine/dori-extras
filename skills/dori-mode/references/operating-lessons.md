@@ -174,7 +174,7 @@ On 2026-10-14 the owner still saw "1" on messages a Dori had read in KakaoTalk, 
 
 On 2026-10-16 a Dori's account was signed in again and a new room appeared: "카카오계정", where KakaoTalk sends account notices. Every mark there ended in `KAKAO_MARKREAD_FAIL`: the account's read mark stayed at the same id while the newest message moved past it, and the watcher retried with a growing backoff without end, so the monitor kept raising an alarm about a room nobody reads. Its CHATONROOM says why: room type `PlusChat` (a KakaoTalk channel, `writable: false`), and the account's own read mark in it unchanged after the watcher's synced marks. That the server ignores NOTIREAD in every channel room is inferred from this one room.
 
-- **Decide by the room's type, not its id.** Types the server keeps no read mark in (`PlusChat`) are skipped, with one `KAKAO_MARKREAD_SKIP` line; the type comes from `chat list` or CHATINFO. Every other room still counts a mark only when the server's read mark reaches the message (#24).
+- **Decide by the room's type, not its id.** Types the server keeps no read mark in (`PlusChat`) are skipped, with one `KAKAO_MARKREAD_SKIP` line; the type comes from `chat list` or CHATINFO. Every other room still counts a mark only when the server shows the room read (#24).
 - **A retry has an end.** Five failed tries at one message give one `KAKAO_MARKREAD_GIVEUP` and stop until a newer message arrives; that point survives a restart. An alarm that repeats with nothing new to say hides the next one that matters.
 
 ## 26. A lane that waits all night runs out of turns of its own

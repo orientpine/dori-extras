@@ -333,7 +333,8 @@ Read this before turning it on:
 - **Platforms.** The commands reach the watcher over a Unix socket (`kakao-watch.sock` in the state directory, mode 0600) on
   Linux and macOS and over a named pipe on native Windows. Where it cannot be opened the watcher does not start and says why
   (`KAKAO_WATCH_OFF its local socket ...`). Linux is what it runs on; the macOS path is the same code, not yet run on a Mac.
-- **After a restriction.** Stop the watcher and wait until KakaoTalk lifts it; start it again only after that, once.
+- **After a restriction.** Stop the watcher and wait until KakaoTalk lifts it. A refused login has left `kakao-auth-expired.json` in the
+  state directory: remove it, or sign in again with `kakao-login.ts`, and then start the watcher once. With that file it stays off.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -380,6 +381,8 @@ Read this before turning it on:
   and a room KakaoTalk refuses (status -401) is given up at once;
   otherwise it is tried again 8 s to 10 min apart and given up after 5 tries until a newer message (`KAKAO_MARKREAD_GIVEUP`). A
   KakaoTalk channel (type `PlusChat`) keeps no read mark: one `KAKAO_MARKREAD_SKIP` line, and it is never marked.
+- **Open chats.** The account joins one in the official app: agent-messenger has no command for it. The server takes a read mark in an
+  open chat (type `OM` or `OD`) only with the room's link id, which is read from CHATINFO; without one nothing is marked.
 - **Sending.** One send at a time, with the pauses above. A send that could not begin before its caller stops waiting,
   or whose caller has ended, is refused (`KAKAO_BUSY`) and never goes out later. A text or file counts only when KakaoTalk answers with a real `log_id`:
   otherwise `KAKAO_SEND_FAILED` or `KAKAO_UPLOAD_FAILED <file>: <reason>; <n> of <m> sent before it` and a non-zero exit. A file may

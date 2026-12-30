@@ -110,7 +110,7 @@ login() {
 }
 
 start() {
-  # watch.log is append-only: only lines written by this start count, and the unit must still be running
+  # an event is a line's second word: a message or a room's name may hold the same words. watch.log is append-only: only lines written by this start count, and the unit must still be running
   local from new
   from=$(($(stat -c %s "$OUT/watch.log") + 1))
   systemctl enable dori-kakao-watch.service
@@ -118,13 +118,13 @@ start() {
   # the watcher itself waits up to 60 s for the login's lock and 60 s for the login
   for _ in $(seq 1 150); do
     new=$(tail -c "+$from" "$OUT/watch.log")
-    if grep -q ' KAKAO_SESSION_UP ' <<< "$new" && systemctl is-active --quiet dori-kakao-watch.service; then
+    if grep -qE '^[^ ]+ KAKAO_SESSION_UP ' <<< "$new" && systemctl is-active --quiet dori-kakao-watch.service; then
       echo "KAKAO_SYSTEM_STARTED"; return 0
     fi
-    if grep -q ' KAKAO_SESSION_WAIT ' <<< "$new" && systemctl is-active --quiet dori-kakao-watch.service; then
-      echo "KAKAO_SYSTEM_WAITING started; $(grep -o 'next login in .*' <<< "$new" | tail -1)"; return 0
+    if grep -qE '^[^ ]+ KAKAO_SESSION_WAIT ' <<< "$new" && systemctl is-active --quiet dori-kakao-watch.service; then
+      echo "KAKAO_SYSTEM_WAITING started; $(sed -nE 's/^[^ ]+ KAKAO_SESSION_WAIT (next login in .*)/\1/p' <<< "$new" | tail -1)"; return 0
     fi
-    if grep -qE ' KAKAO_AUTH_(EXPIRED|WAIT) ' <<< "$new"; then break; fi
+    if grep -qE '^[^ ]+ KAKAO_AUTH_(EXPIRED|WAIT) ' <<< "$new"; then break; fi
     sleep 1
   done
   echo "KAKAO_SYSTEM_START_FAIL no login was taken from this start ($OUT/watch.log)" >&2

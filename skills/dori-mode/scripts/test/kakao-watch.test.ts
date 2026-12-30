@@ -37,14 +37,15 @@ test.skipIf(process.platform === "win32")("proofs use only messages received by 
       const push = w.lines.push.bind(w.lines);
       w.lines.push = (...l) => (l.some((x) => x.startsWith("KAKAO_MSG")) && done(), push(...l));
     });
-    k.arrive("100", received);
+    k.arrive("100", received); // before the login or after it: taken in once either way
     await taken;
     expect(await query("6")).toEqual({ found: true, chat: "100", log: "6", author_id: "1",
       author_kind: "owner", sent_at: received.sent_at, quoted: true, mentions_self: false });
     expect(lines).toEqual([`KAKAO_PROOF_READY ${name}`]);
   } finally {
     listener.stop(true);
-    w.stop();
+    await w.quit();
+    await w.idle();
   }
 });
 

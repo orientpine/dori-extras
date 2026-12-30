@@ -56,6 +56,7 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
   const calls: string[] = [];
   const read: Record<string, string> = {};
   const types: Record<string, string> = {};
+  const links: Record<string, unknown> = {}; // an open chat's link id as CHATINFO gives it
   const dropMarks: Record<string, number> = {};
   const failPages: Record<string, number> = {}; // that many requests for a room's messages fail
   const failed = (id: string) => {
@@ -89,7 +90,7 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
       wire("CHATINFO");
       if (shut.has(String(c))) return { statusCode: 0, body: { status: -401 } };
       const unread = (rooms[String(c)] ?? []).filter((m) => BigInt(m.log_id) > BigInt(read[String(c)] ?? "0")).length;
-      return { statusCode: 0, body: { chatInfo: { type: types[String(c)] ?? "MultiChat", li: 77, newMessageCount: unread, lastLogId: Number(last(String(c))) } } };
+      return { statusCode: 0, body: { chatInfo: { type: types[String(c)] ?? "MultiChat", li: links[String(c)] ?? 77, newMessageCount: unread, lastLogId: Number(last(String(c))) } } };
     },
   };
   const client = (): SessionClient => {
@@ -166,7 +167,7 @@ export const fakeKakao = (rooms: Record<string, Msg[]>, logins: (Error | "taken"
     };
   };
   return {
-    client, calls, at, types, dropMarks, failPages, line, next, shut, rooms,
+    client, calls, at, types, links, dropMarks, failPages, line, next, shut, rooms,
     marks: () => calls.filter((c) => c.startsWith("NOTIREAD")).map((c) => c.slice(9)),
     clock: (f: () => number) => {
       now = f;

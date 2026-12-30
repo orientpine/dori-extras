@@ -824,13 +824,19 @@ def log_mark(root: Path) -> tuple[int, int]:
     return st.st_size, st.st_ino
 
 
+def said(events: str, log: bytes) -> bool:
+    """Whether one of these events is in the log: at the start of a line, after its time. A message or a room's name may
+    hold the same words further in."""
+    return re.search(rf"(?m)^(?:\S+ )?(?:{events})\b".encode(), log) is not None
+
+
 def watcher_up(root: Path, ids: Ids, run: Callable[..., subprocess.CompletedProcess], mark: tuple[int, int]) -> bool:
     """Restart only dori-kakao-watch; up = active, and after `mark` (size, inode) of its log its login was taken or waits
     its turn. One that has stopped itself for its login (KAKAO_AUTH_*) is up too: no other tree would log in better, and the
     line says it. A release from before the one login prints only KAKAO_PROOF_READY. A log that shrank or is another file
     (rotated during the restart) is read from its start."""
-    signs = ((b"KAKAO_SESSION_UP", b"KAKAO_SESSION_WAIT", b"KAKAO_AUTH_EXPIRED", b"KAKAO_AUTH_WAIT") if (root / WATCH_SRC / WATCH_PARTS[0]).exists()
-             else (b"KAKAO_PROOF_READY",))
+    signs = ("KAKAO_SESSION_UP|KAKAO_SESSION_WAIT|KAKAO_AUTH_EXPIRED|KAKAO_AUTH_WAIT"
+             if (root / WATCH_SRC / WATCH_PARTS[0]).exists() else "KAKAO_PROOF_READY")
     if run(["/usr/bin/systemctl", "restart", WATCH_UNIT]).returncode != 0:
         return False
     end = time.monotonic() + 150  # the watcher itself waits up to 60 s for the login's lock and 60 s for the login
@@ -839,7 +845,7 @@ def watcher_up(root: Path, ids: Ids, run: Callable[..., subprocess.CompletedProc
             st = os.fstat(log.fileno())
             log.seek(mark[0] if st.st_ino == mark[1] and st.st_size >= mark[0] else 0)
             seen = log.read()
-        if any(sign in seen for sign in signs) and run(["/usr/bin/systemctl", "is-active", "--quiet", WATCH_UNIT]).returncode == 0:
+        if said(signs, seen) and run(["/usr/bin/systemctl", "is-active", "--quiet", WATCH_UNIT]).returncode == 0:
             return True
         time.sleep(1)
     return False
@@ -915,7 +921,7 @@ def redeploy_watcher(root: Path, ids: Ids, stage: Path, run: Callable[..., subpr
             log.seek(mark[0] if st.st_ino == mark[1] and st.st_size >= mark[0] else 0)
             seen = log.read()
         # not every KAKAO_AUTH_ line: REFRESHED and RESUMED say that it goes on
-        if b"KAKAO_AUTH_EXPIRED" in seen or b"KAKAO_AUTH_WAIT" in seen:
+        if said("KAKAO_AUTH_EXPIRED|KAKAO_AUTH_WAIT", seen):
             say(f"NOTE the watcher runs but has stopped itself for its login: see KAKAO_AUTH_ in /{WATCH_LOG}")
         say(f"PASS watcher on this tree (tree sha256 {pinned[:12]}, was {old[:12]}): only {WATCH_UNIT} restarted, "
             f"active, proof socket answers, mentions_self on a fake name-call; old tree kept at /{WATCH_BACKUP}")

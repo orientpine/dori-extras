@@ -102,8 +102,8 @@ test("the watcher as a process: off without an id; one login serves commands of 
     expect(holdKakaoLock(join(dir, "am", "kakao.lock"))).toBeUndefined();
   } finally {
     w.kill();
+    await w.exited;
   }
-  await w.exited;
   expect((await command("message", "send", "100", "late")).code).toBe(3);
   const free = holdKakaoLock(join(dir, "am", "kakao.lock"));
   expect([calls().filter((l) => l === "login").length, free === undefined]).toEqual([1, false]);
