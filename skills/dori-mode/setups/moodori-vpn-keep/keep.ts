@@ -737,8 +737,11 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     ...(o.onDemand ? { logins: {
       read: () => {
         if (!existsSync(loginsFile)) return undefined;
-        try { return JSON.parse(readFileSync(loginsFile, "utf8")) as LoginDay; }
-        catch { log(`LOGIN_COUNT_UNREADABLE ${loginsFile}`); return undefined; }
+        try {
+          const l = JSON.parse(readFileSync(loginsFile, "utf8")) as LoginDay;
+          if (typeof l.day === "string" && Number.isInteger(l.count) && l.count >= 0) return l;
+          throw new Error("shape");
+        } catch { log(`LOGIN_COUNT_UNREADABLE ${loginsFile}`); return undefined; }
       },
       // whole or not at all: a file cut short would start the day's count again
       write: (day: LoginDay) => {
@@ -952,7 +955,7 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
           // only when a login may follow: a need left from an ask outside the window or under a pause would log in later,
           // with nobody waiting
           if (asked && !state.stopped && nowMs >= restUntil && inWindowOrGranted(r.now(), o, deps.granted) && !(await deps.paused())) (deps.markNeed ?? markNeed)(nowMs);
-          const need = (deps.needed ?? needed)(nowMs);
+          const need = (deps.needed ?? needed)(r.now().getTime());
           if (need && (asked || !wasNeeded) && nowMs >= restUntil) nextTick = 0;
           wasNeeded = need;
           await check();

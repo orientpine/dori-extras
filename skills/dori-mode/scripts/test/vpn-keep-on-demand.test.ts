@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keepRun, keepTick, type LoginDay, onDemandRead } from "../../setups/moodori-vpn-keep/keep.ts";
+import { keepRun, keepTick, type LoginDay, onDemandRead, realDeps } from "../../setups/moodori-vpn-keep/keep.ts";
 import { markNeed, NEED_MS, needed, needVpn } from "../../setups/moodori-vpn-keep/vault-edge.ts";
 import { BASE, deps, MON_10_KST, options } from "./fixtures/vpn-keep.ts";
 
@@ -11,7 +11,7 @@ const MON_08_KST = MON_10_KST.getTime() - 120 * MIN;
 
 // The first three hours of a virtual workday, from 08:00 KST, of the real keepRun against a fake PC whose VPN the company ends 30 min after
 // each login. jobs: minutes after 08:00 at which a timer asks keeper.sso; ownerUp: when the owner himself is connected.
-const morning = async (over: Record<string, unknown>, jobs: readonly number[], opts: { ownerUp?: readonly [number, number]; login?: string; slowLogin?: true } = {}) => {
+const morning = async (over: Record<string, unknown>, jobs: readonly number[], opts: { ownerUp?: readonly [number, number]; login?: string; slowLogin?: true; notSent?: true } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "vpn-on-demand-"));
   const cfg = join(dir, "vpn-keep.json"), sso = join(dir, "sso-request"), result = join(dir, "sso-result");
   writeFileSync(cfg, JSON.stringify({ ...BASE, ...over, pauseFile: join(dir, "pause"), inbox: join(dir, "inbox.jsonl") }));
@@ -23,7 +23,7 @@ const morning = async (over: Record<string, unknown>, jobs: readonly number[], o
     state: async () => (t < upUntil || (opts.ownerUp && minute() >= opts.ownerUp[0] && minute() < opts.ownerUp[1]) ? "UP" : "DOWN"),
     link: async () => (t < upUntil ? { up: true, at: t } : { up: false, why: "down" }),
     login: async () => {
-      sent = true; vpnLogins.push(Math.floor(minute()));
+      sent = !opts.notSent; vpnLogins.push(Math.floor(minute()));
       if (opts.slowLogin) { t += 5 * MIN; rmSync(sso, { force: true }); } // the asker timed out and took its request back
       if (!opts.login) upUntil = t + 30 * MIN;
       return opts.login ?? "OK";
@@ -77,6 +77,28 @@ test.skipIf(process.platform === "win32")("on demand a morning nobody asks has n
 test.skipIf(process.platform === "win32")("on demand a login the portal refuses still stops the keeper for every later ask", async () => {
   const day = await morning({ onDemand: true }, [10, 60, 150], { login: "FAIL dialog" });
   expect([day.vpnLogins, day.ssoLogins]).toEqual([[10], []]);
+});
+
+test.skipIf(process.platform === "win32")("on demand a new ask does not cut the rest after failed rounds short", async () => {
+  const day = await morning({ onDemand: true }, [10, 15], { login: "no login page", notSent: true });
+  // three rounds a minute apart, then 15 min of rest; the ask at 15 falls into it
+  expect([...new Set(day.vpnLogins)].filter((m) => m < 27)).toEqual([10, 11, 12]);
+  expect(day.printed.some((l) => l.startsWith("GIVEUP after 3 fails"))).toBe(true);
+});
+
+test("the day's login count is kept on disk, and a file that is no count is said and not counted with", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vpn-logins-"));
+  const file = join(dir, "vpn-logins.json");
+  const store = realDeps(options({ onDemand: true, pauseFile: join(dir, "pause") })).logins!;
+  expect(store.read()).toBeUndefined();
+  store.write({ day: "2026-11-02", count: 3 });
+  store.write({ day: "2026-11-02", count: 4 });
+  expect([store.read(), existsSync(`${file}.new`)]).toEqual([{ day: "2026-11-02", count: 4 }, false]);
+  for (const bad of ['{"day":"2026-11-02","count":"5"}', '{"day":', "null"]) {
+    writeFileSync(file, bad);
+    expect(store.read()).toBeUndefined();
+  }
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test.skipIf(process.platform === "win32")("on demand no company sign-in follows for an asker who gave up during the VPN login", async () => {
@@ -160,6 +182,10 @@ test.skipIf(process.platform === "win32")("a read marks the need for 20 minutes 
   expect([looks, needed(t, path, none), needed(t + NEED_MS, path, none), needed(t + NEED_MS, path, () => true)]).toEqual([4, true, false, true]);
   expect(await needVpn(() => { throw new Error("no ready file"); }, async (ms) => { t += ms; }, () => t, path)).toBe(false);
   expect(readFileSync(path, "utf8")).toMatch(/^\d{13}\n$/);
+  markNeed(t + 5, path); // marked a moment after the keeper looked at the clock
+  expect(needed(t, path, none)).toBe(true);
+  chmodSync(path, 0o644);
+  expect(needed(t, path, none)).toBe(false);
   markNeed(t + 60 * MIN, path); // further ahead than any need reaches
   expect(needed(t, path, none)).toBe(false);
   rmSync(dir, { recursive: true, force: true });

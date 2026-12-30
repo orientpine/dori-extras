@@ -127,7 +127,8 @@ export function markNeed(nowMs: number, path = needPath): void {
 }
 export function needed(nowMs: number, path = needPath, grant: (nowMs: number) => boolean = granted): boolean {
   const until = grantUntil(path, st => st.uid === process.geteuid?.() && (st.mode & 0o777) === 0o600 && st.nlink === 1);
-  return until > nowMs && until - nowMs <= NEED_MS || grant(nowMs);
+  // a minute of slack: the need may be marked just after the caller looked at the clock
+  return until > nowMs && until - nowMs <= NEED_MS + 60_000 || grant(nowMs);
 }
 // A read's first step on demand: say that the VPN is needed, then wait until the keeper publishes a usable session.
 // False when that does not come.
