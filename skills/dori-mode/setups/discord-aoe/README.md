@@ -452,6 +452,8 @@ tokens are in `dori.env`, so the monitor can be armed before the owner has insta
   found by a WebSocket ping every 30 s: no frame and no pong since the last one prints `SLACK_WATCH_STALE ...` and
   opens a new one. A connection that cannot be opened is `SLACK_CONNECT_FAIL`, and an `auth.test` that fails at start
   (Slack or the network down) is `SLACK_AUTH_FAIL`; both are retried from 1 s up to every 60 s instead of exiting.
+  When Slack refuses the tokens (revoked, app removed) the watcher says so once (`SLACK_REFUSED ...` and one
+  `slack-refused` inbox row with what to do) and tries again after 5 min, then less often, at least once an hour (`SLACK_STILL_REFUSED`, which no filter takes).
 - **Messages.** A person's message (plain, `thread_broadcast` or `file_share`) becomes one inbox row. Bot messages,
   the app's own, edits and deletes are not taken in. A mention in a channel arrives twice (`app_mention` and
   `message.channels`) and Slack retries an envelope it thinks was lost: each message is taken in once.
@@ -653,7 +655,7 @@ In the Dori's own session, arm these as persistent monitors (`references/setup.m
 | lane sweeps | `tail -n 0 -F ~/.dori/dori-lanes.log` | `LANE_\|HOST_GUARD ALERT\|HOST_GUARD HEAVY_OUTSIDE\|NUDGED\|NO-REPORT\|FAIL\|NOT_SUBMITTED` |
 | listener health | `tail -n 0 -F ~/.dori/inbound.log ~/.dori/session-watch.log` | `LISTENER_REFUSED\|_FAIL\|SESSION-WATCH-FAIL` |
 | KakaoTalk (only with `DORI_KAKAO_SELF_ID`) | `PATH=/absolute/node/bin:$PATH bun <fork>/skills/dori-mode/setups/discord-aoe/kakao-watch.ts` | `KAKAO_(MSG\|NEW_ROOM\|WATCH_OFF\|AUTH_EXPIRED\|[A-Z_]*FAIL)` |
-| Slack as a bot (only with `DORI_SLACK_APP_TOKEN`, or `--wait` until it is set) | `bun <fork>/skills/dori-mode/setups/discord-aoe/slack-watch.ts --wait` | `SLACK_(MSG\|WATCH_OFF\|WATCH_READY\|[A-Z_]*FAIL)` |
+| Slack as a bot (only with `DORI_SLACK_APP_TOKEN`, or `--wait` until it is set) | `bun <fork>/skills/dori-mode/setups/discord-aoe/slack-watch.ts --wait` | `SLACK_(MSG\|REFUSED\|WATCH_OFF\|WATCH_READY\|[A-Z_]*FAIL)` |
 
 `DISCORD_LISTENER_CLOSED` alone is not worth a ping: the gateway asks for reconnects several times a day. Only alert when no `DISCORD_LISTENER_READY` follows within a minute.
 

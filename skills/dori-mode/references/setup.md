@@ -100,7 +100,7 @@ Arm these as persistent monitors in your own session:
 | freshness | `dori freshness --loop 5` | `^(NUDGED\|NUDGE-FAILED\|NO-REPORT\|STUCK\|RESEARCH_NOT_STARTED)` |
 | Slack inbound (Slack only) | `dori inbound slack --loop 1` | `^INBOUND` |
 | Telegram inbound (Telegram only) | `DORI_TELEGRAM_TOKEN=… DORI_TELEGRAM_OWNER_ID=… dori inbound telegram --loop 1` | `^INBOUND` |
-| Slack as a bot (Socket Mode, `setups/discord-aoe/slack-watch.ts`) | `bun <fork>/skills/dori-mode/setups/discord-aoe/slack-watch.ts --wait` | `SLACK_(MSG\|WATCH_OFF\|WATCH_READY\|[A-Z_]*FAIL)` |
+| Slack as a bot (Socket Mode, `setups/discord-aoe/slack-watch.ts`) | `bun <fork>/skills/dori-mode/setups/discord-aoe/slack-watch.ts --wait` | `SLACK_(MSG\|REFUSED\|WATCH_OFF\|WATCH_READY\|[A-Z_]*FAIL)` |
 | presence (optional) | `dori presence slack` or `dori presence discord` | `^PRESENCE_READY` |
 
 ## 6. First look around
