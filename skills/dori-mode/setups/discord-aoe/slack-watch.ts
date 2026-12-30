@@ -234,7 +234,8 @@ const REFUSED_WAIT_MS = 5 * 60_000;
 const REFUSED_WAIT_MAX_MS = 60 * 60_000;
 
 // How long to wait after a refusal (5 min, doubled up to 1 h, so a repaired app comes back by itself), undefined for any
-// other failure; tell runs once per run of refusals, with what happened and what to do.
+// other failure; tell runs once per run of refusals, with what happened and what to do. The line for each later try
+// (stillRefused) is one the monitor filter does not take.
 export const refusals = (tell: (note: string) => void) => {
   let n = 0;
   return {
@@ -249,6 +250,8 @@ export const refusals = (tell: (note: string) => void) => {
     },
   };
 };
+
+const stillRefused = (e: unknown, ms: number): string => `SLACK_STILL_REFUSED ${e instanceof Error ? e.message : String(e)}, next try in ${ms / 60_000} min`;
 
 // Socket Mode until stopped: open a connection URL, ack every envelope at once, hand events_api payloads on, and on a
 // disconnect message or a closed socket open a fresh URL (Slack refreshes connections every few hours). A connection
@@ -267,7 +270,8 @@ export const runSocket = async (deps: SocketDeps, stop: { stopped: boolean } = {
       url = await deps.connect();
     } catch (e) {
       const refused = deps.refused?.wait(e);
-      deps.log(`SLACK_CONNECT_FAIL ${e instanceof Error ? e.message : String(e)}, retry in ${(refused ?? wait) / 1000}s`);
+      deps.log(refused === undefined ? `SLACK_CONNECT_FAIL ${e instanceof Error ? e.message : String(e)}, retry in ${wait / 1000}s` : stillRefused(e, refused));
+      if (stop.stopped) return;
       await deps.sleep(refused ?? wait);
       wait = Math.min(wait * 2, 60_000);
       continue;
@@ -349,11 +353,12 @@ const slackCall = (api: string, token: string) => async (method: string, params:
 const readThreads = (file: string) => async (): Promise<readonly LedgerThread[]> => (existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as LedgerThread[]) : []);
 
 export const startWatch = async (o: SlackWatchOptions, log: (line: string) => void, stop: { stopped: boolean } = { stopped: false }, pingMs = 30_000, reactMs = 3000, sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms)): Promise<void> => {
+  let notices = 0;
   const refused = refusals((note) => {
     const ts = new Date().toISOString();
     log(`SLACK_REFUSED ${note}`);
     try {
-      appendInboxRow(o.inbox, { ts, id: `slack-refused-${ts}`, kind: "slack-refused", content: note });
+      appendInboxRow(o.inbox, { ts, id: `slack-refused-${ts}-${++notices}`, kind: "slack-refused", content: note });
     } catch (e) {
       log(`SLACK_REFUSED_NOTICE_FAIL ${o.inbox} ${e instanceof Error ? e.message : String(e)}`); // the watcher goes on
     }
@@ -367,7 +372,7 @@ export const startWatch = async (o: SlackWatchOptions, log: (line: string) => vo
       refused.over(); // the bot token works; the app token is told on its own
     } catch (e) {
       const refusedMs = refused.wait(e);
-      log(`SLACK_AUTH_FAIL ${e instanceof Error ? e.message : String(e)}, retry in ${(refusedMs ?? wait) / 1000}s`);
+      log(refusedMs === undefined ? `SLACK_AUTH_FAIL ${e instanceof Error ? e.message : String(e)}, retry in ${wait / 1000}s` : stillRefused(e, refusedMs));
       if (stop.stopped) return;
       await sleep(refusedMs ?? wait);
     }
