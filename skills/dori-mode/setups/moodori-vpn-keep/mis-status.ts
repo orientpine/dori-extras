@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { run } from "../../scripts/src/run.ts";
-import { keepConfig, PORTAL_MAIN, realDeps, stopTunnel, type Tunnel, vaultReadAllowed } from "./keep.ts";
+import { keepConfig, PORTAL_MAIN, onDemandRead, realDeps, stopTunnel, type Tunnel, vaultReadAllowed } from "./keep.ts";
 import { askKeeperSso, lockPath, pageSocket, socketPath, SSO_WAIT_MS, tryEdgeLock } from "./vault-edge.ts";
 
 const states = ["draft", "pending", "in_progress", "completed", "returned", "withdrawn"] as const;
@@ -35,7 +35,7 @@ export type Load = { sleep: (ms: number) => Promise<void>; end: number };
 // clipped to that end and refused after it, so past it only the tab close (2 s)
 // remains. A read that meets MIS's sign-in gets one READ_MS for the portal's MIS launch
 // (and one more if it first asks the keeper's SSO login) and one for the second read;
-// the request's timeout (210 s) covers them and that wait (vault-edge.ts SSO_WAIT_MS).
+// the request's timeout (2700 s) covers them, that wait (vault-edge.ts SSO_WAIT_MS) and, on demand, those for the VPN.
 const READ_MS = 20_000;
 
 const AUTH = "owner_auth_required";
@@ -738,12 +738,13 @@ if (import.meta.main) {
     const tunnel: Tunnel = {};
     const d = realDeps(c.options, (args, opts) => run(args, { ...opts, timeoutMs: 3500 }), undefined, tunnel, undefined, socketPath);
     const allowed = () => vaultReadAllowed(c.options, new Date());
+    const fresh = () => { budget.end = Date.now() + READ_MS; }; // no wait is the read's time
     // tunnel only; never launch Edge, submit credentials or retry login
     const inEdge = <T>(use: () => Promise<T>) => guardedRead(lockPath, allowed, d.state, async () => {
       try { await d.ensureAgents("existing-edge"); return await use(); } finally { await stopTunnel(tunnel); }
     });
-    const answer = await readViaPortal(() => inEdge(read), () => inEdge(() => misLaunch(socketPath, budget)),
-      () => askKeeperSso((ms) => Bun.sleep(ms), SSO_WAIT_MS), () => { budget.end = Date.now() + READ_MS; });
+    const answer = await readViaPortal(() => onDemandRead(c.options, allowed, fresh, () => inEdge(read)), () => onDemandRead(c.options, allowed, fresh, () => inEdge(() => misLaunch(socketPath, budget)), undefined, { once: true }),
+      () => askKeeperSso((ms) => Bun.sleep(ms), SSO_WAIT_MS), fresh);
     console.log(JSON.stringify(answer));
   } catch (err) {
     const reason = err instanceof Error && ["keeper_busy", "vpn_unavailable", AUTH].includes(err.message) ? err.message : "unavailable";

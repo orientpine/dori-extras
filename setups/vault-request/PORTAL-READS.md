@@ -37,8 +37,8 @@ page other than the exact URL that persists for 4 polls (a short SSO hop that re
 is tolerated), a password field, any JavaScript dialog and an HTTP 401/407 on the page
 end the read with `owner_auth_required` and close the tab. The read types, clicks and
 submits nothing. As for MIS, a read that meets the sign-in asks the keeper once for its
-company SSO login and, only on `ok`, reads once more (the requests' `timeout` is 160 s
-for that). Pages the SSO login does not open, such as IRIS pages that need the owner's
+company SSO login and, only on `ok`, reads once more (the requests' `timeout` is 2700 s
+for that and, on demand, the waits for the VPN). Pages the SSO login does not open, such as IRIS pages that need the owner's
 certificate or simple authentication, still answer `owner_auth_required` until he signs
 in himself in that Edge.
 
