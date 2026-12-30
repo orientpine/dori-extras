@@ -3,7 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { basename } from "node:path";
 
 export type Ref = { readonly runtime: "herdr" | "hc"; readonly id: string };
-export type Probe = { readonly alive: boolean; readonly cwd?: string };
+export type Probe = { readonly alive: boolean; readonly cwd?: string; readonly pid?: number };
 type Reply = { readonly code: number; readonly stdout: string; readonly stderr: string };
 export type Run = (argv: readonly string[]) => Promise<Reply>;
 type Env = Readonly<Record<string, string | undefined>>;
@@ -96,7 +96,10 @@ export function runtime(run: Run, env: Env, home: string) {
     const configured = name((env["DORI_AGENT_CMD"] ?? "omo").trim().split(/\s+/)[0]);
     const app = name(executable);
     if (/^(idle|working|blocked|error|done)$/.test(word ?? "") ||
-      (configured && (app === configured || app.startsWith(`${configured}-`)))) return { alive: true, cwd };
+      (configured && (app === configured || app.startsWith(`${configured}-`)))) {
+      const pid = foreground["pid"];
+      return { alive: true, cwd, pid: typeof pid === "number" ? pid : undefined };
+    }
     throw new Error("hc foreground is not a recognized agent or shell");
   };
 
