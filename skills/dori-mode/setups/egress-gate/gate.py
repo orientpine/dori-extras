@@ -1656,7 +1656,7 @@ class Gate:
             self.response_head(writer, response)
             while chunk := await asyncio.to_thread(response.read, 65536):
                 writer.write(chunk)
-                await writer.drain()
+                await answered(writer)
         finally:
             connection.close()
 
@@ -5125,7 +5125,8 @@ class Gate:
                 payload["message"] = "Mail goes through the owner's approval card."
             if error.reason == "url-without-source":
                 payload["message"] = WEB_NO_SOURCE
-            await reply(writer, error.status, json_bytes(payload))
+            with contextlib.suppress(ClientGone):  # the refusal is recorded already
+                await reply(writer, error.status, json_bytes(payload))
         except ClientGone:
             self.deny(uid, port, method, target, "client-gone")
         except (OSError, ValueError, KeyError, TypeError, UnicodeError, http.client.HTTPException,
