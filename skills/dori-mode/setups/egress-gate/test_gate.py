@@ -6101,6 +6101,47 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(gate.proc_address("::1"), "00000000000000000000000001000000")
 
 
+class NodeTunnelTests(unittest.TestCase):
+    """node-tunnel.sh against a fake ssh and a fake clock (its date and sleep come from PATH)."""
+
+    def run_tunnel(self, lasts):
+        """Each ssh run lasts that many seconds; the waits between them and what the script said."""
+        with tempfile.TemporaryDirectory(prefix="dori-node-tunnel-") as root:
+            root = Path(root)
+            (root / "clock").write_text("1000")
+            (root / "lasts").write_text("".join(f"{n}\n" for n in lasts))
+            fakes = {"date": 'cat "$D/clock"', "sleep": 'echo "$1" >> "$D/waits"; echo $(($(cat "$D/clock") + $1)) > "$D/clock"',
+                     "ssh": 'echo "$*" >> "$D/args"; n=$(head -n 1 "$D/lasts"); sed -i 1d "$D/lasts"\n'
+                            '[ -n "$n" ] || { kill "$PPID"; exit 0; }\necho $(($(cat "$D/clock") + n)) > "$D/clock"; exit 255'}
+            for name, body in fakes.items():
+                (root / name).write_text("#!/bin/sh\n" + body.replace("\\n", "\n") + "\n")
+                (root / name).chmod(0o755)
+            done = subprocess.run(["/bin/sh", str(Path(__file__).resolve().parent / "node-tunnel.sh"), "-N", "node"], capture_output=True, text=True,
+                                  timeout=30, env={"PATH": f"{root}:/usr/bin:/bin", "D": str(root), "NODE_TUNNEL_SSH": str(root / "ssh")})
+            self.assertEqual((done.returncode, set((root / "args").read_text().splitlines())), (0, {"-N node"}))
+            return [int(n) for n in (root / "waits").read_text().split()], done.stderr
+
+    def test_a_node_that_refuses_the_key_is_tried_ever_less_often_and_told_once(self):
+        waits, said = self.run_tunnel([1] * 14)
+        self.assertEqual(waits[:13], [5, 5, 5, 5, 5, 10, 20, 40, 80, 160, 300, 300, 300])
+        self.assertEqual(said.count("GATE_NODE_TUNNEL_SLOW"), 1)
+
+    def test_a_tunnel_that_ran_comes_back_after_five_seconds_however_often_it_dropped_before(self):
+        waits, said = self.run_tunnel([1] * 8 + [3600] * 8)
+        self.assertEqual(waits[8:16], [5] * 8)
+        self.assertEqual(said.count("GATE_NODE_TUNNEL_SLOW"), 1)
+
+    def test_the_unit_runs_the_script_with_the_same_ssh_arguments(self):
+        unit = (Path(__file__).resolve().parent / "systemd/dori-gate-node-tunnel.service").read_text()
+        self.assertIn("ExecStart=/opt/dori-gate/node-tunnel.sh -N -F none -i /var/lib/dori-gate/node-tunnel-key", unit)
+        self.assertLess(int(re.search(r"-o ConnectTimeout=(\d+)", unit)[1]), 60)
+
+    def test_a_node_that_is_off_and_never_answers_counts_as_a_short_run(self):
+        waits, said = self.run_tunnel([20] * 9)
+        self.assertEqual(waits[:9], [5, 5, 5, 5, 5, 10, 20, 40, 80])
+        self.assertEqual(said.count("GATE_NODE_TUNNEL_SLOW"), 1)
+
+
 class AnswerUnitTests(unittest.TestCase):
     def render(self, **worker):
         """The rendered worker unit's lines, or None when the renderer refused."""

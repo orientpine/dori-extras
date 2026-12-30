@@ -841,7 +841,8 @@ port stay local and unchanged. It parks nothing and runs no approval poller. `/_
 <reason>`, exit 3) while its state still holds `*-token.json` or `client_secret.json`, an open card in
 `pending/`, or the config still has `vault`, `grants` or `token_clients`: move those first.
 
-The socket comes from `systemd/dori-gate-node-tunnel.service` (`ssh -N -L <socket>:127.0.0.1:3129`, as
+The socket comes from `systemd/dori-gate-node-tunnel.service` (`node-tunnel.sh`, copied to `/opt/dori-gate/`, runs
+`ssh -N -L <socket>:127.0.0.1:3129` and, when it keeps ending at once, tries it less often, at least every 5 min; as
 the gate user, its own key `/var/lib/dori-gate/node-tunnel-key` and a pinned `node-known-hosts`; the
 socket is 0600) plus the drop-in `systemd/dori-gate.service.d/forward.conf`. On the node, a relay account
 with one authorized_keys line that allows only this forward:
