@@ -300,6 +300,14 @@ An observed live lead clears the outage. The keeper opens only the lead, not the
 With `KEEPER_FORK_CONFIG` set to the fork's `config.json`, every live check and every start sets its `leadPane`
 to the registered lead (only that key; atomic, mode kept) and prints `KEEPER_LEADPANE <old> -> <new>` when it moved.
 
+A live lead whose every model call fails still has a healthy terminal. For an HC lead on Linux each check also reads the
+end of the omo session the lead has open now (`session-holders/<session>/<pid>.json` under `KEEPER_SESSIONS`, default
+`~/.omo/agent/sessions`; not the launch arguments). After 3 or more assistant turns in a row that ended in an error it
+prints `KEEPER_STALLED since <UTC timestamp>` instead of `KEEPER_OK`. With `KEEPER_OWNER_POST` set to a script called as
+`bun <script> lead-stall --text-file <file>`, the owner gets one line when that starts and one when the lead answers
+again (`KEEPER_TOLD_OWNER`; `lead-stall.json` keeps the episode, a failed post is tried again at the next check). The
+keeper does not restart the lead or change its model. `KEEPER_SESSION_UNKNOWN` means that session could not be found.
+
 Use the same `DORI_AGENT_CMD`, `DORI_CMD`, and `DORI_PROMPTS_DIR` overrides as the original `dori up`, if any.
 Set `DORI_HERDR_SESSION` or `HC_SESSION` to select the same runtime instance when applicable. Set `KEEPER_CWD`
 to the original lead's working directory for unattended recovery; otherwise the keeper uses the directory

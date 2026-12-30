@@ -1,10 +1,12 @@
 import {
   chmodSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { isShadow } from "../inbox/contract.ts";
 import { parseRef, record, refText, runtime } from "./runtime.ts";
 import type { Ref, Run } from "./runtime.ts";
+import { lastTurns, liveSession, stallNews } from "./stall.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 type Check = {
@@ -129,6 +131,35 @@ function leadLaunch(env: Env, home: string, cli: string) {
   return { rendered, agent };
 }
 
+/**
+ * A live lead whose every model call fails looks healthy to the probe. Prints KEEPER_STALLED instead of KEEPER_OK then,
+ * and with KEEPER_OWNER_POST set tells the owner once when it starts and once when the lead answers again.
+ */
+async function watchAnswers(env: Env, run: Run, pid: number, stateDir: string, shadow: boolean, print: (line: string) => void) {
+  const session = liveSession(env["KEEPER_SESSIONS"] || join(homedir(), ".omo/agent/sessions"), pid);
+  if (!session) {
+    print(`KEEPER_SESSION_UNKNOWN pid=${pid}: cannot tell whether the lead answers`);
+    print("KEEPER_OK");
+    return;
+  }
+  const mark = resolve(stateDir, "lead-stall.json");
+  const told = record(readJson(mark))?.["since"];
+  if (told !== undefined && !integer(told)) throw new Error("invalid lead-stall.json");
+  const { episode, text } = stallNews(lastTurns(session), told);
+  print(episode === undefined ? "KEEPER_OK" : `KEEPER_STALLED since ${date(episode)}`);
+  const post = env["KEEPER_OWNER_POST"];
+  if (!text || !post || shadow) return;
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const file = resolve(stateDir, "lead-stall.txt");
+  writeFileSync(file, text, { mode: 0o600 });
+  // Marked only after the post: a failed one is tried again at the next check, with the same text.
+  const sent = await run(["bun", post, "lead-stall", "--text-file", file]);
+  if (sent.code !== 0) throw new Error(`KEEPER_OWNER_POST exited ${sent.code}`);
+  if (episode === undefined) rmSync(mark, { force: true });
+  else writeFileSync(mark, JSON.stringify({ since: episode }) + "\n", { mode: 0o600 });
+  print(`KEEPER_TOLD_OWNER ${episode === undefined ? "answering again" : "stalled"}`);
+}
+
 export async function check({ env, run, now, print, dryRun, liveAgentsIn = procAgentsIn }: Check): Promise<void> {
   const homeSetting = env["DORI_HOME"];
   const cliSetting = env["DORI_UPSTREAM_CLI"];
@@ -155,7 +186,8 @@ export async function check({ env, run, now, print, dryRun, liveAgentsIn = procA
       rmSync(mark, { force: true });
       followLead(env, old, print);
     }
-    print("KEEPER_OK");
+    if (seen.pid === undefined) print("KEEPER_OK");
+    else await watchAnswers(env, run, seen.pid, stateDir, shadow, print);
     return;
   }
 

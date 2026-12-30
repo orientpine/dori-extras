@@ -32,8 +32,16 @@ function fixture(backend: "herdr" | "hc" = "herdr") {
   let condition = "gone";
   let roleCode = 0;
   let agents: number[] = [];
+  let pid: number | undefined;
+  let postCode = 0;
+  const posts: string[] = [];
   const run: Run = async (argv) => {
     const [bin, ...args] = argv;
+    if (bin === "bun" && args[0] === "/owner-post.ts" && args[2] === "--text-file" && args[3]) {
+      if (postCode) return fail(postCode, "NOT_POSTED");
+      posts.push(readFileSync(args[3], "utf8"));
+      return ok();
+    }
     if (bin === "bun" && args[0] === cli && args[1] === "role" && args[2] === "lead" && args[3]) {
       actions.roles.push(args[3]);
       if (roleCode) return fail(roleCode, "role unavailable");
@@ -69,7 +77,7 @@ function fixture(backend: "herdr" | "hc" = "herdr") {
         if (condition === "gone") return fail(3, '{"error":{"kind":"not_found"}}');
         return ok({
           state: "live", cwd: home, status: { state: "idle", app: "omo" },
-          foreground: { name: condition === "shell" ? "bash" : "omo" },
+          foreground: { name: condition === "shell" ? "bash" : "omo", pid },
         });
       }
       if (action === "run" && args.includes("dori.role=lead") && args.includes("--bg")) {
@@ -87,6 +95,9 @@ function fixture(backend: "herdr" | "hc" = "herdr") {
     home, cli, env, mark, roles, state, actions, lines,
     condition: (next: string) => { condition = next; },
     roleCode: (next: number) => { roleCode = next; },
+    posts,
+    pid: (next: number) => { pid = next; },
+    postCode: (next: number) => { postCode = next; },
     agentsInCwd: (pids: number[]) => { agents = pids; },
     check: (minutes: number, dryRun = false) => check({
       env, run, now: () => epoch + minutes * minute, print: (line) => lines.push(line), dryRun, liveAgentsIn: () => agents,
@@ -221,4 +232,91 @@ test("a lost role write does not open a duplicate when the replacement is still 
   expect(f.actions.opens).toBe(1);
   expect(JSON.parse(readFileSync(f.roles, "utf8")).lead).toBe("w2:p1");
   expect(f.lines.at(-1)).toBe("KEEPER_STARTED w2:p1");
+});
+
+// This test process stands in for the lead's omo: its holder file names the session it has open now.
+function answering() {
+  const f = fixture("hc");
+  f.condition("agent");
+  f.pid(process.pid);
+  f.env.KEEPER_SESSIONS = join(f.home, "sessions");
+  f.env.KEEPER_OWNER_POST = "/owner-post.ts";
+  const project = join(f.home, "sessions", "--lead--");
+  const ticks = readFileSync("/proc/self/stat", "utf8").split(")").at(-1)?.trim().split(" ")[19];
+  const turn = (minutes: number, stopReason: string) => JSON.stringify({
+    type: "message", timestamp: new Date(epoch + minutes * minute).toISOString(), message: { role: "assistant", stopReason },
+  }) + "\n";
+  return {
+    ...f,
+    /** The lead opens `session` and leaves the one it had; its turns are [minute, stopReason]. */
+    open: (session: string, turns: readonly (readonly [number, string])[], start = ticks) => {
+      rmSync(join(project, "session-holders"), { recursive: true, force: true });
+      mkdirSync(join(project, "session-holders", session), { recursive: true });
+      writeFileSync(join(project, "session-holders", session, `${process.pid}.json`), JSON.stringify({ exactStart: `linux:boot:${start}` }));
+      writeFileSync(join(project, `2026-01-01T00-00-00-000Z_${session}.jsonl`), turns.map(([m, s]) => turn(m, s)).join(""));
+    },
+  };
+}
+const refused = (count: number, from = 1) => Array.from({ length: count }, (_, i) => [from + i, "error"] as const);
+
+test("15 refused turns tell the owner once, still refused tells nothing more, a good answer tells once that it is over", async () => {
+  const f = answering();
+  f.open("old", [[0, "stop"], ...refused(15)]);
+  await f.check(16);
+  expect(f.lines).toEqual(["KEEPER_STALLED since 2026-01-01T00:01:00.000Z", "KEEPER_TOLD_OWNER stalled"]);
+  expect(f.posts).toHaveLength(1);
+  expect(f.posts[0]).toContain("1월 1일 오전 9:01");
+  f.open("old", [[0, "stop"], ...refused(20)]);
+  await f.check(26);
+  expect(f.lines.at(-1)).toBe("KEEPER_STALLED since 2026-01-01T00:01:00.000Z");
+  expect(f.posts).toHaveLength(1);
+  // The lead moves to a new conversation, as on 2026-12-30: nothing is over until it has answered there.
+  f.open("new", []);
+  await f.check(36);
+  expect(f.posts).toHaveLength(1);
+  f.open("new", [[37, "toolUse"]]);
+  await f.check(46);
+  await f.check(56);
+  expect(f.posts).toHaveLength(2);
+  expect(f.lines.slice(-3)).toEqual(["KEEPER_OK", "KEEPER_TOLD_OWNER answering again", "KEEPER_OK"]);
+});
+
+test.each([
+  ["2 errors", [[0, "stop"], ...refused(2)]],
+  ["2 errors, then a good answer", [...refused(2), [3, "stop"]]],
+  ["errors with a good answer between them", [...refused(2), [3, "stop"], ...refused(2, 4)]],
+] as const)("%s: nothing is said", async (_, turns) => {
+  const f = answering();
+  f.open("s", turns);
+  await f.check(10);
+  expect(f.lines).toEqual(["KEEPER_OK"]);
+  expect(f.posts).toEqual([]);
+});
+
+test("a failed owner post is tried again at the next check", async () => {
+  const f = answering();
+  f.open("s", refused(3));
+  f.postCode(1);
+  await expect(f.check(10)).rejects.toThrow("KEEPER_OWNER_POST exited 1");
+  f.postCode(0);
+  await f.check(20);
+  await f.check(30);
+  expect(f.posts).toHaveLength(1);
+});
+
+test("a dry run names the stall without a post or a write", async () => {
+  const f = answering();
+  f.open("s", refused(3));
+  await f.check(10, true);
+  expect(f.lines).toEqual(["KEEPER_STALLED since 2026-01-01T00:01:00.000Z"]);
+  expect(f.posts).toEqual([]);
+  expect(existsSync(f.state)).toBe(false);
+});
+
+test("a holder file of an earlier process with the same pid is not the lead's session", async () => {
+  const f = answering();
+  f.open("s", refused(3), "1");
+  await f.check(10);
+  expect(f.lines).toEqual([expect.stringMatching(/^KEEPER_SESSION_UNKNOWN /), "KEEPER_OK"]);
+  expect(f.posts).toEqual([]);
 });
