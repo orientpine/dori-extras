@@ -935,7 +935,8 @@ test("a refused connection tries again slowly and leaves one inbox row; READY br
   for (let i = 0; i < 6; i++) gw.drop(4004);
   expect(t.timeouts).toEqual([5, 10, 20, 40, 60, 60].map((min) => min * 60_000));
   expect(inbox()).toEqual([expect.objectContaining({ kind: "discord-refused", content: expect.stringContaining("DORI_DISCORD_TOKEN") })]);
-  expect(logs.filter((l) => l.startsWith("DISCORD_LISTENER_REFUSED code=4004"))).toHaveLength(6);
+  expect(logs.filter((l) => /LISTENER_REFUSED|_FAIL/.test(l))).toHaveLength(1); // the health monitor's filter
+  expect(logs.filter((l) => l.startsWith("DISCORD_LISTENER_STILL_REFUSED code=4004"))).toHaveLength(5);
   t.reconnect();
   gw.push({ op: 0, s: 1, t: "READY", d: { user: { id: SELF } } });
   await listener.settled();
