@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { googleOptions, googleTick, parseStart, recurringStart, type GoogleState } from "../../setups/discord-aoe/google-watch.ts";
+import { googleOptions, googleTick, type GoogleState, parseStart, recurringStart, slowdown } from "../../setups/discord-aoe/google-watch.ts";
 import type { Runner } from "../src/run.ts";
 
 test("Google watcher environment overrides paths, account and polling window", () => {
@@ -60,4 +60,34 @@ test("zele yearless calendar times resolve across New Year", () => {
 
 test("zele failure fails the tick instead of priming an empty account", async () => {
   await expect(googleTick(googleOptions({}), { mail: [], cal: [], primed: false }, async () => ({ code: 1, out: "", err: "offline" }), new Date("2026-10-12T01:00:00Z"), () => {})).rejects.toThrow("offline");
+});
+
+const REVOKED = "zele mail list failed: invalid_grant";
+const minutes = (after: ReturnType<typeof slowdown>, errors: readonly string[]) => errors.map((e) => after(e)).map((w) => [w.ms / 60_000, w.row !== undefined]);
+
+test("failures in a row slow the watcher down and are told once, with an id the bridge takes; a success brings the pace back", () => {
+  const after = slowdown(120_000, () => Date.parse("2026-10-12T01:00:00Z"));
+  expect(minutes(after, Array.from({ length: 6 }, () => "offline"))).toEqual([[2, false], [2, false], [4, true], [8, false], [10, false], [10, false]]);
+  expect(minutes(after, ["", "offline", "offline"])).toEqual([[2, false], [2, false], [2, false]]);
+  expect(after("offline").row).toMatchObject({ kind: "google-watch-slow", id: "google-watch-slow-2026-10-12T01:00:00.000Z" });
+});
+
+test("an approval Google took back is asked at most hourly, and told even when the failures began as something else", () => {
+  expect(minutes(slowdown(120_000), Array.from({ length: 8 }, () => REVOKED))).toEqual([[2, false], [2, false], [4, true], [8, false], [16, false], [32, false], [60, false], [60, false]]);
+  const after = slowdown(120_000);
+  expect(minutes(after, ["offline", "offline", "offline", REVOKED, "offline", REVOKED])).toEqual([[2, false], [2, false], [4, true], [8, true], [10, false], [32, false]]);
+});
+
+test("a longer configured interval is never shortened", () => {
+  const after = slowdown(30 * 60_000);
+  expect(["offline", "offline", "offline", "offline"].map((e) => after(e).ms)).toEqual(Array.from({ length: 4 }, () => 30 * 60_000));
+  const told = slowdown(30 * 60_000);
+  expect(["offline", "offline", "offline"].map((e) => told(e).row?.content).at(-1)).toContain("every 30 minutes");
+});
+
+test("a lost approval is recognised behind a long warning", async () => {
+  const runner: Runner = async () => ({ code: 1, out: "", err: `${"warning ".repeat(60)}invalid_grant` });
+  const error = await googleTick(googleOptions({}), { mail: [], cal: [], primed: false }, runner, new Date("2026-10-12T01:00:00Z"), () => {}).then(() => "", (e: Error) => e.message);
+  const after = slowdown(120_000);
+  expect([error, error, error].map((e) => after(e).row?.content).at(-1)).toContain("sign zele in again");
 });

@@ -77,7 +77,8 @@ const fmtUtc = (d: Date) => `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.g
 export async function googleTick(options: GoogleOptions, state: GoogleState, runner: Runner, now: Date, emit: (row: Doc) => void): Promise<void> {
   const zele = async (args: string[]): Promise<Doc> => {
     const r = await runner(["zele", ...args, ...(options.account ? ["--account", options.account] : [])]);
-    if (r.code !== 0) throw new Error(`zele ${args.slice(0, 2).join(" ")} failed: ${r.err.slice(0, 200)}`);
+    const why = REVOKED.exec(r.err)?.[0]; // may stand after the 200 characters that are kept
+    if (r.code !== 0) throw new Error(`zele ${args.slice(0, 2).join(" ")} failed: ${why ? `${why}: ` : ""}${r.err.slice(0, 200)}`);
     return doc(Bun.YAML.parse(r.out));
   };
   const items = (d: Doc): Item[] => Array.isArray(d["items"]) ? d["items"].flatMap((value: unknown) => {
@@ -106,6 +107,40 @@ export async function googleTick(options: GoogleOptions, state: GoogleState, run
   state.primed = true;
 }
 
+// The wait after each tick, and the one row that tells why it grew. Two failures in a row keep the pace; more double
+// it. Google taking the approval back (invalid_grant) is asked at most once an hour; any other failure at most every
+// 10 min, well inside the calendar window. A cause is told once per run of failures: a network failure that turns out to
+// be a lost approval is told again, as only signing in fixes that.
+const REVOKED = /invalid_grant|expired or revoked|unauthorized|\b401\b/i;
+const FAILS_AT_PACE = 2;
+const FAIL_WAIT_MAX_MS = 10 * 60_000;
+const REVOKED_WAIT_MAX_MS = 60 * 60_000;
+type SlowRow = { readonly at: string; readonly id: string; readonly kind: "google-watch-slow"; readonly content: string };
+
+export const slowdown = (intervalMs: number, now: () => number = Date.now) => {
+  let fails = 0;
+  let told: "" | "failing" | "revoked" = "";
+  return (error: string): { readonly ms: number; readonly row?: SlowRow } => {
+    if (!error) {
+      fails = 0;
+      told = "";
+      return { ms: intervalMs };
+    }
+    fails++;
+    if (fails <= FAILS_AT_PACE) return { ms: intervalMs };
+    const revoked = REVOKED.test(error);
+    const max = revoked ? REVOKED_WAIT_MAX_MS : FAIL_WAIT_MAX_MS;
+    const ms = Math.max(intervalMs, Math.min(intervalMs * 2 ** (fails - FAILS_AT_PACE), max));
+    if (told === "revoked" || (told === "failing" && !revoked)) return { ms };
+    told = revoked ? "revoked" : "failing";
+    const fix = revoked
+      ? "Google took the approval back: sign zele in again, then restart dori-google-watch to check at once"
+      : "Check the network and zele on this computer";
+    const at = new Date(now()).toISOString();
+    return { ms, row: { at, id: `google-watch-slow-${at}`, kind: "google-watch-slow", content: `Google mail or calendar could not be read ${fails} times in a row, so new-mail and meeting notices come late or not at all. ${fix}. Without a restart the watcher also tries again by itself, less often until it works, at least every ${Math.ceil(Math.max(intervalMs, max) / 60_000)} minutes.` } };
+  };
+};
+
 if (import.meta.main) {
   await loadEnvFile(envFilePath());
   const options = googleOptions(process.env);
@@ -129,9 +164,20 @@ if (import.meta.main) {
     console.log("GOOGLE_WATCH_ONCE");
   } else {
     console.log("GOOGLE_WATCH_READY");
+    const after = slowdown(options.intervalMs);
     for (;;) {
-      await tick().catch((e: unknown) => console.error(`GOOGLE_WATCH_FAIL ${e instanceof Error ? e.message : String(e)}`));
-      await Bun.sleep(options.intervalMs);
+      const error = await tick().then(() => "", (e: unknown) => (e instanceof Error ? e.message : String(e)) || "unknown error");
+      if (error) console.error(`GOOGLE_WATCH_FAIL ${error}`);
+      const { ms, row } = after(error);
+      if (row) {
+        console.error(`GOOGLE_WATCH_SLOW ${row.content}`);
+        try {
+          appendFileSync(options.out, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+        } catch (e) {
+          console.error(`GOOGLE_WATCH_NOTICE_FAIL ${e instanceof Error ? e.message : String(e)}`); // the watcher goes on
+        }
+      }
+      await Bun.sleep(ms);
     }
   }
 }
