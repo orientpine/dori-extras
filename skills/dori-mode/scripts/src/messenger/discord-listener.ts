@@ -573,7 +573,8 @@ export class DiscordListener {
     ws.onClose((code) => {
       if (beat !== undefined) this.d.timers.clearInterval(beat);
       const { waitMs, refused, note } = this.reconnect.closed(code);
-      this.d.log(`DISCORD_LISTENER_${refused ? "REFUSED" : "CLOSED"} code=${code} retry_in=${waitMs}ms`);
+      // REFUSED once per run of refusals: the health monitor takes that word, and the note already told the lead
+      this.d.log(`DISCORD_LISTENER_${note ? "REFUSED" : refused ? "STILL_REFUSED" : "CLOSED"} code=${code} retry_in=${waitMs}ms`);
       this.d.timers.setTimeout(() => this.start(), waitMs);
       if (note) this.track(this.tellRefused(note), "refusal notice");
     });
