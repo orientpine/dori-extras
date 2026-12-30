@@ -22,6 +22,7 @@ import socket
 import ssl
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -156,6 +157,34 @@ class ShippedFileTests(unittest.TestCase):
         with patch.dict(os.environ):
             os.environ.pop("PUBLIC_GATE_DENYLIST", None)
             self.assertEqual(private_terms(), [])
+
+
+class SlowAnswer:
+    """A service's long answer that waits for its reader to be told to go on."""
+
+    status = 200
+    getheader = staticmethod(lambda name, default=None: default)
+    getheaders = staticmethod(lambda: [(f"X-H{n}", "v") for n in range(20)])
+
+    def __init__(self):
+        self.reading, self.hung_up, self.left = threading.Event(), threading.Event(), 20
+
+    def read(self, size):
+        self.reading.set()
+        self.hung_up.wait(5)
+        self.left -= 1
+        return b"x" * size if self.left > 0 else b""
+
+
+async def hang_up(service, port, path, answer):
+    """A caller that asks and leaves while the service is still answering; back once the gate is done with it."""
+    _, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(f"GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bot x\r\n\r\n".encode())
+    await asyncio.to_thread(answer.reading.wait, 5)
+    writer.close()
+    await writer.wait_closed()
+    answer.hung_up.set()
+    await asyncio.wait_for(asyncio.gather(*service.connections, return_exceptions=True), 5)
 
 
 class GateTests(unittest.IsolatedAsyncioTestCase):
@@ -5872,6 +5901,15 @@ class NodeGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(b"caller-secret", self.relayed_bytes)
         self.assertNotIn("google-token.json", self.pc_files())
 
+    async def test_a_caller_that_hangs_up_on_the_forwarding_gate_is_client_gone_there_too(self):
+        answer = SlowAnswer()
+        node = SimpleNamespace(request=lambda *_, **__: None, getresponse=lambda: answer, close=lambda: None)
+        with (patch.object(gate, "UnixUpstream", lambda *_, **__: node), contextlib.redirect_stderr(io.StringIO()),
+              self.assertNoLogs("asyncio", "WARNING")):
+            await hang_up(self.pc, self.ports["pc"], "/www.googleapis.com/drive/v3/files", answer)
+        rows = [json.loads(line) for line in (self.pc_state / "denials.jsonl").read_text().splitlines()]
+        self.assertEqual([row["reason"] for row in rows], ["client-gone"])
+
     async def test_a_forwarded_own_write_runs_and_is_journaled_on_the_node_only(self):
         status, body = await self.request(data={"summary": "Own", "attendees": [{"email": "owner@example.com"}]},
                                           port="pc")
@@ -6022,6 +6060,60 @@ class NodeGateTests(unittest.IsolatedAsyncioTestCase):
             client = self.state / "client_secret.json"
             client.write_text(client.read_text() + "\n")
             self.assertEqual((await self.request("GET", "/_gate/access-token?grant=jobs", proof=False))[0], 200)
+
+    async def test_a_caller_that_hangs_up_is_named_so_and_not_written_to_and_a_failure_at_discord_is_not(self):
+        answer, real = SlowAnswer(), self.service.upstream
+        failure = None
+
+        async def upstream(method, url, *rest):
+            if not url.endswith("/messages"):
+                return await real(method, url, *rest)
+            if failure:
+                raise failure
+            return SimpleNamespace(close=lambda: None), answer
+        reasons = lambda: [json.loads(line)["reason"] for line in (self.state / "denials.jsonl").read_text().splitlines()]
+        with patch.object(self.service, "upstream", upstream), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertNoLogs("asyncio", "WARNING"):  # asyncio complains about each write to a lost connection
+                await hang_up(self.service, self.ports["discord"], "/api/v10/channels/20/messages", answer)
+            self.assertEqual(reasons(), ["client-gone"])
+            failure = ConnectionResetError("Discord dropped the line")
+            status, _ = await self.request("GET", "/api/v10/channels/20/messages", port="discord", proof=False,
+                                           headers={"authorization": "Bot x"})
+        self.assertEqual((status, reasons()), (502, ["client-gone", "request-failed"]))
+
+    async def test_a_caller_gone_before_the_service_answers_is_client_gone_and_an_empty_answer_records_nothing(self):
+        real = self.service.upstream
+        for chunks, reasons in ((20, ["client-gone"]), (1, [])):  # 1: no body, so its request was done and nothing was lost
+            answer = SlowAnswer()
+            answer.left = chunks
+
+            async def upstream(method, url, *rest, answer=answer):
+                if not url.endswith("/messages"):
+                    return await real(method, url, *rest)
+                answer.reading.set()
+                await asyncio.to_thread(answer.hung_up.wait, 5)  # the caller leaves before there is any head to write
+                return SimpleNamespace(close=lambda: None), answer
+            denials = self.state / "denials.jsonl"
+            denials.unlink(missing_ok=True)
+            with (self.subTest(chunks=chunks), patch.object(self.service, "upstream", upstream),
+                  contextlib.redirect_stderr(io.StringIO()), self.assertNoLogs("asyncio", "WARNING")):
+                await hang_up(self.service, self.ports["discord"], "/api/v10/channels/20/messages", answer)
+                rows = denials.read_text().splitlines() if denials.exists() else []
+                self.assertEqual([json.loads(row)["reason"] for row in rows], reasons)
+
+    async def test_a_caller_gone_before_its_refusal_leaves_the_refusal_recorded_and_no_error(self):
+        real, ended = self.service.handle, asyncio.get_running_loop().create_future()
+
+        async def watched(*args):
+            ended.set_result((await asyncio.gather(real(*args), return_exceptions=True))[0])
+        with (patch.object(self.service, "handle", watched), contextlib.redirect_stderr(io.StringIO()),
+              patch.object(gate, "reply", AsyncMock(side_effect=gate.ClientGone))):
+            _, writer = await asyncio.open_connection("127.0.0.1", self.ports["discord"])
+            writer.write(b"GET /nowhere HTTP/1.1\r\nHost: x\r\n\r\n")
+            self.assertIsNone(await asyncio.wait_for(ended, 5))
+            writer.close()
+        reasons = [json.loads(line)["reason"] for line in (self.state / "denials.jsonl").read_text().splitlines()]
+        self.assertEqual((len(reasons), "client-gone" in reasons, "request-failed" in reasons), (1, False, False))
 
     async def test_an_outage_at_google_is_no_refusal(self):
         self.jobs()
