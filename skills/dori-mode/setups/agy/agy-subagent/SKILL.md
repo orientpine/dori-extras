@@ -1,6 +1,6 @@
 ---
 name: agy-subagent
-description: Hands one self-contained job to Antigravity (agy: Gemini Neon/Hydrogen/Carbon, or Claude/GPT through the owner's Antigravity plan) as a subagent from inside a dori lane, via dori-agy, and gets its text answer back. Use for polishing Korean writing, a second opinion from another model family, a review of a diff or report, or reading, summarizing or translating a long public document; with `dori-agy image`, for an icon (transparent PNG), an illustration or a picture with exact text from Nano Banana 3. Only on a Dori where agy is set up (skills/dori-mode/setups/agy/README.md).
+description: "Hands one self-contained job to Antigravity (agy: Gemini Neon/Hydrogen/Carbon, or Claude/GPT through the owner's Antigravity plan) as a subagent from inside a dori lane, via dori-agy, and gets its text answer back. Use for polishing Korean writing, a second opinion from another model family, a review of a diff or report, or reading, summarizing or translating a long public document; with `dori-agy image`, for an icon (transparent PNG), an illustration or a picture with exact text from Nano Banana 3. Only on a Dori where agy is set up (skills/dori-mode/setups/agy/README.md)."
 ---
 
 # agy-subagent
