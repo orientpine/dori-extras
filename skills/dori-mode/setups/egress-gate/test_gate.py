@@ -6081,6 +6081,26 @@ class NodeGateTests(unittest.IsolatedAsyncioTestCase):
                                            headers={"authorization": "Bot x"})
         self.assertEqual((status, reasons()), (502, ["client-gone", "request-failed"]))
 
+    async def test_a_caller_gone_before_the_service_answers_is_client_gone_and_an_empty_answer_records_nothing(self):
+        real = self.service.upstream
+        for chunks, reasons in ((20, ["client-gone"]), (1, [])):  # 1: no body, so its request was done and nothing was lost
+            answer = SlowAnswer()
+            answer.left = chunks
+
+            async def upstream(method, url, *rest, answer=answer):
+                if not url.endswith("/messages"):
+                    return await real(method, url, *rest)
+                answer.reading.set()
+                await asyncio.to_thread(answer.hung_up.wait, 5)  # the caller leaves before there is any head to write
+                return SimpleNamespace(close=lambda: None), answer
+            denials = self.state / "denials.jsonl"
+            denials.unlink(missing_ok=True)
+            with (self.subTest(chunks=chunks), patch.object(self.service, "upstream", upstream),
+                  contextlib.redirect_stderr(io.StringIO()), self.assertNoLogs("asyncio", "WARNING")):
+                await hang_up(self.service, self.ports["discord"], "/api/v10/channels/20/messages", answer)
+                rows = denials.read_text().splitlines() if denials.exists() else []
+                self.assertEqual([json.loads(row)["reason"] for row in rows], reasons)
+
     async def test_a_caller_gone_before_its_refusal_leaves_the_refusal_recorded_and_no_error(self):
         real, ended = self.service.handle, asyncio.get_running_loop().create_future()
 

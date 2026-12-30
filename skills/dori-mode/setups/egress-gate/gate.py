@@ -4809,7 +4809,7 @@ class Gate:
             opening, sni = b"", None
             if address is not None:
                 writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                await writer.drain()
+                await answered(writer)
                 opening, sni, addresses = await self.address_tunnel(reader, address, port)
             for family, *_, target_address in ordered(addresses):
                 try:
@@ -4822,7 +4822,7 @@ class Gate:
                 raise Refused("connect-upstream-unreachable", 502 if address is None else None)
             if address is None:
                 writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                await writer.drain()
+                await answered(writer)
             activity = asyncio.Event()
             negotiation = Negotiation()
             tls = sni is not None
