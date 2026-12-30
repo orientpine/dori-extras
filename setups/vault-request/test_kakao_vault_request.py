@@ -111,6 +111,9 @@ class InstallerTests(unittest.TestCase):
         (new_tree / "setups/discord-aoe").mkdir(parents=True)
         (new_tree / "setups/discord-aoe/kakao-proof.ts").write_text("// new watcher\n")
         (new_tree / installer.WATCH_FILE).write_text("// new watch loop\n")
+        for part in installer.WATCH_PARTS:
+            (new_tree / part).write_text(f"// new {part.name}\n")
+        self.says = "KAKAO_PROOF_READY dori-kakao-proof\n2026-12-30T00:00:00.000Z KAKAO_SESSION_UP held\n"
         with tarfile.open(self.stage / "dori-mode-src.tar", "w") as archive:
             archive.add(new_tree / "setups", arcname="setups")
         self.enterContext(unittest.mock.patch.dict(installer.PINS, {
@@ -138,7 +141,8 @@ class InstallerTests(unittest.TestCase):
             if self.rotate:  # logrotate during the restart: a new, shorter file
                 log_path.rename(log_path.with_suffix(".log.1"))
             with open(log_path, "a") as log:
-                log.write("KAKAO_PROOF_READY dori-kakao-proof\n")
+                one_login = (self.root / installer.WATCH_SRC / installer.WATCH_PARTS[0]).exists()
+                log.write(self.says if one_login else "KAKAO_PROOF_READY dori-kakao-proof\n")
         if argv[0] == installer.BUN:
             self.assertTrue(as_kakao)
             return subprocess.CompletedProcess(argv, 0, json.dumps({"found": True, "mentions_self": self.reports}).encode(), b"")
@@ -428,6 +432,11 @@ class InstallerTests(unittest.TestCase):
         for text, newroom, label in cases:
             with self.subTest(label):
                 live.write_text(text)
+                for part in installer.WATCH_PARTS:  # only this tree has them
+                    if label == "this tree's":
+                        (live.parent / part.name).write_text(f"// new {part.name}\n")
+                    else:
+                        (live.parent / part.name).unlink(missing_ok=True)
                 with unittest.mock.patch.object(installer, "NEWROOM_IN_TREE", newroom):
                     installer.live_watcher(self.root, self.stage, self.lines.append)
                 self.assertIn(f"PASS live kakao-watch.ts is {label}", self.lines[-1])
@@ -438,6 +447,40 @@ class InstallerTests(unittest.TestCase):
                 with unittest.mock.patch.object(installer, "NEWROOM_IN_TREE", newroom), \
                         self.assertRaisesRegex(installer.Stop, refusal):
                     installer.live_watcher(self.root, self.stage, self.lines.append)
+
+    def test_a_live_patch_in_any_of_the_watcher_s_files_is_not_dropped(self) -> None:
+        live = self.root / installer.WATCH_SRC
+        (live / installer.WATCH_FILE).write_text("// new watch loop\n")
+        for part in installer.WATCH_PARTS:
+            (live / part).write_text(f"// new {part.name}\n")
+        installer.live_watcher(self.root, self.stage, self.lines.append)
+        for part in installer.WATCH_PARTS:
+            with self.subTest(part.name):
+                (live / part).write_text("// a newer live edit\n")
+                with self.assertRaisesRegex(installer.Stop, "neither"):
+                    installer.live_watcher(self.root, self.stage, self.lines.append)
+                (live / part).write_text(f"// new {part.name}\n")
+
+    def test_a_watcher_that_waits_or_has_stopped_itself_is_up_and_one_that_says_nothing_of_its_login_is_not(self) -> None:
+        self.proof_socket()
+        for says, up in (("KAKAO_SESSION_WAIT next login in 2 min", True), ("KAKAO_AUTH_WAIT the login expired", True),
+                         ("KAKAO_AUTH_EXPIRED after a refused login", True),
+                         ("KAKAO_AUTH_REFRESHED the next login uses the new token\nKAKAO_SESSION_UP held", True), ("KAKAO_SESSION_UP held\n2026-12-30T00:00:01.000Z KAKAO_MSG R 5 7: what is KAKAO_AUTH_EXPIRED", True),
+                         ("KAKAO_PROOF_READY dori-kakao-proof", False),
+                         ("2026-12-30T00:00:01.000Z KAKAO_MSG R 5 7: KAKAO_SESSION_UP", False)):
+            with self.subTest(says):
+                self.says = says + "\n"
+                clock = iter(range(0, 1000, 50))
+                with unittest.mock.patch.object(installer.time, "monotonic", lambda: next(clock)), \
+                        unittest.mock.patch.object(installer.time, "sleep"):
+                    if up:
+                        installer.redeploy_watcher(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+                        self.assertEqual("NOTE the watcher runs but has stopped itself" in "\n".join(self.lines), says.startswith("KAKAO_AUTH_") and "REFRESHED" not in says)
+                        installer.rollback(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+                    else:
+                        with self.assertRaisesRegex(installer.Stop, "old tree restored and running"):
+                            installer.redeploy_watcher(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+                self.lines.clear()
 
     def test_an_unknown_live_watcher_stops_the_install_before_anything_changes(self) -> None:
         self.vault_env()

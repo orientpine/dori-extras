@@ -168,7 +168,7 @@ export const holdLock = async <T>(lock: string, what: string, key: string, body:
 // Undefined: another holder has it in the other mode. Windows: share modes (a shared opener lets others read, an
 // exclusive one shares nothing), as takeWindowsLock does for its own lock. inheritable (Windows only): the processes this
 // one starts while it holds the lock inherit the handle, so the lock lasts until the last of them is gone, as a flock fd
-// does on Unix when its holder starts a command (kakao.lock, kakao-watch.ts --bounded).
+// does on Unix when its holder starts a command (kakao.lock, kakao-login.ts).
 export const holdAdmission = (lock: string, mode: "shared" | "exclusive", inheritable = false): (() => void) | undefined => {
   mkdirSync(dirname(lock), { recursive: true });
   if (process.platform === "win32") {
