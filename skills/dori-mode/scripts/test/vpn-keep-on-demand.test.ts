@@ -11,7 +11,7 @@ const MON_08_KST = MON_10_KST.getTime() - 120 * MIN;
 
 // The first three hours of a virtual workday, from 08:00 KST, of the real keepRun against a fake PC whose VPN the company ends 30 min after
 // each login. jobs: minutes after 08:00 at which a timer asks keeper.sso; ownerUp: when the owner himself is connected.
-const morning = async (over: Record<string, unknown>, jobs: readonly number[], opts: { ownerUp?: readonly [number, number]; login?: string } = {}) => {
+const morning = async (over: Record<string, unknown>, jobs: readonly number[], opts: { ownerUp?: readonly [number, number]; login?: string; slowLogin?: true } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "vpn-on-demand-"));
   const cfg = join(dir, "vpn-keep.json"), sso = join(dir, "sso-request"), result = join(dir, "sso-result");
   writeFileSync(cfg, JSON.stringify({ ...BASE, ...over, pauseFile: join(dir, "pause"), inbox: join(dir, "inbox.jsonl") }));
@@ -22,7 +22,12 @@ const morning = async (over: Record<string, unknown>, jobs: readonly number[], o
   const { d } = deps("DOWN", [], {
     state: async () => (t < upUntil || (opts.ownerUp && minute() >= opts.ownerUp[0] && minute() < opts.ownerUp[1]) ? "UP" : "DOWN"),
     link: async () => (t < upUntil ? { up: true, at: t } : { up: false, why: "down" }),
-    login: async () => { sent = true; vpnLogins.push(Math.floor(minute())); if (!opts.login) upUntil = t + 30 * MIN; return opts.login ?? "OK"; },
+    login: async () => {
+      sent = true; vpnLogins.push(Math.floor(minute()));
+      if (opts.slowLogin) { t += 5 * MIN; rmSync(sso, { force: true }); } // the asker timed out and took its request back
+      if (!opts.login) upUntil = t + 30 * MIN;
+      return opts.login ?? "OK";
+    },
     sent: () => sent, stop: async () => { writeFileSync(join(dir, "pause"), "x"); }, paused: async () => existsSync(join(dir, "pause")),
     ssoLogin: async () => { ssoLogins.push(Math.floor(minute())); return "OK"; }, ssoSent: () => true,
     needed: (now) => now < needUntil, markNeed: (now) => { needUntil = now + NEED_MS; }, granted: () => false,
@@ -74,6 +79,11 @@ test.skipIf(process.platform === "win32")("on demand a login the portal refuses 
   expect([day.vpnLogins, day.ssoLogins]).toEqual([[10], []]);
 });
 
+test.skipIf(process.platform === "win32")("on demand no company sign-in follows for an asker who gave up during the VPN login", async () => {
+  const day = await morning({ onDemand: true }, [10], { slowLogin: true });
+  expect([day.vpnLogins, day.ssoLogins]).toEqual([[10], []]);
+});
+
 test("the daily limit ends the logins with one GIVEUP line, holds over a restart, and is gone the next day", async () => {
   const o = options({ onDemand: true, maxLoginsPerDay: 2 });
   let kept: LoginDay | undefined;
@@ -110,7 +120,7 @@ test("a read just after a cut waits for a newer good check and reads once more; 
   writeFileSync(ready, "1");
   const fail = (why: string) => () => Promise.reject(new Error(why));
   const list = async () => "list";
-  const run = async (reads: (() => Promise<string>)[], opts: { onDemand?: false; comes?: boolean[] } = {}) => {
+  const run = async (reads: (() => Promise<string>)[], opts: { onDemand?: false; comes?: boolean[]; once?: true } = {}) => {
     utimesSync(ready, 1, 1);
     const comes = [...(opts.comes ?? [true, true])];
     let n = 0, waits = 0, t = 0;
@@ -121,7 +131,7 @@ test("a read just after a cut waits for a newer good check and reads once more; 
       return ok();
     };
     const clock = { now: () => t, sleep: async (ms: number) => { t += ms; } };
-    const r = await onDemandRead(options(opts.onDemand === false ? {} : { onDemand: true }), () => true, () => {}, () => (reads[n++] ?? reads.at(-1)!)(), wait, ready, clock).catch((e: Error) => e.message);
+    const r = await onDemandRead(options(opts.onDemand === false ? {} : { onDemand: true }), () => true, () => {}, () => (reads[n++] ?? reads.at(-1)!)(), wait, { ready, clock, ...(opts.once ? { once: true } : {}) }).catch((e: Error) => e.message);
     return [r, n, waits];
   };
   const gone = fail("vpn_unavailable"), busy = fail("keeper_busy");
@@ -132,6 +142,11 @@ test("a read just after a cut waits for a newer good check and reads once more; 
   expect(await run([gone, list], { comes: [true, false] })).toEqual(["vpn_unavailable", 1, 2]);
   expect(await run([busy, busy, list])).toEqual(["list", 3, 1]);
   expect(await run([busy])).toEqual(["keeper_busy", 91, 1]);
+  expect(await run([gone, list], { once: true })).toEqual(["vpn_unavailable", 1, 1]);
+  expect(await run([busy, list], { once: true })).toEqual(["list", 2, 1]);
+  // a good check while the read was still waiting for the keeper is older than the cut: it does not count
+  const checkedMeanwhile = async () => { const soon = Date.now() / 1000; utimesSync(ready, soon, soon); await Bun.sleep(5); throw new Error("keeper_busy"); };
+  expect(await run([checkedMeanwhile, gone, list], { comes: [true, false] })).toEqual(["vpn_unavailable", 2, 2]);
   expect(await run([fail("owner_auth_required")])).toEqual(["owner_auth_required", 1, 1]);
   expect(await run([gone], { onDemand: false })).toEqual(["vpn_unavailable", 1, 0]);
   rmSync(dir, { recursive: true, force: true });

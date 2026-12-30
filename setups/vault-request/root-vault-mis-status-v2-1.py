@@ -44,10 +44,10 @@ BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
     "vault-edge.ts": "c239c0200f64fd84c1d1940f1279c791a803c1b942b75149a8d7c03cbe47ee32",
-    "mis-status.ts": "a12b8e8adcca8f6c9bf5ec87f8a43c580b8fb62a158ffe466ea3c879dd0651be",
+    "mis-status.ts": "f1ea835e4dc550350cc828539ee2195d317901800b1f7871ce486648e5f713cf",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
-    "keep.ts": "452011b649cc63dd30cc2cc3437e6599ecd4999cecda232ff0a8cabdcd3f30ec",
-    "mis-request.json": "55cece21576bee5d032758a2352d22a8a0019e5945e06fc196adde00af416f92",
+    "keep.ts": "2db8f961d1a4c91af42441577e715882fd16b48b689dd10c5257bcfb2a1b5027",
+    "mis-request.json": "3d0e79b3e8236847ea0f878ab3c6b7cf24649a331ac990cce7fbc16d77c732b9",
 }
 STATES = ("draft", "pending", "in_progress", "completed", "returned", "withdrawn")
 NAME = re.compile(r"[A-Za-z_]\w{0,63}")
@@ -670,7 +670,7 @@ def vault_json(args, stage, name, stdin=b""):
     p = subprocess.run([BUN, str(Path("/") / KEEP / "mis-status.ts"), *args], user=VAULT_UID, group=vault.pw_gid,
                        extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir, "USER": vault.pw_name,
                                              "LANG": "C.UTF-8"}, cwd=vault.pw_dir, input=stdin,
-                       capture_output=True, timeout=1800)
+                       capture_output=True, timeout=2700)
     need(len(p.stdout) <= 1 << 20, "probe output must be at most 1 MiB")
     out = json.loads(p.stdout)
     replace(stage / name, p.stdout, 0o600)

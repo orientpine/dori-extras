@@ -35,7 +35,7 @@ export type Load = { sleep: (ms: number) => Promise<void>; end: number };
 // clipped to that end and refused after it, so past it only the tab close (2 s)
 // remains. A read that meets MIS's sign-in gets one READ_MS for the portal's MIS launch
 // (and one more if it first asks the keeper's SSO login) and one for the second read;
-// the request's timeout (1800 s) covers them, that wait (vault-edge.ts SSO_WAIT_MS) and, on demand, those for the VPN.
+// the request's timeout (2700 s) covers them, that wait (vault-edge.ts SSO_WAIT_MS) and, on demand, those for the VPN.
 const READ_MS = 20_000;
 
 const AUTH = "owner_auth_required";
@@ -743,7 +743,7 @@ if (import.meta.main) {
     const inEdge = <T>(use: () => Promise<T>) => guardedRead(lockPath, allowed, d.state, async () => {
       try { await d.ensureAgents("existing-edge"); return await use(); } finally { await stopTunnel(tunnel); }
     });
-    const answer = await readViaPortal(() => onDemandRead(c.options, allowed, fresh, () => inEdge(read)), () => inEdge(() => misLaunch(socketPath, budget)),
+    const answer = await readViaPortal(() => onDemandRead(c.options, allowed, fresh, () => inEdge(read)), () => onDemandRead(c.options, allowed, fresh, () => inEdge(() => misLaunch(socketPath, budget)), undefined, { once: true }),
       () => askKeeperSso((ms) => Bun.sleep(ms), SSO_WAIT_MS), fresh);
     console.log(JSON.stringify(answer));
   } catch (err) {

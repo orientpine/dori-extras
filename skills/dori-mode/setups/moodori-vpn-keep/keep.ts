@@ -4,7 +4,7 @@
 // through the existing Edge over CDP before restarting the agent and Edge through their scheduled tasks. Off unless enabled.
 // Secrets never pass through here as text to print: the account comes from credsCommand's stdout, the MOTP key from a file.
 import { createHmac } from "node:crypto";
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { answerSso, granted, lockPath, markNeed, needed, needVpn, pageSocket, readyPath, socketPath, ssoRequestPath, ssoRequestWaiting, ssoResultPath, tryEdgeLock } from "./vault-edge.ts";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -264,7 +264,8 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
   };
   if (o.maxLoginsPerDay !== undefined && logins.count >= o.maxLoginsPerDay) {
     // GIVEUP: the word the lead's alert watches for
-    if (!logins.told) d.log(`GIVEUP ${logins.count} VPN logins today, the daily limit: no more until midnight (${o.timeZone}), then by itself again; a higher maxLoginsPerDay lifts it at once`);
+    if (logins.told) return o.intervalMs;
+    d.log(`GIVEUP ${logins.count} VPN logins today, the daily limit: no more until midnight (${o.timeZone}), then by itself again; a higher maxLoginsPerDay lifts it at once`);
     keepLogins({ ...logins, told: true });
     return o.intervalMs;
   }
@@ -734,8 +735,17 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
   return {
     paused: () => Bun.file(o.pauseFile).exists(),
     ...(o.onDemand ? { logins: {
-      read: () => { try { return JSON.parse(readFileSync(loginsFile, "utf8")) as LoginDay; } catch { return undefined; } },
-      write: (day: LoginDay) => writeFileSync(loginsFile, `${JSON.stringify(day)}\n`, { mode: 0o600 }),
+      read: () => {
+        if (!existsSync(loginsFile)) return undefined;
+        try { return JSON.parse(readFileSync(loginsFile, "utf8")) as LoginDay; }
+        catch { log(`LOGIN_COUNT_UNREADABLE ${loginsFile}`); return undefined; }
+      },
+      // whole or not at all: a file cut short would start the day's count again
+      write: (day: LoginDay) => {
+        rmSync(`${loginsFile}.new`, { force: true });
+        writeFileSync(`${loginsFile}.new`, `${JSON.stringify(day)}\n`, { mode: 0o600, flag: "wx" });
+        renameSync(`${loginsFile}.new`, loginsFile);
+      },
     } } : {}),
     state: async () => vpnState(await probe(STATE_PS)),
     link: async (since) => linkFrom(await probe(linkPs(new URL(o.vpnUrl).hostname)), since),
@@ -843,22 +853,25 @@ const readNeedsVpn = async (o: KeepOptions, allowed: () => boolean): Promise<boo
 const BUSY_WAIT_MS = 90_000;
 // One vault read on demand: the VPN first, then the read. Reads that waited for the same login all start at once, and the
 // keeper may still hold the browser for an SSO login, so keeper_busy is tried again for a while. The ready file can be a
-// minute old, so a read that finds the VPN gone after all waits for the keeper's next good check and is done once more.
+// minute old, so a read that finds the VPN gone after all waits for the keeper's next good check and is done once more;
+// not with once, for a step that must not run twice.
 export async function onDemandRead<T>(o: KeepOptions, allowed: () => boolean, fresh: () => void, read: () => Promise<T>,
-  wait = (ok: () => boolean) => readNeedsVpn(o, ok), ready = readyPath, clock: Clock = realClock): Promise<T> {
+  wait = (ok: () => boolean) => readNeedsVpn(o, ok), { once = false, ready = readyPath, clock = realClock }: { once?: boolean; ready?: string; clock?: Clock } = {}): Promise<T> {
   if (!o.onDemand) return await read();
   const is = (e: unknown, what: string) => e instanceof Error && e.message === what;
+  let tried = 0; // when the last read began: only a check after it says anything new about the VPN
   const whenFree = async (): Promise<T> => {
     for (const end = clock.now() + BUSY_WAIT_MS; ; await clock.sleep(1000)) {
       fresh();
+      tried = Date.now();
       try { return await read(); }
       catch (e) { if (!is(e, "keeper_busy") || clock.now() >= end) throw e; }
     }
   };
   if (!(await wait(allowed))) throw new Error("vpn_unavailable");
-  const since = Date.now();
   try { return await whenFree(); }
-  catch (e) { if (!is(e, "vpn_unavailable")) throw e; }
+  catch (e) { if (once || !is(e, "vpn_unavailable")) throw e; }
+  const since = tried;
   if (!(await wait(() => allowed() && statSync(ready).mtimeMs > since))) throw new Error("vpn_unavailable");
   return await whenFree();
 }
@@ -938,13 +951,14 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
           const nowMs = r.now().getTime();
           // only when a login may follow: a need left from an ask outside the window or under a pause would log in later,
           // with nobody waiting
-          if (asked && !state.stopped && inWindowOrGranted(r.now(), o, deps.granted) && !(await deps.paused())) (deps.markNeed ?? markNeed)(nowMs);
+          if (asked && !state.stopped && nowMs >= restUntil && inWindowOrGranted(r.now(), o, deps.granted) && !(await deps.paused())) (deps.markNeed ?? markNeed)(nowMs);
           const need = (deps.needed ?? needed)(nowMs);
           if (need && (asked || !wasNeeded) && nowMs >= restUntil) nextTick = 0;
           wasNeeded = need;
           await check();
         }
-        if (asked) answered = [asked, await ssoTurn(o, state, deps, r.now()).catch((e: unknown) => {
+        // a VPN login first can outlast the asker's wait: no SSO login for one who gave up
+        if (asked && ask && (!o.onDemand || ssoRequestWaiting(ask) === asked)) answered = [asked, await ssoTurn(o, state, deps, r.now()).catch((e: unknown) => {
           deps.log(`ERR ${e instanceof Error ? e.message : String(e)}`);
           return "unavailable";
         })];
