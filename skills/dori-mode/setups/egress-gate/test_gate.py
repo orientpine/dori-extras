@@ -22,6 +22,7 @@ import socket
 import ssl
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -6022,6 +6023,42 @@ class NodeGateTests(unittest.IsolatedAsyncioTestCase):
             client = self.state / "client_secret.json"
             client.write_text(client.read_text() + "\n")
             self.assertEqual((await self.request("GET", "/_gate/access-token?grant=jobs", proof=False))[0], 200)
+
+    async def test_a_caller_that_hangs_up_is_named_so_and_not_written_to_and_a_failure_at_discord_is_not(self):
+        class Answer:
+            status, reading, hung_up, left = 200, threading.Event(), threading.Event(), 20
+            getheader = staticmethod(lambda name, default=None: default)
+            getheaders = staticmethod(lambda: [(f"X-H{n}", "v") for n in range(20)])
+
+            def read(self, size):
+                self.reading.set()
+                self.hung_up.wait(5)
+                self.left -= 1
+                return b"x" * size if self.left > 0 else b""
+        answer, real = Answer(), self.service.upstream
+        failure = None
+
+        async def upstream(method, url, *rest):
+            if not url.endswith("/messages"):
+                return await real(method, url, *rest)
+            if failure:
+                raise failure
+            return SimpleNamespace(close=lambda: None), answer
+        reasons = lambda: [json.loads(line)["reason"] for line in (self.state / "denials.jsonl").read_text().splitlines()]
+        with patch.object(self.service, "upstream", upstream), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertNoLogs("asyncio", "WARNING"):  # asyncio complains about each write to a lost connection
+                reader, writer = await asyncio.open_connection("127.0.0.1", self.ports["discord"])
+                writer.write(b"GET /api/v10/channels/20/messages HTTP/1.1\r\nHost: x\r\nAuthorization: Bot x\r\n\r\n")
+                await asyncio.to_thread(answer.reading.wait, 5)
+                writer.close()
+                await writer.wait_closed()
+                answer.hung_up.set()
+                await asyncio.wait_for(asyncio.gather(*self.service.connections, return_exceptions=True), 5)
+            self.assertEqual(reasons(), ["client-gone"])
+            failure = ConnectionResetError("Discord dropped the line")
+            status, _ = await self.request("GET", "/api/v10/channels/20/messages", port="discord", proof=False,
+                                           headers={"authorization": "Bot x"})
+        self.assertEqual((status, reasons()), (502, ["client-gone", "request-failed"]))
 
     async def test_an_outage_at_google_is_no_refusal(self):
         self.jobs()

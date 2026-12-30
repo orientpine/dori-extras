@@ -1107,14 +1107,25 @@ async def read_request(reader: asyncio.StreamReader) -> tuple[str, str, dict[str
     return method, target, headers, bytes(body)
 
 
+class ClientGone(ConnectionResetError):
+    """The caller hung up before it had its answer: nothing failed at the service it asked."""
+
+
+async def answered(writer: asyncio.StreamWriter) -> None:
+    try:
+        await writer.drain()
+    except ConnectionError:
+        raise ClientGone from None
+
+
 async def reply(writer: asyncio.StreamWriter, status: int, body: bytes, headers=None) -> None:
     headers = headers or {"content-type": "application/json"}
-    writer.write(f"HTTP/1.1 {status} {http.client.responses.get(status, 'Response')}\r\n".encode())
+    head = f"HTTP/1.1 {status} {http.client.responses.get(status, 'Response')}\r\n".encode()
     for key, value in headers.items():
         if key.lower() not in HOP | {"content-length"}:
-            writer.write(f"{key}: {value}\r\n".encode("latin1"))
-    writer.write(f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
-    await writer.drain()
+            head += f"{key}: {value}\r\n".encode("latin1")
+    writer.write(head + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+    await answered(writer)
 
 
 DRIVE_ROLES = {"reader": "보기", "commenter": "댓글", "writer": "편집", "fileOrganizer": "정리",
@@ -4755,18 +4766,19 @@ class Gate:
             self.response_head(writer, response)
             while chunk := await asyncio.to_thread(response.read, 65536):
                 writer.write(chunk)
-                await writer.drain()
+                await answered(writer)
         finally:
             connection.close()
         return response.status
 
     def response_head(self, writer, response):
-        writer.write(f"HTTP/1.1 {response.status} Response\r\n".encode())
+        """In one write: a write per header to a caller that hung up left asyncio a log line each."""
+        head = f"HTTP/1.1 {response.status} Response\r\n".encode()
         nominated = {value.strip().lower() for value in response.getheader("Connection", "").split(",")}
         for key, value in response.getheaders():
             if key.lower() not in HOP | nominated | {"content-length"}:
-                writer.write(f"{key}: {value}\r\n".encode("latin1"))
-        writer.write(b"Connection: close\r\n\r\n")
+                head += f"{key}: {value}\r\n".encode("latin1")
+        writer.write(head + b"Connection: close\r\n\r\n")
 
     async def connect(self, reader, writer, method, target):
         if method != "CONNECT":
@@ -5114,6 +5126,8 @@ class Gate:
             if error.reason == "url-without-source":
                 payload["message"] = WEB_NO_SOURCE
             await reply(writer, error.status, json_bytes(payload))
+        except ClientGone:
+            self.deny(uid, port, method, target, "client-gone")
         except (OSError, ValueError, KeyError, TypeError, UnicodeError, http.client.HTTPException,
                 asyncio.IncompleteReadError, asyncio.LimitOverrunError, TimeoutError):
             # Boundary errors deliberately omit exception strings: they may contain credentials.

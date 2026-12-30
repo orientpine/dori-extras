@@ -770,6 +770,7 @@ For the Dori, only when the config sets the write limit: "한 형 글에서 형 
 목록 전체를 POST /_gate/batch로 한 번 내고, 형 ✅ 뒤 각 쓰기에 X-Dori-Batch 머리를 붙인다. 쓰기가 owner-message-write-limit로 거절되면
 그 응답의 item을 목록에 넣고 남은 작업 전체를 한 목록으로 낸다(하나씩 다시 보내지 않는다)."
 
+A denial `client-gone` is a caller that hung up before its answer; `request-failed` is a request that failed.
 Changes/denials are in `changes.jsonl`/`denials.jsonl` (0600), snapshots in
 `snapshots/` (0700 directory, 0600 files). Each Google write carries its original
 owner-message link, pre-change snapshot where applicable, and approval-card link
