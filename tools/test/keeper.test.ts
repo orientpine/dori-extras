@@ -320,3 +320,35 @@ test("a holder file of an earlier process with the same pid is not the lead's se
   expect(f.lines).toEqual([expect.stringMatching(/^KEEPER_SESSION_UNKNOWN /), "KEEPER_OK"]);
   expect(f.posts).toEqual([]);
 });
+
+test("an agent without an omo sessions directory is still OK", async () => {
+  const f = answering();
+  f.env.KEEPER_SESSIONS = join(f.home, "missing");
+  await f.check(10);
+  expect(f.lines).toEqual([expect.stringMatching(/^KEEPER_SESSION_UNKNOWN /), "KEEPER_OK"]);
+});
+
+test("an answer between two checks ends the episode, whatever failed after it", async () => {
+  const f = answering();
+  f.open("s", refused(3));
+  await f.check(10);
+  f.open("s", [...refused(3), [11, "stop"], ...refused(3, 12)]);
+  await f.check(20);
+  expect(f.lines.slice(-2)).toEqual(["KEEPER_STALLED since 2026-01-01T00:12:00.000Z", "KEEPER_TOLD_OWNER stalled"]);
+  f.open("s", [[21, "stop"], ...refused(1, 22)]);
+  await f.check(30);
+  expect(f.lines.slice(-2)).toEqual(["KEEPER_OK", "KEEPER_TOLD_OWNER answering again"]);
+  expect(f.posts).toHaveLength(3);
+});
+
+test("an episode ends without a post when the owner post is switched off meanwhile", async () => {
+  const f = answering();
+  f.open("s", refused(3));
+  await f.check(10);
+  delete f.env.KEEPER_OWNER_POST;
+  f.open("s", [[11, "stop"]]);
+  await f.check(20);
+  expect(f.lines.at(-1)).toBe("KEEPER_OK");
+  expect(existsSync(join(f.state, "lead-stall.json"))).toBe(false);
+  expect(f.posts).toHaveLength(1);
+});

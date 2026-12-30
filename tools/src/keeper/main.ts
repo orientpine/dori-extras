@@ -148,7 +148,9 @@ async function watchAnswers(env: Env, run: Run, pid: number, stateDir: string, s
   const { episode, text } = stallNews(lastTurns(session), told);
   print(episode === undefined ? "KEEPER_OK" : `KEEPER_STALLED since ${date(episode)}`);
   const post = env["KEEPER_OWNER_POST"];
-  if (!text || !post || shadow) return;
+  if (shadow) return;
+  if (!post && episode === undefined) rmSync(mark, { force: true });
+  if (!text || !post) return;
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const file = resolve(stateDir, "lead-stall.txt");
   writeFileSync(file, text, { mode: 0o600 });
