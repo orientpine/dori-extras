@@ -184,9 +184,14 @@ export const fill = (template: ArgvTemplate, values: Readonly<Record<string, str
 // prompt inside a longer argument, and another program's template keep the argument as it is.
 export const PROMPT_ARG_BYTES = 30_000;
 
+// An omo template also runs with omo's own plugin off. The variable, not the plugin's flag --omo-senpi-disabled: an omo
+// installed from npm (omo-ai) loads the plugin despite --no-extensions, and a reviewer call once hung that way; the
+// standalone omo does not load it then and refuses its flags ("Unknown option"). Both take the variable.
 export const runWithPrompt = (run: Runner, template: ArgvTemplate, values: Readonly<Record<string, string>>, opts: RunOptions = {}): Promise<Ran> => {
+  if (!isOmoExecutable(template[0] ?? "")) return run(fill(template, values), opts);
+  const omo = { ...opts, env: { ...opts.env, OMO_SENPI_DISABLED: "1" } };
   const prompt = values["prompt"] ?? "";
   const at = template.indexOf("{prompt}");
-  if (at < 0 || Buffer.byteLength(prompt) <= PROMPT_ARG_BYTES || !isOmoExecutable(template[0] ?? "")) return run(fill(template, values), opts);
-  return run(fill(template.with(at, "-"), values), { ...opts, stdin: prompt });
+  if (at < 0 || Buffer.byteLength(prompt) <= PROMPT_ARG_BYTES) return run(fill(template, values), omo);
+  return run(fill(template.with(at, "-"), values), { ...omo, stdin: prompt });
 };
