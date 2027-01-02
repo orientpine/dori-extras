@@ -108,12 +108,17 @@ export function bridgeCommand(bridge: Bridge): string[] {
   return ["/bin/sh", join(import.meta.dir, "attach.sh"), ...(bridge.lane ? [bridge.account ?? "", bridge.lane.terminal] : bridge.account ? [bridge.account] : [])];
 }
 
-// Every row is as it should be, only tabs are not.
+// Every row runs as it should, only tabs or role labels are not as they should be.
 class TabsFailed extends Error {
   constructor(failed: readonly string[], readonly rows: readonly string[]) {
     super(failed.join("; "));
   }
 }
+
+// Doriterm marks the terminal labeled dori.role=lead. A bridge only shows a Dori's terminal, whose own labels are in that Dori's
+// hc core, so the row carries the role of what it shows, with the values original dori gives its own terminals.
+const ROLE = "dori.role";
+const roleOf = (bridge: Bridge): string => bridge.lane ? "lane" : "lead";
 
 // Each row gets its tab once. The label on the row remembers that, so a tab the owner took out of the window stays out.
 const TABBED = "dori.tab";
@@ -161,7 +166,15 @@ export async function ensureBridges(runner: Runner, bridges: readonly Bridge[], 
     // a finished bridge's record is removed (also one a failed tab left behind beside the live row), a finished foreign one
     // keeps its record; the name is free for the bridge anyway
     failed.push(...await removeRows(runner, rows.filter((t) => t !== live), tabs));
-    if (live) { results.push(`${bridge.name}: kept`); continue; }
+    if (live) {
+      // a row started before rows had a role gets it in place: its client keeps running
+      if (live.labels?.[ROLE] !== roleOf(bridge)) {
+        const r = await runner(["hc", "label", live.address, `${ROLE}=${roleOf(bridge)}`]);
+        if (r.code !== 0) failed.push(`role of ${live.name} failed: ${r.err || r.out}`);
+      }
+      results.push(`${bridge.name}: kept`);
+      continue;
+    }
     const preferred = nameOf(bridge);
     let name = preferred;
     // Keep the preferred name when free; otherwise suffix -row, then -row-2, etc., truncating only the prefix to 32.
@@ -170,7 +183,7 @@ export async function ensureBridges(runner: Runner, bridges: readonly Bridge[], 
       const suffix = n === 1 ? "-row" : `-row-${n}`;
       name = `${preferred.slice(0, 32 - suffix.length)}${suffix}`;
     }
-    const started = await runner(["hc", "run", "--bg", "--no-parent", "--name", name, "--label", "dori.doriterm=bridge", "--label", `dori.row=${bridge.name}`, ...(bridge.lane ? ["--label", `dori.lane=${bridge.lane.key}`, "--label", `dori.core=${bridge.lane.core}`] : []), "--", ...bridgeCommand(bridge)]);
+    const started = await runner(["hc", "run", "--bg", "--no-parent", "--name", name, "--label", "dori.doriterm=bridge", "--label", `dori.row=${bridge.name}`, "--label", `${ROLE}=${roleOf(bridge)}`, ...(bridge.lane ? ["--label", `dori.lane=${bridge.lane.key}`, "--label", `dori.core=${bridge.lane.core}`] : []), "--", ...bridgeCommand(bridge)]);
     if (started.code !== 0) throw new Error(`hc run ${bridge.name} failed: ${started.err || started.out}`);
     held.add(name);
     results.push(`${bridge.name}: started`);

@@ -49,7 +49,9 @@ once the account's own Dori runs on hc, however it chose hc, that core also hold
 the pane's identity to the client.
 
 Old unlabeled bridges with the configured name and exact command are still kept and stopped, so upgrading does not
-duplicate or leak running clients. New bridges always carry the two labels. When a Dori terminal holds the configured
+duplicate or leak running clients. New bridges always carry the two labels. Every bridge also carries the role of what it
+shows, `dori.role=lead` (a lane row: `dori.role=lane`), which Doriterm marks the lead by; a running row without it gets it
+on the next run, in place. Ownership never depends on it. When a Dori terminal holds the configured
 name, it stays untouched and the bridge starts as `<name>-row` (then `-row-2`, etc. if occupied, trimming the prefix
 to hc's 32-character limit). Other configured row names are reserved. Labels find that bridge on later timer runs,
 even if it was renamed; hc 0.1.18 prints labels and argv only in `get --json`, so discovery reads each local record.
