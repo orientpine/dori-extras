@@ -11,11 +11,12 @@ type Row = {
   state: string;
 };
 const bridge = { name: "zzangdori" };
-const labels = { "dori.doriterm": "bridge", "dori.row": bridge.name };
+const labels = { "dori.doriterm": "bridge", "dori.row": bridge.name, "dori.role": "lead" };
+const laneLabels = { ...labels, "dori.role": "lane" };
 const foreign = (name: string, address = "t1"): Row => ({ address, name, argv: ["sleep", "600"], labels: {}, state: "live" });
 
 // Stateful hc boundary: ls deliberately omits argv AND labels, as the real 0.1.18 binary does.
-function core(initial: readonly Row[] = [], lanes: { key: string; terminal: string; core?: string }[] = [], restricted = false) {
+function core(initial: readonly Row[] = [], lanes: { key: string; terminal: string; core?: string }[] = [], restricted = false, refusesLabels = false) {
   const rows = [...initial];
   const run: Runner = async (args) => {
     if (args[0] === "/bin/sh") return restricted ? { code: 1, out: "", err: "sudo: no new privileges" } : { code: 0, out: JSON.stringify(lanes), err: "" };
@@ -45,6 +46,7 @@ function core(initial: readonly Row[] = [], lanes: { key: string; terminal: stri
         break;
       }
       case "label": {
+        if (refusesLabels) return { code: 1, out: "", err: "core busy" };
         const row = rows.find((r) => r.address === args[2]);
         const [k = "", v = ""] = (args[3] ?? "").split("=");
         if (row) row.labels = { ...row.labels, [k]: v };
@@ -98,6 +100,36 @@ test("a bridge found by its row label is kept and stopped even under an unrelate
   expect(hc.rows).toEqual([]);
 });
 
+test("rows that ran before rows had a role get it in place, and a second run changes nothing", async () => {
+  const { "dori.role": _role, ...before } = labels;
+  const shown = { "dori.tab": "1", space: "dori", where: "dori / lead" };
+  const lead: Row = { ...foreign(bridge.name), argv: bridgeCommand(bridge), labels: { ...before, ...shown } };
+  const lane: Row = { ...foreign("zzangdori-work-one", "t2"), argv: [...bridgeCommand(bridge), "", "t7"], labels: { ...before, "dori.lane": "work-one", "dori.core": "default" } };
+  const other = foreign("owner", "t3");
+  const hc = core([lead, lane, other], [{ key: "work-one", terminal: "t7" }]);
+  const calls: string[] = [];
+  const run: Runner = async (args, opts) => { calls.push(String(args[1])); return hc.run(args, opts); };
+  await ensureBridges(run, [bridge]);
+  const after = [
+    { ...lead, labels: { ...labels, ...shown } },
+    { ...lane, labels: { ...laneLabels, "dori.lane": "work-one", "dori.core": "default" } },
+    other,
+  ];
+  expect(hc.rows).toEqual(after);
+  expect(calls.filter((c) => ["run", "kill", "rm"].includes(c))).toEqual([]);
+  calls.length = 0;
+  await ensureBridges(run, [bridge]);
+  expect(calls).not.toContain("label");
+});
+
+test("a role that cannot be set keeps no row from starting, and the run still fails", async () => {
+  const { "dori.role": _role, ...before } = labels;
+  const lead: Row = { ...foreign(bridge.name), argv: bridgeCommand(bridge), labels: before };
+  const hc = core([lead], [{ key: "work-one", terminal: "t7" }], false, true);
+  await expect(ensureBridges(hc.run, [bridge])).rejects.toThrow("role of zzangdori failed: core busy");
+  expect(hc.rows.map((r) => r.name)).toEqual(["zzangdori", "zzangdori-work-one"]);
+});
+
 test("labels without the exact command never grant bridge ownership", async () => {
   const lane = { ...foreign("zzangdori"), labels };
   const hc = core([lane]);
@@ -112,8 +144,8 @@ test("open hc lanes get distinct labeled rows even when sanitized names collide"
   await ensureBridges(hc.run, [bridge]);
   expect(hc.rows.map((r) => ({ name: r.name, argv: r.argv, labels: r.labels }))).toEqual([
     { name: "zzangdori", argv: bridgeCommand(bridge), labels },
-    { name: "zzangdori-work-one", argv: [...bridgeCommand(bridge), "", "t7"], labels: { ...labels, "dori.lane": "work.one", "dori.core": "default" } },
-    { name: "zzangdori-work-one-row", argv: [...bridgeCommand(bridge), "", "t8"], labels: { ...labels, "dori.lane": "work-one", "dori.core": "default" } },
+    { name: "zzangdori-work-one", argv: [...bridgeCommand(bridge), "", "t7"], labels: { ...laneLabels, "dori.lane": "work.one", "dori.core": "default" } },
+    { name: "zzangdori-work-one-row", argv: [...bridgeCommand(bridge), "", "t8"], labels: { ...laneLabels, "dori.lane": "work-one", "dori.core": "default" } },
   ]);
 });
 

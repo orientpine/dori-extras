@@ -8,7 +8,7 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: tru
 
 // a row's argv as hc 0.1.18 shows it: only `hc get --json` has it, `hc ls --json` leaves it out (review 11 of #404)
 const ATTACH = ["/bin/sh", join(import.meta.dir, "attach.sh")];
-const start = (name: string, account = "", actual = name) => `run --bg --no-parent --name ${actual} --label dori.doriterm=bridge --label dori.row=${name} -- ${ATTACH.join(" ")}${account ? ` ${account}` : ""}`;
+const start = (name: string, account = "", actual = name) => `run --bg --no-parent --name ${actual} --label dori.doriterm=bridge --label dori.row=${name} --label dori.role=lead -- ${ATTACH.join(" ")}${account ? ` ${account}` : ""}`;
 const discover = (account = "") => ["exec", "--", ...ATTACH, account, "--lanes"].join(" ");
 type Row = { name: string; state: string; address?: string; argv?: string[] };
 
@@ -33,7 +33,8 @@ async function bridgeWithFakeHc(terminals: Row[], args: string[] = [], env: Reco
     if (!t.argv) continue; // no full record: hc get answers not_found
     for (const key of [t.name, t.address].filter(Boolean)) {
       mkdirSync(join(dir, "get", `${key}.json`, ".."), { recursive: true }); // another machine's row is <machine>/tN
-      writeFileSync(join(dir, "get", `${key}.json`), JSON.stringify(t));
+      // the role every row has after its first run; giving it to an older row is bridge-label.test.ts's
+      writeFileSync(join(dir, "get", `${key}.json`), JSON.stringify({ labels: { "dori.role": "lead" }, ...t }));
     }
   }
   writeFileSync(join(dir, "ls.json"), JSON.stringify({ terminals: rows.map(({ argv: _argv, ...short }) => short) }));
